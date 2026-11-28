@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using GameVM.Compiler.Core.Interfaces;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Pascal.Ast;
@@ -152,6 +153,16 @@ namespace GameVM.Compiler.Pascal.Semantics
             var savedConstants = new HashSet<uint>(_constants);
             var savedProcedures = new HashSet<uint>(_declaredProcedures);
 
+            // A callable's own name is assignable inside its body: for a
+            // function, `Name := value` sets the return value, so the name
+            // is in scope as a variable while the body is walked. It is
+            // added after the snapshot, so the restore below removes it —
+            // the name is not a variable in the enclosing body. (The AST
+            // uses one MethodDeclaration shape for procedures and
+            // functions, so a procedure name is likewise accepted as a
+            // target inside its own body; no test pins the distinction.)
+            _declaredVariables.Add(astTree[stmtIdx].Payload);
+
             var mChildren = astTree.Children(stmtIdx);
             for (int i = 0; i < mChildren.Length - 1; i++)
             {
@@ -251,6 +262,25 @@ namespace GameVM.Compiler.Pascal.Semantics
                 _constants.Add(nameNode.Payload);
         }
 
+        /// <summary>Whether an identifier names a declared variable. Pascal
+        /// identifiers are case-insensitive, but the string pool is not: a
+        /// name interned in one case ("Seven") and the same name interned in
+        /// another ("seven") are different offsets. Callable names are
+        /// interned lowercased by the visitor while variable references keep
+        /// their source case, so an offset check alone misses a function name
+        /// used as an assignment target inside its own body. Fall back to
+        /// comparing the resolved names case-insensitively.</summary>
+        private bool IsDeclaredVariable(uint offset)
+        {
+            if (_declaredVariables.Contains(offset))
+                return true;
+            string name = _pool.Resolve(offset);
+            if (string.IsNullOrEmpty(name))
+                return false;
+            return _declaredVariables.Any(declared =>
+                string.Equals(_pool.Resolve(declared), name, StringComparison.OrdinalIgnoreCase));
+        }
+
         private void ProcessAssignment(AstTree astTree, int stmtIdx)
         {
             var children = astTree.Children(stmtIdx);
@@ -264,7 +294,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             if (targetNode.Kind == (byte)PascalAstNodeKind.Identifier)
             {
                 uint targetOffset = targetNode.Payload;
-                if (!_declaredVariables.Contains(targetOffset))
+                if (!IsDeclaredVariable(targetOffset))
                 {
                     Report(targetIdx, $"Undefined variable '{_pool.Resolve(targetOffset)}'", ErrorCodeUndefinedVariable);
                 }
@@ -277,7 +307,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             // Never abort early — walk both children (skip target only when
             // it was an undefined Identifier, to avoid double-reporting).
             bool targetWasUndefined = targetNode.Kind == (byte)PascalAstNodeKind.Identifier &&
-                                      !_declaredVariables.Contains(targetNode.Payload);
+                                      !IsDeclaredVariable(targetNode.Payload);
             if (!targetWasUndefined)
                 ProcessExpression(astTree, targetIdx);
             ProcessExpression(astTree, valueIdx);
@@ -371,7 +401,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             {
                 case PascalAstNodeKind.Identifier:
                     uint offset = node.Payload;
-                    if (!_declaredVariables.Contains(offset) && !_constants.Contains(offset))
+                    if (!IsDeclaredVariable(offset) && !_constants.Contains(offset))
                         Report(exprIdx, $"Undefined variable '{_pool.Resolve(offset)}'", ErrorCodeUndefinedVariable);
                     return;
                 case PascalAstNodeKind.BinaryOp:

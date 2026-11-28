@@ -198,7 +198,20 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   rebuilt instructions with `InstructionFlag.None`, silently stripping `CalleeReturn`
   (a called procedure's return became a jump to the halt loop). Regression-tested in
   `LowLevelOptimizerTests.OptimizeSlab_ShouldPreserveInstructionFlags`.
-- **Known remaining gaps (not lowered yet):** function declarations, parameterized
+- **Parameterless function declarations lower like procedures.** A `function`
+  with no formal parameter list becomes a `MethodDeclaration` (payload =
+  lowercased name offset, child = body Block) and lowers through
+  `ProcessFunction` with an implicit Return; the function name is in scope as
+  a variable inside its body (the return target), so `Seven := 42` is
+  accepted, and it leaves scope when the body ends. The analyzer matches
+  declared variables case-insensitively: the pool is case-sensitive while
+  Pascal identifiers are not, and callable names are interned lowercased
+  while references keep source case. Regression-tested in
+  `PascalToAstVisitorTests.FunctionDeclarationProducesMethodDeclaration`,
+  `PascalSemanticAnalyzerTests.FunctionNameAssignmentInsideFunctionIsNotUndefinedVariable`,
+  `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
+  and `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`.
+- **Known remaining gaps (not lowered yet):** parameterized
   procedures (a declaration with a formal parameter list is not emitted as a
   `MethodDeclaration`), expression-position function calls (the visitor's
   `functionDesignator` shape loses the callee name in the transformer), `repeat`,
