@@ -205,6 +205,8 @@ namespace GameVM.Compiler.Pascal.Transformers
                         var conditional = structured.conditionalStatement();
                         if (conditional.ifStatement() != null)
                             return VisitIfStatement(conditional.ifStatement());
+                        if (conditional.caseStatement() != null)
+                            return VisitCaseStatement(conditional.caseStatement());
                     }
 
                     if (structured.repetetiveStatement() != null)
@@ -276,6 +278,75 @@ namespace GameVM.Compiler.Pascal.Transformers
             return Add((byte)PascalAstNodeKind.WhileStatement, 0, 0, context.Start, conditionIdx, bodyIdx);
         }
 
+        public override object VisitCaseStatement(PascalParser.CaseStatementContext context)
+        {
+            // Case node children: [selector, CaseBranch, CaseBranch, ..., (else Block)].
+            // Each CaseBranch carries its constant labels then its statement; the
+            // else part (when present) is a Block of its statements.
+            int selectorIdx = Visit(context.expression()) is int s ? s : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.expression()?.Start ?? context.Start);
+
+            var childIndices = new List<int> { selectorIdx };
+            foreach (var element in context.caseListElement())
+            {
+                var branchIndices = new List<int>();
+                foreach (var constant in element.constList().constant())
+                    branchIndices.Add(VisitCaseLabel(constant));
+                int armIdx = Visit(element.statement()) is int a ? a : Add((byte)PascalAstNodeKind.Nop, 0, 0, element.statement()?.Start ?? context.Start);
+                branchIndices.Add(armIdx);
+                childIndices.Add(Add((byte)PascalAstNodeKind.CaseBranch, 0, 0, element.Start, branchIndices.ToArray()));
+            }
+
+            var elseStatements = context.statements();
+            if (elseStatements != null)
+            {
+                var elseIndices = new List<int>();
+                foreach (var stmt in elseStatements.statement().Where(s => s != null))
+                {
+                    if (Visit(stmt) is int si) elseIndices.Add(si);
+                }
+                childIndices.Add(Add((byte)PascalAstNodeKind.Block, 0, 0, elseStatements.Start, elseIndices.ToArray()));
+            }
+
+            return Add((byte)PascalAstNodeKind.Case, 0, 0, context.Start, childIndices.ToArray());
+        }
+
+        private int VisitCaseLabel(PascalParser.ConstantContext context)
+        {
+            // A label constant lowers to the same node the expression visitor
+            // would produce for it: an unsigned number becomes a LiteralInt,
+            // a string or chr() a LiteralString. Two forms need handling the
+            // generic constant visit cannot supply: a named constant becomes
+            // an Identifier node (the base visitor has no VisitIdentifier
+            // override, so the name would vanish), and a signed constant
+            // keeps its sign as a UnaryOp, the shape the expression visitor
+            // emits for unary minus.
+            int innerIdx;
+            if (context.identifier() != null)
+            {
+                // Intern the name as written, exactly as
+                // VisitConstantDefinition interns the declaration and
+                // VisitVariable interns an expression reference: the
+                // label's pool offset must equal the declaration's, or
+                // the label can never resolve to the constant (the
+                // lowercasing InternIdentifier is for procedure names,
+                // whose declaration and call sites both use it).
+                innerIdx = Add((byte)PascalAstNodeKind.Identifier, 0, _strings.Intern(context.identifier().GetText()), context.identifier().Start);
+            }
+            else if (Visit(context) is int visited)
+            {
+                innerIdx = visited;
+            }
+            else
+            {
+                innerIdx = Add((byte)PascalAstNodeKind.Nop, 0, 0, context.Start);
+            }
+
+            if (context.sign()?.MINUS() != null)
+                return Add((byte)PascalAstNodeKind.UnaryOp, 0, (uint)'-', context.Start, innerIdx);
+
+            return innerIdx;
+        }
+
         public override object VisitForStatement(PascalParser.ForStatementContext context)
         {
             string varName = context.identifier().GetText();
@@ -294,7 +365,23 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         public override object VisitRepeatStatement(PascalParser.RepeatStatementContext context)
         {
-            return Add((byte)PascalAstNodeKind.Nop, 0, 0, context.Start);
+            var statementsContext = context.statements();
+            var statementIndices = new List<int>();
+            if (statementsContext != null)
+            {
+                foreach (var stmt in statementsContext.statement().Where(s => s != null))
+                {
+                    var stmtResult = Visit(stmt);
+                    if (stmtResult is int si) statementIndices.Add(si);
+                }
+            }
+
+            int bodyIdx = statementIndices.Count == 0
+                ? Add((byte)PascalAstNodeKind.Nop, 0, 0, context.Start)
+                : Add((byte)PascalAstNodeKind.Block, 0, 0, context.Start, statementIndices.ToArray());
+            int conditionIdx = Visit(context.expression()) is int c ? c : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.expression()?.Start ?? context.Start);
+
+            return Add((byte)PascalAstNodeKind.Repeat, 0, 0, context.Start, bodyIdx, conditionIdx);
         }
 
         public override object VisitCompoundStatement(PascalParser.CompoundStatementContext context)
@@ -408,8 +495,17 @@ namespace GameVM.Compiler.Pascal.Transformers
                 return VisitVariable(context.variable());
             if (context.functionDesignator() != null)
             {
+                // A function call used as an expression. The MethodCall node
+                // carries the callee name as its payload and the argument
+                // expressions as children — the shape
+                // PascalAstToHlirTransformer.ProcessMethodCall consumes, and
+                // the same shape a statement call already uses. Before this
+                // fix the name rode in a child Identifier and the arguments
+                // in a Block, so the middle end read an empty name and
+                // treated the callee's name as an extra argument while the
+                // real argument vanished.
                 var fd = context.functionDesignator();
-                int nameIdx = Add((byte)PascalAstNodeKind.Identifier, 0, _strings.Intern(fd.identifier().GetText()), fd.identifier().Start);
+                uint nameOffset = InternIdentifier(fd.identifier().GetText());
                 var paramList = fd.parameterList();
                 var argIndices = new List<int>();
                 if (paramList != null)
@@ -420,8 +516,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                         if (exprResult is int ei) argIndices.Add(ei);
                     }
                 }
-                int argsIdx = Add((byte)PascalAstNodeKind.Block, 0, 0, fd.parameterList()?.Start ?? context.Start, argIndices.ToArray());
-                return Add((byte)PascalAstNodeKind.MethodCall, 0, 0, fd.Start, nameIdx, argsIdx);
+                return Add((byte)PascalAstNodeKind.MethodCall, 0, nameOffset, fd.Start, argIndices.ToArray());
             }
             if (context.LPAREN() != null && context.expression() != null)
                 return VisitExpression(context.expression());

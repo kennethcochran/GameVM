@@ -1,34 +1,9 @@
 name: Mutation Testing
 
-# Full-codebase Stryker.NET mutation testing. Runs the complete mutation
-# suite for every configured area and publishes the HTML reports as
-# artifacts and to GitHub Pages. Informational only: it never fails the
-# build on the score (--break-at 0), so the score is a health metric, not
-# a gate. The per-PR gate lives in mutation-pr.yml.
-#
-# Stryker's VSTest test discovery intermittently aborts on the runner —
-# "did not report any test" / "Test discovery has been aborted", zero
-# tests found — with the victim area rotating between runs; it has
-# failed most recent full runs in at least one area this way. That is a
-# runner-side discovery flake, not a score, so the Run Stryker step
-# below retries it in-job when a failure carries that signature.
-#
-# The Pages site (deploy job below) serves the latest full-run reports at
-# https://kennethcochran.github.io/GameVM/ — one page per area plus an
-# index. Requires GitHub Pages enabled with source "GitHub Actions" in the
-# repo settings (Settings -> Pages -> Build and deployment).
-#
-# Configured areas (each with a stryker-config.json in its test project):
-# Atari 2600 backend, Pascal frontend, compiler core, application layer,
-# compile CLI, interaction, both optimizers, DevTools. Add a config to a
-# test project to include its area here. The C# frontend is excluded: it
-# is broken and abandoned, and is not in the solution file.
 on:
   push:
     branches: [main]
   schedule:
-    # Weekly full run (Monday 07:00 UTC) so the score is tracked even when
-    # main is quiet.
     - cron: '0 7 * * 1'
   workflow_dispatch:
 
@@ -82,18 +57,18 @@ jobs:
         run: dotnet tool restore
       - name: Run Stryker
         working-directory: ${{ matrix.dir }}
-        # Informational only: --break-at 0 disables the score gate so the
-        # run always passes and just publishes the report.
-        #
-        # The retry fires only on the discovery-abort signature (see the
-        # header comment): a run that completes — with any score — is
-        # never retried, and neither is any other failure; both break
-        # out and the step exits with Stryker's own code. tee streams
-        # the run to stryker-run.log while PIPESTATUS[0] recovers
-        # Stryker's exit code from behind the pipe. The pipeline sits
-        # in the if condition on purpose: steps run under bash -eo
-        # pipefail, and a bare failing pipeline would abort the script
-        # before the code could be read.
+        # The retry fires only on the discovery-abort signature — Stryker's
+        # VSTest test discovery intermittently aborts on the runner
+        # ("did not report any test" / "Test discovery has been aborted",
+        # zero tests found), with the victim area rotating between runs.
+        # That is a runner-side discovery flake, not a score. A run that
+        # completes — with any score — is never retried, and neither is
+        # any other failure; both break out and the step exits with
+        # Stryker's own code. tee streams the run to stryker-run.log
+        # while PIPESTATUS[0] recovers Stryker's exit code from behind
+        # the pipe. The pipeline sits in the if condition on purpose:
+        # steps run under bash -eo pipefail, and a bare failing pipeline
+        # would abort the script before the code could be read.
         run: |
           attempt=1
           stryker_exit=0
@@ -139,11 +114,6 @@ jobs:
     name: Deploy reports to GitHub Pages
     runs-on: ubuntu-latest
     needs: [mutation]
-    # Deploy whatever reports were produced, even if one area's job failed.
-    # Only from main: the github-pages environment's branch policy allows
-    # deployments from main only, so a run on any other branch would be
-    # rejected at job start. Skipping here keeps that a clean skip instead
-    # of a failed run.
     if: always() && github.ref == 'refs/heads/main'
     permissions:
       contents: read
@@ -192,7 +162,10 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: _site
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}

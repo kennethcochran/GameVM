@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using GameVM.Compiler.Core.Enums;
+using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Hlir;
 using GameVM.Compiler.Core.IR.Soa;
@@ -198,6 +199,10 @@ namespace GameVM.Compiler.Pascal.Transformers
                     return ProcessIfStatement(astTree, stmtIdx);
                 case PascalAstNodeKind.WhileStatement:
                     return ProcessWhileStatement(astTree, stmtIdx);
+                case PascalAstNodeKind.Repeat:
+                    return ProcessRepeatStatement(astTree, stmtIdx);
+                case PascalAstNodeKind.Case:
+                    return ProcessCaseStatement(astTree, stmtIdx);
                 case PascalAstNodeKind.ForStatement:
                     return ProcessForStatement(astTree, stmtIdx);
                 case PascalAstNodeKind.Block:
@@ -352,6 +357,167 @@ namespace GameVM.Compiler.Pascal.Transformers
             return _builder.Add((byte)HlirNodeKind.While, 0, 0, HlirPayloadKind.None, condHlir, bodyHlir);
         }
 
+        private int ProcessCaseStatement(AstTree astTree, int stmtIdx)
+        {
+            var children = astTree.Children(stmtIdx);
+            if (children.Length < 2)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case statement at AST index {stmtIdx} has no selector or branches; " +
+                    "a case needs a selector and at least one label/arm pair.");
+            }
+
+            // A named-constant selector folds through BuildExpression to a
+            // LiteralInt carrying the raw VALUE, but a literal label carries
+            // the pool offset of its decimal text, and every downstream layer
+            // treats a LiteralInt payload as that offset. Intern the value's
+            // text, as BuildCaseLabel already does for named labels, so the
+            // selector resolves exactly as the equivalent literal does.
+            // Other selector expressions stay on the BuildExpression path.
+            int selectorHlir;
+            var selectorNode = astTree[children[0]];
+            if ((PascalAstNodeKind)selectorNode.Kind == PascalAstNodeKind.Identifier &&
+                _constantValues.TryGetValue(selectorNode.Payload, out uint constVal))
+            {
+                selectorHlir = _builder.Add((byte)HlirNodeKind.LiteralInt, 0, _pool.Intern(constVal.ToString()), HlirPayloadKind.Immediate);
+            }
+            else
+            {
+                selectorHlir = BuildExpression(astTree, children[0]);
+            }
+            if (selectorHlir < 0)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case selector at AST index {children[0]} did not lower to an expression.");
+            }
+
+            // HLIR Case children are flat: [selector, label, arm, label, arm,
+            // ..., (else)]. A branch with several labels repeats its arm once
+            // per label, so the MLIR layer can test each label in turn.
+            var caseChildren = new List<int> { selectorHlir };
+            for (int i = 1; i < children.Length; i++)
+            {
+                if ((PascalAstNodeKind)astTree.GetKind(children[i]) == PascalAstNodeKind.CaseBranch)
+                {
+                    AppendCaseBranch(astTree, children[i], caseChildren);
+                }
+                else
+                {
+                    // The else arm: a Block of statements, lowered as one child.
+                    int elseHlir = ProcessStatement(astTree, children[i]);
+                    if (elseHlir < 0)
+                    {
+                        throw new GameVmException(
+                            ErrorCode.UnhandledInstruction,
+                            $"Case else arm at AST index {children[i]} did not lower to a statement.");
+                    }
+                    caseChildren.Add(elseHlir);
+                }
+            }
+
+            return _builder.Add((byte)HlirNodeKind.Case, 0, 0, HlirPayloadKind.None, caseChildren.ToArray());
+        }
+
+        private void AppendCaseBranch(AstTree astTree, int branchIdx, List<int> caseChildren)
+        {
+            var branchChildren = astTree.Children(branchIdx);
+            if (branchChildren.Length < 2)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case branch at AST index {branchIdx} has no label or no statement; " +
+                    "each branch needs at least one label and a statement.");
+            }
+
+            int armHlir = ProcessStatement(astTree, branchChildren[branchChildren.Length - 1]);
+            if (armHlir < 0)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case arm at AST index {branchChildren[branchChildren.Length - 1]} did not lower to a statement.");
+            }
+
+            for (int j = 0; j < branchChildren.Length - 1; j++)
+            {
+                caseChildren.Add(BuildCaseLabel(astTree, branchChildren[j]));
+                caseChildren.Add(armHlir);
+            }
+        }
+
+        /// <summary>
+        /// Lowers a case label to its HLIR LiteralInt. Only integer constants
+        /// lower: an unsigned literal, a registered named constant, or a signed
+        /// constant the unary-minus folder resolves. Anything else (a string or
+        /// character label, a non-constant expression) fails loudly here instead
+        /// of reaching the MLIR layer as a comparison against a value the
+        /// backend cannot classify.
+        /// </summary>
+        private int BuildCaseLabel(AstTree astTree, int labelIdx)
+        {
+            var labelNode = astTree[labelIdx];
+            var labelKind = (PascalAstNodeKind)labelNode.Kind;
+            // A UnaryOp label's payload is the operator character, not a
+            // pool offset: resolving it through the pool reads unrelated
+            // bytes as a string (and throws out of BitConverter when the
+            // buffer is only a few bytes longer than the offset).
+            string labelText = labelKind == PascalAstNodeKind.UnaryOp
+                ? ((char)labelNode.Payload).ToString()
+                : _pool.Resolve(labelNode.Payload);
+            bool isIntegerConstant = labelKind switch
+            {
+                PascalAstNodeKind.LiteralInt => uint.TryParse(labelText, out _),
+                PascalAstNodeKind.Identifier => _constantValues.ContainsKey(labelNode.Payload),
+                PascalAstNodeKind.UnaryOp => (char)labelNode.Payload == '-' &&
+                    astTree.Children(labelIdx).Length > 0 &&
+                    ResolveConstantOperand(astTree[astTree.Children(labelIdx)[0]]).HasValue,
+                _ => false,
+            };
+            if (!isIntegerConstant)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case label '{labelText}' at AST index {labelIdx} is not an integer constant; " +
+                    "case labels must be integer literals or named integer constants.");
+            }
+
+            if (labelKind == PascalAstNodeKind.Identifier)
+            {
+                // BuildExpression folds a named constant to a LiteralInt
+                // carrying the raw VALUE as its payload, but a literal
+                // label carries the pool offset of its decimal text, and
+                // every downstream layer treats a LiteralInt payload as
+                // that offset (the MLIR layer passes it through; the
+                // backend resolves it through the pool). Intern the
+                // value's text so a named label resolves exactly as the
+                // equivalent literal label does.
+                uint value = _constantValues[labelNode.Payload];
+                return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, _pool.Intern(value.ToString()), HlirPayloadKind.Immediate);
+            }
+
+            int labelHlir = BuildExpression(astTree, labelIdx);
+            if (labelHlir < 0)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case label '{labelText}' at AST index {labelIdx} did not lower to a literal.");
+            }
+            return labelHlir;
+        }
+
+        private int ProcessRepeatStatement(AstTree astTree, int stmtIdx)
+        {
+            var children = astTree.Children(stmtIdx);
+            if (children.Length < 2) return -1;
+
+            int bodyHlir = ProcessStatement(astTree, children[0]);
+            int condHlir = BuildExpression(astTree, children[1]);
+            if (bodyHlir < 0 || condHlir < 0) return -1;
+
+            return _builder.Add((byte)HlirNodeKind.Repeat, 0, 0, HlirPayloadKind.None, bodyHlir, condHlir);
+        }
+
         private int ProcessForStatement(AstTree astTree, int stmtIdx)
         {
             var children = astTree.Children(stmtIdx);
@@ -475,6 +641,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                     '-' => leftVal - rightVal,
                     '*' => leftVal * rightVal,
                     '/' => rightVal != 0 ? leftVal / rightVal : 0,
+                    '%' => rightVal != 0 ? leftVal % rightVal : 0,
                     '&' => leftVal & rightVal,
                     '|' => leftVal | rightVal,
                     '<' => leftVal < rightVal ? 1u : 0u,
@@ -501,15 +668,32 @@ namespace GameVM.Compiler.Pascal.Transformers
             char op = (char)astTree[exprIdx].Payload;
             if (op != '-' && op != '!') return -1; // unary minus and `not` are the only unary ops the frontend produces
 
-            // Constant-fold: -N becomes its 8-bit two's complement value,
+            // Constant-fold: -N becomes its 16-bit two's complement value,
             // `not N` its 8-bit complement, interned as decimal text like
-            // every other integer literal in this pipeline.
+            // every other integer literal in this pipeline. The minus fold
+            // is 16-bit because integer values are 16-bit: -5 is 65531,
+            // not 251. (`not` stays 8-bit: the variable complement is a
+            // single-byte EOR and widening the literal fold alone would
+            // make `not 12` disagree with `not y` for y = 12; widening
+            // `not` end to end is a separate slice.)
             var operandNode = astTree[children[0]];
+
+            // Logical `not` on a Boolean literal folds to the opposite Boolean
+            // literal. The integer fold below would lower it through BitwiseNot,
+            // which turns 1 into 0xFE — nonzero, so a branch condition on
+            // `not true` would never fire its skip branch and the then-arm
+            // would run although the condition is false.
+            if (op == '!' && (PascalAstNodeKind)operandNode.Kind == PascalAstNodeKind.LiteralBool)
+            {
+                uint notValue = operandNode.Payload == 0 ? 1u : 0u;
+                return _builder.Add((byte)HlirNodeKind.LiteralBool, 0, notValue, HlirPayloadKind.Immediate);
+            }
+
             uint? constVal = ResolveConstantOperand(operandNode);
             if (constVal.HasValue)
             {
                 uint folded = op == '-'
-                    ? (256 - (constVal.Value & 0xFF)) & 0xFF
+                    ? (65536 - (constVal.Value & 0xFFFF)) & 0xFFFF
                     : (~constVal.Value) & 0xFF;
                 uint foldedOffset = _pool.Intern(folded.ToString());
                 return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, foldedOffset, HlirPayloadKind.Immediate);
