@@ -332,6 +332,49 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void FunctionNameDoesNotFoldToEnclosingConstantRegardlessOfCase()
+        {
+            // Pascal identifiers are case-insensitive, but the constant
+            // map is keyed by pool offset and the pool is case-sensitive:
+            // the function name is interned lowercased ("seven") while an
+            // enclosing constant keeps source case ("Seven"), so an
+            // offset-based removal misses it and the body folds to the
+            // constant. The removal must match by name, case-insensitively.
+            // (CodeRabbit review on PR #78.)
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "const Seven = 1;\n" +
+                "var x: Integer;\n" +
+                "function Seven: Integer;\n" +
+                "begin\n" +
+                "  Seven := 41;\n" +
+                "  x := Seven + 1;\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            int fIdx = functions.First(i =>
+                string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase));
+            var fSubtree = Subtree(hlir, fIdx).ToList();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "the program must be accepted: the function name is the result variable inside its own body");
+                Assert.That(fSubtree.Count(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase)),
+                    Is.EqualTo(2),
+                    "the assignment target (Seven := 41) and the read (Seven + 1) must both lower as the identifier Seven, not fold to the enclosing constant 1");
+            }
+        }
+
+        [Test]
         public void ProcedureNameDoesNotRemoveEnclosingConstant()
         {
             // A procedure whose name matches an enclosing constant must keep

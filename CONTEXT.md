@@ -223,7 +223,10 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   name: the transformer removes the callable's name from the constant map
   while lowering its body, so identifiers there resolve to the result
   variable instead of folding to the constant's value; the restore returns
-  the enclosing constant afterward. A procedure has no result variable,
+  the enclosing constant afterward. The removal matches the constant by
+  name, case-insensitively: the callable name is interned lowercased
+  while an enclosing constant keeps source case, so their pool offsets
+  differ and an offset-based removal would miss it. A procedure has no result variable,
   so it keeps the enclosing constant. A folded named-constant read emits
   a `LiteralInt` whose payload is the StringPool offset of the value's
   text, never the raw value: the backend resolves a `LiteralInt` payload
@@ -240,6 +243,7 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   `PascalSemanticAnalyzerTests.ShadowedNameResolvesToLocalDeclaration`,
   `PascalSemanticAnalyzerTests.FunctionNameDoesNotInheritEnclosingVariableType`,
   `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstant`,
+  `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstantRegardlessOfCase`,
   `PascalProcedureDeclarationTests.ProcedureNameDoesNotRemoveEnclosingConstant`,
   `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
   `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`,
