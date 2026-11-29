@@ -283,6 +283,49 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void FunctionNameDoesNotFoldToEnclosingConstant()
+        {
+            // A function whose name matches an enclosing constant must not
+            // fold to that constant inside its own body: the name is the
+            // function result there, so both the assignment target and the
+            // read must lower as identifiers, not as the constant's literal
+            // value. (CodeRabbit review on PR #78: with const f = 1, the
+            // body `f := 41; x := f + 1` folded the read to 1, so x became
+            // 2 instead of 42.)
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "const f = 1;\n" +
+                "var x: Integer;\n" +
+                "function f: Integer;\n" +
+                "begin\n" +
+                "  f := 41;\n" +
+                "  x := f + 1;\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            int fIdx = functions.First(i =>
+                frontend.StringPool!.Resolve(hlir[i].Payload) == "f");
+            var fSubtree = Subtree(hlir, fIdx).ToList();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "the program must be accepted: the function name is the result variable inside its own body");
+                Assert.That(fSubtree.Count(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    frontend.StringPool!.Resolve(hlir[i].Payload) == "f"),
+                    Is.EqualTo(2),
+                    "the assignment target (f := 41) and the read (f + 1) must both lower as the identifier f, not fold to the enclosing constant 1");
+            }
+        }
+
+        [Test]
         public void ParseToHlir_ProcedureBodyUsingUndeclaredVariable_ReportsUndefinedVariable()
         {
             var frontend = new PascalFrontend();

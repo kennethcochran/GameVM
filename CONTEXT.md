@@ -219,7 +219,11 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   type entry for its (lowercased) offset is removed, so an enclosing
   variable of the same name cannot lend the result its type — the
   snapshot restore puts the enclosing entry back when the body ends.
-  Mixed-case spellings of one variable share one zero-page slot downstream (the
+  The result variable is likewise not an enclosing constant of the same
+  name: the transformer removes the callable's name from the constant map
+  while lowering its body, so identifiers there resolve to the result
+  variable instead of folding to the constant's value; the restore returns
+  the enclosing constant afterward. Mixed-case spellings of one variable share one zero-page slot downstream (the
   backend allocates addresses per variable name, case-insensitively), so
   `COUNT := 7` for a declared `count` stores where `count` reads.
   Regression-tested in
@@ -230,6 +234,7 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   `PascalSemanticAnalyzerTests.MixedCaseTypeMismatchNamesTheReferencedVariable`,
   `PascalSemanticAnalyzerTests.ShadowedNameResolvesToLocalDeclaration`,
   `PascalSemanticAnalyzerTests.FunctionNameDoesNotInheritEnclosingVariableType`,
+  `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstant`,
   `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
   `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`,
   and `PascalProcedureRomTests.Compile_MixedCaseVariableProgram_StoresToOneSlot`.

@@ -102,6 +102,16 @@ namespace GameVM.Compiler.Pascal.Transformers
             // body and later folds resolve to the wrong constant.
             var savedConstants = new Dictionary<uint, uint>(_constantValues);
 
+            // A nested callable's own name is its result variable inside its
+            // body, not the enclosing constant of the same name: remove that
+            // entry so identifiers in the body resolve to the result
+            // variable instead of folding to the constant's value. The
+            // program entry's name ("main") is not a result variable, so it
+            // keeps the enclosing constant. The restore below returns the
+            // enclosing constant afterward.
+            if (!isProgramEntry)
+                _constantValues.Remove(astTree[fnIdx].Payload);
+
             // Pre-register constants and variable declarations declared in the
             // method header so body expressions can reference them.
             for (int i = 0; i < fnChildren.Length - 1; i++)
