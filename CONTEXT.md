@@ -223,7 +223,12 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   name: the transformer removes the callable's name from the constant map
   while lowering its body, so identifiers there resolve to the result
   variable instead of folding to the constant's value; the restore returns
-  the enclosing constant afterward. Mixed-case spellings of one variable share one zero-page slot downstream (the
+  the enclosing constant afterward. A procedure has no result variable,
+  so it keeps the enclosing constant. A folded named-constant read emits
+  a `LiteralInt` whose payload is the StringPool offset of the value's
+  text, never the raw value: the backend resolves a `LiteralInt` payload
+  as a pool offset, so a raw value could name another pool entry and load
+  a variable's address instead of the constant. Mixed-case spellings of one variable share one zero-page slot downstream (the
   backend allocates addresses per variable name, case-insensitively), so
   `COUNT := 7` for a declared `count` stores where `count` reads.
   Regression-tested in
@@ -235,6 +240,7 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   `PascalSemanticAnalyzerTests.ShadowedNameResolvesToLocalDeclaration`,
   `PascalSemanticAnalyzerTests.FunctionNameDoesNotInheritEnclosingVariableType`,
   `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstant`,
+  `PascalProcedureDeclarationTests.ProcedureNameDoesNotRemoveEnclosingConstant`,
   `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
   `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`,
   and `PascalProcedureRomTests.Compile_MixedCaseVariableProgram_StoresToOneSlot`.

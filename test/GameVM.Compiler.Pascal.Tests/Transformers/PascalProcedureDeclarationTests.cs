@@ -186,7 +186,13 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 int valueIdx = hlir.Children(assignIdx)[1];
                 Assert.That(hlir.GetKind(valueIdx), Is.EqualTo((byte)HlirNodeKind.LiteralInt),
                     "a named-constant assignment must fold to a literal");
-                return hlir[valueIdx].Payload;
+                // A folded literal's payload is the StringPool offset of
+                // its text, not the raw value: resolve it to the value the
+                // backend loads.
+                string text = frontend.StringPool!.Resolve(hlir[valueIdx].Payload);
+                Assert.That(uint.TryParse(text, out uint value), Is.True,
+                    "the folded literal must resolve to numeric text");
+                return value;
             }
 
             Assert.That(FoldedAssignValue(bumpNodes), Is.EqualTo(2u),
@@ -333,8 +339,15 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             // procedure has no result variable, so removing the enclosing
             // constant leaves the read lowering to an Identifier that names
             // no variable. (CodeRabbit review on PR #78: with const p = 1,
-            // the body `x := p + 1` lowered the read to Identifier p
-            // instead of folding it to 1.)
+            // the body `x := p` lowered the read to Identifier p instead
+            // of folding it to 1.)
+            //
+            // The folded literal must carry the StringPool offset of the
+            // text "1", not the raw value 1: the backend resolves a
+            // LiteralInt payload as a pool offset, so a raw value can name
+            // another pool entry and load a variable's address instead of
+            // the constant. The body holds no other literal 1, so only the
+            // folded read can satisfy the LiteralInt check below.
             var frontend = new PascalFrontend();
             string source =
                 "program Probe;\n" +
@@ -342,7 +355,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 "var x: Integer;\n" +
                 "procedure p;\n" +
                 "begin\n" +
-                "  x := p + 1;\n" +
+                "  x := p;\n" +
                 "end;\n" +
                 "begin\n" +
                 "  x := 0;\n" +
@@ -363,12 +376,12 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
                     frontend.StringPool!.Resolve(hlir[i].Payload) == "p"),
                     Is.Zero,
-                    "the read (p + 1) inside a procedure body must fold to the enclosing constant 1, not lower as the identifier p");
+                    "the read (x := p) inside a procedure body must fold to the enclosing constant 1, not lower as the identifier p");
                 Assert.That(pSubtree.Any(i =>
                     hlir.GetKind(i) == (byte)HlirNodeKind.LiteralInt &&
-                    hlir[i].Payload == 1),
+                    frontend.StringPool!.Resolve(hlir[i].Payload) == "1"),
                     Is.True,
-                    "the read must fold to the literal value 1 of the enclosing constant");
+                    "the read must fold to a LiteralInt whose payload is the pool offset of \"1\"");
             }
         }
 

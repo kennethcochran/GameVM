@@ -458,8 +458,13 @@ namespace GameVM.Compiler.Pascal.Transformers
                 case PascalAstNodeKind.Identifier:
                     if (_constantValues.TryGetValue(node.Payload, out uint constVal))
                     {
-                        // Named constant: fold to its literal value.
-                        return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, constVal, HlirPayloadKind.Immediate);
+                        // Named constant: fold to its literal value. Intern
+                        // the value as text, as the binary and unary folds do:
+                        // the backend resolves a LiteralInt payload as a pool
+                        // offset, so the raw value could name another pool
+                        // entry and load a variable's address instead.
+                        uint constOffset = _pool.Intern(constVal.ToString());
+                        return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, constOffset, HlirPayloadKind.Immediate);
                     }
                     return _builder.Add((byte)HlirNodeKind.Identifier, 0, node.Payload, HlirPayloadKind.PoolOffset);
                 case PascalAstNodeKind.BinaryOp:
