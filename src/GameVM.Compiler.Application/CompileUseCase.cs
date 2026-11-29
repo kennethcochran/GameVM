@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR;
+using GameVM.Compiler.Core.IR.Slab;
 using GameVM.Compiler.Core.IR.Soa;
 using GameVM.Compiler.Core.IR.SlabProcessing;
 using GameVM.Compiler.Core.IR.Interfaces;
@@ -93,10 +94,11 @@ namespace GameVM.Compiler.Application
                 // pass re-derives the blocks from the branch operands (Block
                 // IDs) and fails loudly if a branch names a block that does
                 // not exist, instead of emitting a ROM that jumps to the
-                // wrong address. No stage consumes the table yet; the call
-                // is the wiring, and the loud failure is what makes it
-                // load-bearing rather than dead.
-                ConstructCfg(mlirFromHlir);
+                // wrong address. No compilation stage consumes the table
+                // yet; it is exposed on the result for inspection and
+                // tooling, and its construction is what validates the MLIR
+                // branch encoding on every compilation.
+                CfgTable cfg = ConstructCfg(mlirFromHlir);
 
                 // Validate Capability Profile
                 if (options.Enforcement == EnforcementLevel.Strict)
@@ -162,7 +164,8 @@ namespace GameVM.Compiler.Application
                     Target = options.Target,
                     Profile = options.Profile,
                     ErrorMessage = string.Empty,
-                    Symbols = symbols
+                    Symbols = symbols,
+                    Cfg = cfg
                 };
             }
             catch (CompilerException ex)
@@ -201,9 +204,11 @@ namespace GameVM.Compiler.Application
         /// operand names (found by the first instruction carrying that Block
         /// ID) plus the fall-through instruction when the branch is
         /// conditional. A branch naming a block with no instruction, or
-        /// carrying no target operand, fails loudly.
+        /// carrying no target operand, fails loudly. Internal so the
+        /// Application tests can pin the fail-loud contract directly;
+        /// the table itself is exposed on the compilation result.
         /// </summary>
-        private static void ConstructCfg(InstList mlir)
+        internal static CfgTable ConstructCfg(InstList mlir)
         {
             int FirstIndexOfBlock(int blockId)
             {
@@ -243,7 +248,7 @@ namespace GameVM.Compiler.Application
                 return new[] { targetIdx };
             }
 
-            new CfgConstructionPass(mlir).Build(Successors);
+            return new CfgConstructionPass(mlir).Build(Successors);
         }
 
         /// <summary>
@@ -405,5 +410,14 @@ namespace GameVM.Compiler.Application
         /// Symbol table populated during frontend parsing.
         /// </summary>
         public SymbolTable Symbols { get; set; }
+
+        /// <summary>
+        /// The control-flow graph constructed from the MLIR for this
+        /// compilation: basic blocks with terminators and edges, keyed by
+        /// stable Block IDs. Null when compilation failed before the CFG
+        /// was constructed. No compilation stage consumes it yet — it is
+        /// exposed for inspection and tooling.
+        /// </summary>
+        public CfgTable? Cfg { get; set; }
     }
 }

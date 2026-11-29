@@ -34,9 +34,11 @@ instead of emitting a branch to a target that does not exist.
 from the branch operands (Block IDs) with a resolver that reads the
 target block by its first instruction and adds the fall-through
 successor for a conditional branch. A branch naming a block with no
-instruction fails loudly there too. No stage consumes the table yet;
-the call is the wiring, and the loud failure is what makes it
-load-bearing rather than dead.
+instruction fails loudly there too. The table is returned by the
+wiring and exposed on `CompilationResult.Cfg` (null when compilation
+fails before the CFG step): the construction must be observable, or
+the wiring is untestable — removing the call would change nothing any
+test could see. No compilation stage consumes the table yet.
 
 **One conditionality rule.** Whether a branch can fall through is
 decided by `CfgConstructionPass.BranchIsConditional`, shared by the
@@ -64,6 +66,9 @@ offset and jump to the wrong address silently.
   instead of re-deriving it from labels.
 - **Positive**: branch targets are stable handles. Renaming or
   re-interning a label cannot silently retarget a branch.
+- **Positive**: the CFG is observable — the table rides on
+  `CompilationResult.Cfg`, so tests and tooling can read blocks and
+  edges from any compilation instead of taking the wiring on trust.
 - **Neutral**: LLIR and code generation still carry label pool offsets.
   Block IDs do not propagate past MLIR in this slice; that is later
   work (the LLIR kind-set slice), not a gap in this one.
