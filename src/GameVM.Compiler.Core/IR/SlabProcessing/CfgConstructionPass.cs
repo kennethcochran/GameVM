@@ -1,3 +1,4 @@
+using GameVM.Compiler.Core.Enums;
 using GameVM.Compiler.Core.IR.Soa;
 using GameVM.Compiler.Core.IR.Slab;
 
@@ -169,6 +170,29 @@ namespace GameVM.Compiler.Core.IR.SlabProcessing
             }
 
             return isLeader;
+        }
+
+        /// <summary>
+        /// Whether the branch at <paramref name="branchIdx"/> can fall through
+        /// to the next instruction, i.e. whether the instruction after it is a
+        /// control-flow successor. The rule is the branch-polarity rule the
+        /// backend's MidToLowLevelTransformer.ProcessBranch uses to decide
+        /// between a conditional Branch and an unconditional Jump: a branch
+        /// preceded by Cmp or Load is conditional, and one preceded by a
+        /// Transition or Bcs marker is conditional when that marker follows a
+        /// Cmp. The CFG and the backend must agree on this, or the CFG claims
+        /// a fall-through edge the ROM does not have (or misses one it does).
+        /// </summary>
+        public static bool BranchIsConditional(InstList slab, int branchIdx)
+        {
+            if (branchIdx <= 0)
+                return false;
+            byte prevKind = slab.GetKind(branchIdx - 1);
+            if (prevKind == (byte)LlirInstructionKind.Cmp || prevKind == (byte)LlirInstructionKind.Load)
+                return true;
+            if (prevKind != (byte)LlirInstructionKind.Transition && prevKind != (byte)LlirInstructionKind.Bcs)
+                return false;
+            return branchIdx > 1 && slab.GetKind(branchIdx - 2) == (byte)LlirInstructionKind.Cmp;
         }
     }
 }

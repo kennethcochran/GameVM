@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using GameVM.Compiler.Core.Exceptions;
+using GameVM.Compiler.Core.IR;
 using GameVM.Compiler.Core.IR.Soa;
+using GameVM.Compiler.Core.IR.SlabProcessing;
 using GameVM.Compiler.Core.IR.Interfaces;
 using GameVM.Compiler.Core.Interfaces;
 using GameVM.Compiler.Application.Services;
@@ -86,6 +88,15 @@ namespace GameVM.Compiler.Application
                 {
                     return FailResult(extension, options, "Failed to lower HLIR tree to MLIR");
                 }
+
+                // Every compilation constructs a real CFG from its MLIR: the
+                // pass re-derives the blocks from the branch operands (Block
+                // IDs) and fails loudly if a branch names a block that does
+                // not exist, instead of emitting a ROM that jumps to the
+                // wrong address. No stage consumes the table yet; the call
+                // is the wiring, and the loud failure is what makes it
+                // load-bearing rather than dead.
+                ConstructCfg(mlirFromHlir);
 
                 // Validate Capability Profile
                 if (options.Enforcement == EnforcementLevel.Strict)
@@ -182,6 +193,57 @@ namespace GameVM.Compiler.Application
                 Target = options.Target,
                 ErrorMessage = errorMessage
             };
+        }
+
+        /// <summary>
+        /// Builds the control-flow graph for a compilation's MLIR. Branch
+        /// operands are Block IDs: a branch's successors are the block its
+        /// operand names (found by the first instruction carrying that Block
+        /// ID) plus the fall-through instruction when the branch is
+        /// conditional. A branch naming a block with no instruction, or
+        /// carrying no target operand, fails loudly.
+        /// </summary>
+        private static void ConstructCfg(InstList mlir)
+        {
+            int FirstIndexOfBlock(int blockId)
+            {
+                for (int i = 0; i < mlir.Count; i++)
+                    if (mlir.GetBlockId(i) == blockId) return i;
+                return -1;
+            }
+
+            int[] Successors(int terminatorIdx)
+            {
+                if ((MlirInstructionKind)mlir.GetKind(terminatorIdx) != MlirInstructionKind.Branch)
+                    return Array.Empty<int>();
+                if (mlir.GetArgCount(terminatorIdx) < 1)
+                    throw new GameVmException(
+                        ErrorCode.UnhandledInstruction,
+                        $"CompileUseCase found a Branch with no target operand at MLIR index {terminatorIdx}.",
+                        ErrorSeverity.Error,
+                        new Dictionary<string, object?>
+                        {
+                            ["SlabIndex"] = terminatorIdx,
+                        });
+                int targetBlockId = (int)mlir.GetOperand(terminatorIdx, 0);
+                int targetIdx = FirstIndexOfBlock(targetBlockId);
+                if (targetIdx < 0)
+                    throw new GameVmException(
+                        ErrorCode.UnhandledInstruction,
+                        $"CompileUseCase found a Branch at MLIR index {terminatorIdx} targeting block " +
+                        $"{targetBlockId}, which has no instruction in this stream.",
+                        ErrorSeverity.Error,
+                        new Dictionary<string, object?>
+                        {
+                            ["SlabIndex"] = terminatorIdx,
+                            ["BlockId"] = targetBlockId,
+                        });
+                if (CfgConstructionPass.BranchIsConditional(mlir, terminatorIdx) && terminatorIdx + 1 < mlir.Count)
+                    return new[] { targetIdx, terminatorIdx + 1 };
+                return new[] { targetIdx };
+            }
+
+            new CfgConstructionPass(mlir).Build(Successors);
         }
 
         /// <summary>

@@ -4,6 +4,7 @@ using GameVM.Compiler.Core.Enums;
 using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Hlir;
+using GameVM.Compiler.Core.IR.SlabProcessing;
 using GameVM.Compiler.Core.IR.Soa;
 
 namespace GameVM.Compiler.Core.IR.Transformers;
@@ -49,7 +50,93 @@ public sealed class HlirTreeToMlirTransformer
 
         ProcessNode(tree, rootIdx, builder);
 
-        return builder.Build();
+        InstList list = builder.Build();
+        AssignBlocks(list);
+        return list;
+    }
+
+    // Turns the flat stream into a real CFG: every branch terminates its
+    // block, every instruction is assigned a Block ID by CfgConstructionPass,
+    // and every branch target is rewritten from the target label's StringPool
+    // offset to the stable Block ID of the block that label opens. The pass
+    // assigns the Block IDs in place; the CfgTable it returns is rebuilt
+    // (and kept, as the per-compilation CFG) by CompileUseCase.
+    private static void AssignBlocks(InstList list)
+    {
+        if (list.Count == 0)
+            return;
+
+        // Map each label's pool offset to the index of its Label instruction.
+        var labelIndexByOffset = new Dictionary<uint, int>();
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list.GetKind(i) == (byte)MlirInstructionKind.Label && list.GetArgCount(i) >= 1)
+            {
+                uint offset = list.GetOperand(i, 0);
+                if (!labelIndexByOffset.ContainsKey(offset))
+                    labelIndexByOffset[offset] = i;
+            }
+        }
+
+        // A branch terminates its block.
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list.GetKind(i) == (byte)MlirInstructionKind.Branch)
+                list.SetFlags(i, (ushort)(list.GetFlags(i) | (ushort)InstructionFlag.Terminator));
+        }
+
+        // Successors of a terminator: the branch target, plus the
+        // fall-through instruction when the branch is conditional
+        // (CfgConstructionPass.BranchIsConditional — the same rule the
+        // backend uses to decide between a conditional Branch and an
+        // unconditional Jump). A branch naming a label with no Label
+        // instruction, or carrying no target operand, is malformed MLIR
+        // and fails loudly here, never silently.
+        int[] Successors(int terminatorIdx)
+        {
+            if (list.GetKind(terminatorIdx) != (byte)MlirInstructionKind.Branch)
+                return Array.Empty<int>();
+            if (list.GetArgCount(terminatorIdx) < 1)
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    "HlirTreeToMlirTransformer found a Branch with no target operand at MLIR index " +
+                    $"{terminatorIdx}.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        ["SlabIndex"] = terminatorIdx,
+                    });
+            uint labelOffset = list.GetOperand(terminatorIdx, 0);
+            if (!labelIndexByOffset.TryGetValue(labelOffset, out int targetIdx))
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    "HlirTreeToMlirTransformer found a Branch at MLIR index " +
+                    $"{terminatorIdx} targeting label pool offset {labelOffset}, which has no " +
+                    "Label instruction in this stream.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        ["SlabIndex"] = terminatorIdx,
+                        ["LabelPoolOffset"] = labelOffset,
+                    });
+            bool conditional = CfgConstructionPass.BranchIsConditional(list, terminatorIdx);
+            if (conditional && terminatorIdx + 1 < list.Count)
+                return new[] { targetIdx, terminatorIdx + 1 };
+            return new[] { targetIdx };
+        }
+
+        new CfgConstructionPass(list).Build(Successors);
+
+        // Rewrite each branch target from the label's pool offset to the
+        // Block ID of the block the label opens.
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list.GetKind(i) != (byte)MlirInstructionKind.Branch)
+                continue;
+            uint labelOffset = list.GetOperand(i, 0);
+            int targetIdx = labelIndexByOffset[labelOffset];
+            list.SetOperand(i, 0, (uint)list.GetBlockId(targetIdx));
+        }
     }
 
     private void ProcessNode(HlirTree tree, int idx, InstListBuilder builder)

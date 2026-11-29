@@ -82,6 +82,16 @@ public readonly struct InstList
         return _flags[instIndex];
     }
 
+    /// <summary>
+    /// Sets the instruction flags at the specified index. Used when a later
+    /// pipeline stage marks an instruction (e.g. a branch as a block terminator).
+    /// </summary>
+    public void SetFlags(int instIndex, ushort flags)
+    {
+        CheckIndex(instIndex);
+        _flags[instIndex] = flags;
+    }
+
     /// <summary>Gets the operand count at the specified index.</summary>
     public ushort GetArgCount(int instIndex)
     {
@@ -161,6 +171,28 @@ public readonly struct InstList
         }
 
         return _extra[(int)_extraOffsets[instIndex] + operandIndex];
+    }
+
+    /// <summary>
+    /// Writes a single operand value for an instruction, transparently handling the
+    /// fast path (fixedOps) and slow path (extra pool). Used when a later pipeline
+    /// stage rewrites an operand in place (e.g. a branch target resolved from a
+    /// label pool offset to a Block ID).
+    /// </summary>
+    public void SetOperand(int instIndex, int operandIndex, uint value)
+    {
+        int argCount = GetArgCount(instIndex);
+        if (operandIndex < 0 || operandIndex >= argCount)
+            throw new ArgumentOutOfRangeException(nameof(operandIndex));
+
+        if (argCount <= InstConstants.MAX_FIXED_OPS)
+        {
+            _fixedOps[instIndex * InstConstants.MAX_FIXED_OPS + operandIndex] = value;
+        }
+        else
+        {
+            _extra[(int)_extraOffsets[instIndex] + operandIndex] = value;
+        }
     }
 
     /// <summary>
