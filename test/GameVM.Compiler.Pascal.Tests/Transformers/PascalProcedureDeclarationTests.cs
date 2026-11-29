@@ -375,6 +375,105 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void FunctionNameShadowsEveryCaseVariantOfEnclosingConstant()
+        {
+            // Constant keys keep source case, so "Seven" (program level)
+            // and "SEVEN" (inside procedure Outer) can both be in the
+            // constant map when a nested function Seven is lowered. The
+            // removal must drop every case variant: a remaining spelling
+            // still folds reads of it to the outer constant instead of the
+            // function result. (CodeRabbit review on PR #78.)
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "const Seven = 1;\n" +
+                "var x: Integer;\n" +
+                "procedure Outer;\n" +
+                "  const SEVEN = 2;\n" +
+                "  procedure Holder;\n" +
+                "    function Seven: Integer;\n" +
+                "    begin\n" +
+                "      Seven := SEVEN;\n" +
+                "      x := Seven + 1;\n" +
+                "    end;\n" +
+                "  begin\n" +
+                "    x := 0;\n" +
+                "  end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            int fIdx = functions.First(i =>
+                string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase) &&
+                Subtree(hlir, i).Any(j => hlir.GetKind(j) == (byte)HlirNodeKind.Assign));
+            var fSubtree = Subtree(hlir, fIdx).ToList();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "the program must be accepted: the function name is the result variable inside its own body");
+                Assert.That(fSubtree.Count(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase)),
+                    Is.EqualTo(3),
+                    "the assignment target (Seven := SEVEN), the read of SEVEN, and the read in (Seven + 1) must all lower as the identifier, not fold to an enclosing constant");
+            }
+        }
+
+        [Test]
+        public void FunctionNameDoesNotFoldToEnclosingConstantRegardlessOfCaseInNestedScope()
+        {
+            // The removal must take out EVERY enclosing constant whose name
+            // matches the function name case-insensitively, not just the
+            // first: nested scopes can leave two differently cased keys in
+            // the constant map (program-level "Seven" and procedure-level
+            // "SEVEN"), and a leftover key still folds that spelling to
+            // the constant. (CodeRabbit follow-up on PR #78.)
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "const Seven = 1;\n" +
+                "var x: Integer;\n" +
+                "procedure P;\n" +
+                "const SEVEN = 2;\n" +
+                "function Seven: Integer;\n" +
+                "begin\n" +
+                "  Seven := 41;\n" +
+                "  SEVEN := 42;\n" +
+                "  x := Seven + SEVEN;\n" +
+                "end;\n" +
+                "begin\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            int fIdx = functions.First(i =>
+                string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase));
+            var fSubtree = Subtree(hlir, fIdx).ToList();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "the program must be accepted: the function name is the result variable inside its own body");
+                Assert.That(fSubtree.Count(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase)),
+                    Is.EqualTo(4),
+                    "both assignment targets (Seven := 41, SEVEN := 42) and both reads (Seven + SEVEN) must lower as the identifier Seven, not fold to either enclosing constant");
+            }
+        }
+
+        [Test]
         public void ProcedureNameDoesNotRemoveEnclosingConstant()
         {
             // A procedure whose name matches an enclosing constant must keep

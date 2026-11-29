@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using GameVM.Compiler.Core.Enums;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Hlir;
@@ -162,7 +163,7 @@ namespace GameVM.Compiler.Pascal.Transformers
         }
 
         /// <summary>
-        /// Removes an enclosing constant shadowed by a nested function's own
+        /// Removes every enclosing constant shadowed by a nested function's own
         /// name from the constant map, so identifiers in the function body
         /// resolve to the result variable instead of folding to the
         /// constant's value. A procedure has no result variable and the
@@ -170,7 +171,10 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// anything. The match is by name, case-insensitively: the callable
         /// name is interned lowercased while an enclosing constant keeps
         /// source case, so their pool offsets differ and an offset-based
-        /// removal would miss the constant.
+        /// removal would miss the constant. Every match must go: nested
+        /// scopes can leave two differently cased keys in the map (a
+        /// program-level "Seven" and a procedure-level "SEVEN"), and a
+        /// leftover key still folds that spelling to the constant.
         /// </summary>
         private void RemoveShadowedConstant(AstTree astTree, int fnIdx, bool isProgramEntry)
         {
@@ -178,17 +182,11 @@ namespace GameVM.Compiler.Pascal.Transformers
                 return;
 
             string fnName = _pool.Resolve(astTree[fnIdx].Payload);
-            uint? shadowed = null;
-            foreach (uint key in _constantValues.Keys)
-            {
-                if (string.Equals(_pool.Resolve(key), fnName, StringComparison.OrdinalIgnoreCase))
-                {
-                    shadowed = key;
-                    break;
-                }
-            }
-            if (shadowed.HasValue)
-                _constantValues.Remove(shadowed.Value);
+            List<uint> shadowed = _constantValues.Keys
+                .Where(key => string.Equals(_pool.Resolve(key), fnName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (uint key in shadowed)
+                _constantValues.Remove(key);
         }
 
         /// <summary>
