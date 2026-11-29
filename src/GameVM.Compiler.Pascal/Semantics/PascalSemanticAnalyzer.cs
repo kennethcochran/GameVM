@@ -182,6 +182,14 @@ namespace GameVM.Compiler.Pascal.Semantics
                 string callableName = _pool.Resolve(callableOffset);
                 if (!string.IsNullOrEmpty(callableName))
                     _declaredVariableByName[callableName] = callableOffset;
+                // The result variable carries no type: the visitor does not
+                // record the function's return type, so an enclosing
+                // variable of the same (lowercased) name must not lend the
+                // result its type — otherwise assigning a value of the
+                // function's own return type reports a mismatch that is
+                // not one. The snapshot restore below puts the enclosing
+                // entry back.
+                _declaredTypes.Remove(callableOffset);
             }
 
             var mChildren = astTree.Children(stmtIdx);

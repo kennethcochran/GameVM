@@ -214,8 +214,12 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   mixed-case assignment to an Integer (`X := 'hello'` for `var x:
   Integer`) reports PAS0002 naming the declared variable. The index is
   consulted before any exact-offset match, so a shadowing local wins over
-  an outer declaration of the same name in a different case. Mixed-case
-  spellings of one variable share one zero-page slot downstream (the
+  an outer declaration of the same name in a different case. The function
+  result variable carries no type: when it is registered, any inherited
+  type entry for its (lowercased) offset is removed, so an enclosing
+  variable of the same name cannot lend the result its type — the
+  snapshot restore puts the enclosing entry back when the body ends.
+  Mixed-case spellings of one variable share one zero-page slot downstream (the
   backend allocates addresses per variable name, case-insensitively), so
   `COUNT := 7` for a declared `count` stores where `count` reads.
   Regression-tested in
@@ -225,6 +229,7 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   `PascalSemanticAnalyzerTests.MixedCaseReferenceToIntegerVariableReportsTypeMismatch`,
   `PascalSemanticAnalyzerTests.MixedCaseTypeMismatchNamesTheReferencedVariable`,
   `PascalSemanticAnalyzerTests.ShadowedNameResolvesToLocalDeclaration`,
+  `PascalSemanticAnalyzerTests.FunctionNameDoesNotInheritEnclosingVariableType`,
   `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
   `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`,
   and `PascalProcedureRomTests.Compile_MixedCaseVariableProgram_StoresToOneSlot`.

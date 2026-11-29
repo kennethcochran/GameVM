@@ -256,4 +256,20 @@ public class PascalSemanticAnalyzerTests
         Assert.That(errors, Is.Empty,
             "Value inside the function is the local string variable, not the outer Integer — assigning a string to it is not a type mismatch");
     }
+
+    [Test]
+    public void FunctionNameDoesNotInheritEnclosingVariableType()
+    {
+        // A function whose name matches an enclosing variable in a
+        // different case must not inherit that variable's type: the
+        // visitor interns the function name lowercased, so it shares the
+        // global's pool offset, and the result variable itself carries no
+        // type (the return type is not recorded). Assigning a value of the
+        // function's own return type is therefore not a mismatch.
+        // (CodeRabbit review on PR #78.)
+        var errors = Analyze("program Test;\nvar f: Integer;\nprocedure P;\nfunction F: Boolean;\nbegin\n  F := true;\nend;\nbegin\nend;\nbegin\nend.");
+
+        Assert.That(errors, Is.Empty,
+            "F is a Boolean function — assigning true to its result is not a type mismatch, even though a global Integer f shares the name");
+    }
 }
