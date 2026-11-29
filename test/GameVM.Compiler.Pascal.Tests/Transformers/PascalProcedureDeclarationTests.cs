@@ -326,6 +326,53 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void ProcedureNameDoesNotRemoveEnclosingConstant()
+        {
+            // A procedure whose name matches an enclosing constant must keep
+            // folding reads of that name to the constant inside its body: a
+            // procedure has no result variable, so removing the enclosing
+            // constant leaves the read lowering to an Identifier that names
+            // no variable. (CodeRabbit review on PR #78: with const p = 1,
+            // the body `x := p + 1` lowered the read to Identifier p
+            // instead of folding it to 1.)
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "const p = 1;\n" +
+                "var x: Integer;\n" +
+                "procedure p;\n" +
+                "begin\n" +
+                "  x := p + 1;\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            int pIdx = functions.First(i =>
+                frontend.StringPool!.Resolve(hlir[i].Payload) == "p");
+            var pSubtree = Subtree(hlir, pIdx).ToList();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "the program must be accepted: a procedure may share its name with an enclosing constant");
+                Assert.That(pSubtree.Count(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    frontend.StringPool!.Resolve(hlir[i].Payload) == "p"),
+                    Is.EqualTo(0),
+                    "the read (p + 1) inside a procedure body must fold to the enclosing constant 1, not lower as the identifier p");
+                Assert.That(pSubtree.Any(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.LiteralInt &&
+                    hlir[i].Payload == 1),
+                    Is.True,
+                    "the read must fold to the literal value 1 of the enclosing constant");
+            }
+        }
+
+        [Test]
         public void ParseToHlir_ProcedureBodyUsingUndeclaredVariable_ReportsUndefinedVariable()
         {
             var frontend = new PascalFrontend();
