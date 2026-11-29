@@ -20,6 +20,15 @@ public static class MameRunner
         string.Equals(Environment.GetEnvironmentVariable("GAMEVM_SKIP_MAME"), "1",
             StringComparison.Ordinal);
 
+    /// <summary>
+    /// A fresh ROM path for each run. The suite runs scenarios in parallel,
+    /// so a fixed path would let one run overwrite (or lock) another run's
+    /// ROM — a long MAME run holds its ROM open and every scenario starting
+    /// in that window fails with a sharing violation.
+    /// </summary>
+    internal static string UniqueRomPath(string testOutputDir) =>
+        Path.Combine(testOutputDir, $"gamevm_test_{Guid.NewGuid():N}.bin");
+
     public static async Task<string> Run(byte[] rom, string monitorScriptPath)
     {
         var root = FindProjectRoot(AppContext.BaseDirectory);
@@ -28,74 +37,86 @@ public static class MameRunner
         {
             Directory.CreateDirectory(testOutputDir);
         }
-        var tempRomPath = Path.Combine(testOutputDir, "gamevm_test.bin");
+        var tempRomPath = UniqueRomPath(testOutputDir);
         await File.WriteAllBytesAsync(tempRomPath, rom);
 
-        var mameExe = GetMameExecutable();
-        if (string.IsNullOrEmpty(mameExe))
+        try
         {
-            throw new Exception("MAME is not installed. Please run 'dotnet run --project src/GameVM.DevTools -- mame install' first, or set GAMEVM_SKIP_MAME=1 to skip MAME scenarios.");
-        }
+            var mameExe = GetMameExecutable();
+            if (string.IsNullOrEmpty(mameExe))
+            {
+                throw new Exception("MAME is not installed. Please run 'dotnet run --project src/GameVM.DevTools -- mame install' first, or set GAMEVM_SKIP_MAME=1 to skip MAME scenarios.");
+            }
 
-        // Run unthrottled with no video: the Lua monitor exits MAME as soon as
-        // it sees the program's halt loop (JMP *). The process timeout below
-        // is the backstop for a program that never halts (hung test = failure).
-        string args;
-        if (mameExe == "flatpak")
-        {
-            args = $"run org.mamedev.MAME -nothrottle -video none -sound none a2600 -cart \"{tempRomPath}\" -autoboot_script \"{monitorScriptPath}\"";
-        }
-        else
-        {
-            args = $"-nothrottle -video none -sound none a2600 -cart \"{tempRomPath}\" -autoboot_script \"{monitorScriptPath}\"";
-        }
+            // Run unthrottled with no video: the Lua monitor exits MAME as soon as
+            // it sees the program's halt loop (JMP *). The process timeout below
+            // is the backstop for a program that never halts (hung test = failure).
+            string args;
+            if (mameExe == "flatpak")
+            {
+                args = $"run org.mamedev.MAME -nothrottle -video none -sound none a2600 -cart \"{tempRomPath}\" -autoboot_script \"{monitorScriptPath}\"";
+            }
+            else
+            {
+                args = $"-nothrottle -video none -sound none a2600 -cart \"{tempRomPath}\" -autoboot_script \"{monitorScriptPath}\"";
+            }
 
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = mameExe,
-            Arguments = args,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = (mameExe == "flatpak") ? AppContext.BaseDirectory : Path.GetDirectoryName(mameExe)
-        };
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = mameExe,
+                Arguments = args,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = (mameExe == "flatpak") ? AppContext.BaseDirectory : Path.GetDirectoryName(mameExe)
+            };
 
-        using var process = Process.Start(startInfo);
-        if (process == null)
-        {
-            throw new Exception("Failed to start MAME.");
+            using var process = Process.Start(startInfo);
+            if (process == null)
+            {
+                throw new Exception("Failed to start MAME.");
+            }
+
+            // Read output with timeout to prevent hanging
+            var outputTask = process.StandardOutput.ReadToEndAsync();
+            var errorTask = process.StandardError.ReadToEndAsync();
+
+            // Wait for process to complete with timeout.
+            // The Lua monitor exits MAME on halt; this timeout catches hung programs.
+            bool exited = process.WaitForExit(60000); // 60 second timeout
+
+            if (!exited)
+            {
+                try
+                {
+                    process.Kill();
+                    process.WaitForExit(5000); // Give it 5 seconds to terminate
+                }
+                catch
+                {
+                    // Ignore cleanup errors
+                }
+                throw new Exception("MAME process timed out after 60 seconds (program never reached halt loop).");
+            }
+
+            // Get the output
+            string output = await outputTask;
+            string error = await errorTask;
+
+            return output + "\n" + error;
         }
-
-        // Read output with timeout to prevent hanging
-        var outputTask = process.StandardOutput.ReadToEndAsync();
-        var errorTask = process.StandardError.ReadToEndAsync();
-        
-        // Wait for process to complete with timeout.
-        // The Lua monitor exits MAME on halt; this timeout catches hung programs.
-        bool exited = process.WaitForExit(60000); // 60 second timeout
-        
-        if (!exited)
+        finally
         {
             try
             {
-                process.Kill();
-                process.WaitForExit(5000); // Give it 5 seconds to terminate
+                File.Delete(tempRomPath);
             }
             catch
             {
-                // Ignore cleanup errors
+                // Scratch file; a lingering MAME process may still hold it.
             }
-            throw new Exception("MAME process timed out after 60 seconds (program never reached halt loop).");
         }
-
-        // Get the output
-        string output = await outputTask;
-        string error = await errorTask;
-
-        File.Delete(tempRomPath);
-
-        return output + "\n" + error;
     }
 
     private static string? GetMameExecutable()
