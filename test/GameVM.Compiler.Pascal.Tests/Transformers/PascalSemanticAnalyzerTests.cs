@@ -241,4 +241,19 @@ public class PascalSemanticAnalyzerTests
             Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
         }
     }
+
+    [Test]
+    public void ShadowedNameResolvesToLocalDeclaration()
+    {
+        // A function-local variable shadows an outer variable of the same
+        // name in different case: the reference inside the function must
+        // resolve to the local, not the outer. (CodeRabbit review on
+        // PR #78: the exact-offset shortcut returned the outer declaration
+        // even though the name index held the shadowing local, so the type
+        // check reported a PAS0002 for a string target.)
+        var errors = Analyze("program Test;\nvar Value: Integer;\nfunction F: Integer;\nvar value: string;\nbegin\n  Value := 'hello';\nend;\nbegin\nend.");
+
+        Assert.That(errors, Is.Empty,
+            "Value inside the function is the local string variable, not the outer Integer — assigning a string to it is not a type mismatch");
+    }
 }

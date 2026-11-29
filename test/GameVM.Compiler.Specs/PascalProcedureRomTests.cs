@@ -348,6 +348,37 @@ public class PascalProcedureRomTests
     }
 
     [Test]
+    public void Compile_MixedCaseVariableProgram_StoresToOneSlot()
+    {
+        // A store through a differently-cased reference must land in the
+        // same zero-page slot as the declaration: the backend allocates
+        // addresses per variable name, case-insensitively, so `count` and
+        // `COUNT` share $80. (CodeRabbit review on PR #78 alleged the two
+        // spellings would use different slots and the read would miss the
+        // assignment; the emitted bytes show they do not.)
+        var result = Compile(
+            "program Probe;\n" +
+            "var count: Integer;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  count := 42;\n" +
+            "  COUNT := 7;\n" +
+            "  x := count;\n" +
+            "end.");
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        int bodyStart = IndexOfSequence(rom, 0, 0xA9, 0x2A, 0x85, 0x80);
+        Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0));
+        Assert.That(rom.AsSpan(bodyStart, 12).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, 0x2A, 0x85, 0x80, 0xA9, 0x07, 0x85, 0x80, 0xA5, 0x80, 0x85, 0x81 }),
+            "count := 42 and COUNT := 7 must both store to $80, and x := count must load $80");
+    }
+
+    [Test]
     public void Compile_ProcedureProgram_MlirBranchesOverBodyAndFlagsCalleeReturn()
     {
         var frontend = new PascalFrontend();

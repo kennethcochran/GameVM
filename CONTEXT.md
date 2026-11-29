@@ -212,14 +212,22 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   is case-sensitive while Pascal identifiers are not, and callable names
   are interned lowercased while references keep source case — so a
   mixed-case assignment to an Integer (`X := 'hello'` for `var x:
-  Integer`) reports PAS0002 naming the declared variable. Regression-tested
-  in `PascalToAstVisitorTests.FunctionDeclarationProducesMethodDeclaration`,
+  Integer`) reports PAS0002 naming the declared variable. The index is
+  consulted before any exact-offset match, so a shadowing local wins over
+  an outer declaration of the same name in a different case. Mixed-case
+  spellings of one variable share one zero-page slot downstream (the
+  backend allocates addresses per variable name, case-insensitively), so
+  `COUNT := 7` for a declared `count` stores where `count` reads.
+  Regression-tested in
+  `PascalToAstVisitorTests.FunctionDeclarationProducesMethodDeclaration`,
   `PascalSemanticAnalyzerTests.FunctionNameAssignmentInsideFunctionIsNotUndefinedVariable`,
   `PascalSemanticAnalyzerTests.ProcedureNameAssignmentInsideProcedureIsUndefinedVariable`,
   `PascalSemanticAnalyzerTests.MixedCaseReferenceToIntegerVariableReportsTypeMismatch`,
   `PascalSemanticAnalyzerTests.MixedCaseTypeMismatchNamesTheReferencedVariable`,
+  `PascalSemanticAnalyzerTests.ShadowedNameResolvesToLocalDeclaration`,
   `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
-  and `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`.
+  `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`,
+  and `PascalProcedureRomTests.Compile_MixedCaseVariableProgram_StoresToOneSlot`.
 - **Known remaining gaps (not lowered yet):** parameterized
   procedures (a declaration with a formal parameter list is not emitted as a
   `MethodDeclaration`), expression-position function calls (the visitor's

@@ -293,26 +293,26 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// case-insensitively, returning the declaration's own pool offset.
         /// Pascal identifiers are case-insensitive, but the string pool is
         /// not: a name interned in one case ("Seven") and the same name
-        /// interned in another ("seven") are different offsets. An exact
-        /// offset hit wins; a reference in a different case falls back to
-        /// the name index, which returns the declaration's offset — the type
-        /// check looks <see cref="_declaredTypes"/> up under that offset, so
-        /// a mixed-case assignment to an Integer still reports its
-        /// mismatch.</summary>
+        /// interned in another ("seven") are different offsets. The name
+        /// index is consulted first: it always holds the current (innermost)
+        /// declaration of a name, so a shadowing local wins over an outer
+        /// declaration of the same name in a different case — an
+        /// exact-offset shortcut first would return the outer declaration
+        /// instead, and the type check would read the outer's type. The
+        /// exact-offset check remains as a fallback for a declaration the
+        /// index does not hold.</summary>
         private bool TryResolveDeclaredVariable(uint offset, out uint declaredOffset)
         {
+            string name = _pool.Resolve(offset);
+            if (!string.IsNullOrEmpty(name) && _declaredVariableByName.TryGetValue(name, out declaredOffset))
+                return true;
             if (_declaredVariables.Contains(offset))
             {
                 declaredOffset = offset;
                 return true;
             }
-            string name = _pool.Resolve(offset);
-            if (string.IsNullOrEmpty(name))
-            {
-                declaredOffset = 0;
-                return false;
-            }
-            return _declaredVariableByName.TryGetValue(name, out declaredOffset);
+            declaredOffset = 0;
+            return false;
         }
 
         private void ProcessAssignment(AstTree astTree, int stmtIdx)
