@@ -66,7 +66,7 @@ namespace GameVM.Compiler.Pascal
     /// value read it. No other layer interprets these bits.
     /// </summary>
     [Flags]
-    public enum PascalAstNodeFlag : ushort
+    public enum PascalAstNodeMarkers : ushort
     {
         None = 0,
 

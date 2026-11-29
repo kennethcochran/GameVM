@@ -194,7 +194,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             uint nameOffset = InternIdentifier(context.identifier().GetText());
             var blockResult = VisitBlock(context.block());
             int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
-            return Add((byte)PascalAstNodeKind.MethodDeclaration, (ushort)PascalAstNodeFlag.Function, nameOffset, context.Start, blockIdx);
+            return Add((byte)PascalAstNodeKind.MethodDeclaration, (ushort)PascalAstNodeMarkers.Function, nameOffset, context.Start, blockIdx);
         }
 
         public override object VisitVariableDeclaration(PascalParser.VariableDeclarationContext context)

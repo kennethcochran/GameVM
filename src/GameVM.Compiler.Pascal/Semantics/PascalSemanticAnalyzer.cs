@@ -175,7 +175,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             // carries no flag either. The name is added after the snapshot,
             // so the restore below removes it — the name is not a variable
             // in the enclosing body.
-            if ((astTree[stmtIdx].Flags & (ushort)PascalAstNodeFlag.Function) != 0)
+            if ((astTree[stmtIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0)
             {
                 uint callableOffset = astTree[stmtIdx].Payload;
                 _declaredVariables.Add(callableOffset);

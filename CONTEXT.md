@@ -204,7 +204,7 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   `ProcessFunction` with an implicit Return; the function name is in scope as
   a variable inside its body (the return target), so `Seven := 42` is
   accepted, and it leaves scope when the body ends. The node carries the
-  `PascalAstNodeFlag.Function` flag so the analyzer can tell it from a
+  `PascalAstNodeMarkers.Function` flag so the analyzer can tell it from a
   procedure: a procedure name assigned inside its own body is still
   PAS0001, and the program entry's `MethodDeclaration` ("main") carries no
   flag either. The analyzer matches declared variables case-insensitively
