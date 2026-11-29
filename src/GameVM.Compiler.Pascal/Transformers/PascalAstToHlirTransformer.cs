@@ -105,30 +105,9 @@ namespace GameVM.Compiler.Pascal.Transformers
             // A nested function's own name is its result variable inside its
             // body, not the enclosing constant of the same name: remove that
             // entry so identifiers in the body resolve to the result
-            // variable instead of folding to the constant's value. A
-            // procedure has no result variable, so it keeps the enclosing
-            // constant, as does the program entry ("main"). The restore
-            // below returns the enclosing constant afterward.
-            //
-            // The match is by name, case-insensitively: the callable name
-            // is interned lowercased while an enclosing constant keeps
-            // source case, so their pool offsets differ and an
-            // offset-based removal would miss the constant.
-            if (!isProgramEntry && (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0)
-            {
-                string fnName = _pool.Resolve(astTree[fnIdx].Payload);
-                uint? shadowed = null;
-                foreach (uint key in _constantValues.Keys)
-                {
-                    if (string.Equals(_pool.Resolve(key), fnName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        shadowed = key;
-                        break;
-                    }
-                }
-                if (shadowed.HasValue)
-                    _constantValues.Remove(shadowed.Value);
-            }
+            // variable instead of folding to the constant's value. The
+            // restore below returns the enclosing constant afterward.
+            RemoveShadowedConstant(astTree, fnIdx, isProgramEntry);
 
             // Pre-register constants and variable declarations declared in the
             // method header so body expressions can reference them.
@@ -180,6 +159,36 @@ namespace GameVM.Compiler.Pascal.Transformers
                 _constantValues[pair.Key] = pair.Value;
 
             return functionHlir;
+        }
+
+        /// <summary>
+        /// Removes an enclosing constant shadowed by a nested function's own
+        /// name from the constant map, so identifiers in the function body
+        /// resolve to the result variable instead of folding to the
+        /// constant's value. A procedure has no result variable and the
+        /// program entry ("main") is not one either, so neither removes
+        /// anything. The match is by name, case-insensitively: the callable
+        /// name is interned lowercased while an enclosing constant keeps
+        /// source case, so their pool offsets differ and an offset-based
+        /// removal would miss the constant.
+        /// </summary>
+        private void RemoveShadowedConstant(AstTree astTree, int fnIdx, bool isProgramEntry)
+        {
+            if (isProgramEntry || (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) == 0)
+                return;
+
+            string fnName = _pool.Resolve(astTree[fnIdx].Payload);
+            uint? shadowed = null;
+            foreach (uint key in _constantValues.Keys)
+            {
+                if (string.Equals(_pool.Resolve(key), fnName, StringComparison.OrdinalIgnoreCase))
+                {
+                    shadowed = key;
+                    break;
+                }
+            }
+            if (shadowed.HasValue)
+                _constantValues.Remove(shadowed.Value);
         }
 
         /// <summary>
