@@ -17,6 +17,11 @@ namespace UnitTests.Application
     [TestFixture]
     public class CompileUseCaseTests
     {
+        // Successor lists shared by the Cfg shape assertions (CA1861: a
+        // fresh array literal per assertion allocates on every run).
+        private static readonly int[] HeaderSuccessors = { 1, 2 };
+        private static readonly int[] BodySuccessors = { 0 };
+
         private CompileUseCase _compileUseCase = null!;
 
         [SetUp]
@@ -224,18 +229,21 @@ namespace UnitTests.Application
             var result = useCase.Execute("program test; begin end.", ".pas",
                 new CompilationOptions { Target = Architecture.Atari2600 });
 
-            Assert.That(result.Success, Is.True, result.ErrorMessage);
-            Assert.That(result.Cfg, Is.Not.Null, "a successful compilation carries its CFG");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Success, Is.True, result.ErrorMessage);
+                Assert.That(result.Cfg, Is.Not.Null, "a successful compilation carries its CFG");
+            }
             CfgTable cfg = result.Cfg!.Value;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(cfg.BlockCount, Is.EqualTo(3), "the loop has three blocks: header, body, exit");
-                Assert.That(cfg.GetBlockOffset(0), Is.EqualTo(0), "header starts at instruction 0");
+                Assert.That(cfg.GetBlockOffset(0), Is.Zero, "header starts at instruction 0");
                 Assert.That(cfg.GetBlockOffset(1), Is.EqualTo(4), "body starts at instruction 4");
                 Assert.That(cfg.GetBlockOffset(2), Is.EqualTo(6), "exit starts at instruction 6");
-                Assert.That(cfg.GetSuccessors(0), Is.EquivalentTo(new[] { 1, 2 }),
+                Assert.That(cfg.GetSuccessors(0), Is.EquivalentTo(HeaderSuccessors),
                     "the header falls through to the body and branches to the exit");
-                Assert.That(cfg.GetSuccessors(1), Is.EquivalentTo(new[] { 0 }),
+                Assert.That(cfg.GetSuccessors(1), Is.EquivalentTo(BodySuccessors),
                     "the body branches back to the header");
                 Assert.That(cfg.GetSuccessors(2), Is.Empty, "the exit block has no outgoing edges");
             }
@@ -249,12 +257,12 @@ namespace UnitTests.Application
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(table.BlockCount, Is.EqualTo(3), "the loop has three blocks: header, body, exit");
-                Assert.That(table.GetBlockOffset(0), Is.EqualTo(0), "header starts at instruction 0");
+                Assert.That(table.GetBlockOffset(0), Is.Zero, "header starts at instruction 0");
                 Assert.That(table.GetBlockOffset(1), Is.EqualTo(4), "body starts at instruction 4");
                 Assert.That(table.GetBlockOffset(2), Is.EqualTo(6), "exit starts at instruction 6");
-                Assert.That(table.GetSuccessors(0), Is.EquivalentTo(new[] { 1, 2 }),
+                Assert.That(table.GetSuccessors(0), Is.EquivalentTo(HeaderSuccessors),
                     "the header falls through to the body and branches to the exit");
-                Assert.That(table.GetSuccessors(1), Is.EquivalentTo(new[] { 0 }),
+                Assert.That(table.GetSuccessors(1), Is.EquivalentTo(BodySuccessors),
                     "the body branches back to the header");
                 Assert.That(table.GetSuccessors(2), Is.Empty, "the exit block has no outgoing edges");
             }
@@ -269,9 +277,12 @@ namespace UnitTests.Application
             InstList mlir = builder.Build();
 
             var ex = Assert.Throws<GameVmException>(() => CompileUseCase.ConstructCfg(mlir));
-            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
-            Assert.That(ex.Message, Does.Contain("no target operand"));
-            Assert.That(ex.Context["SlabIndex"], Is.EqualTo(1));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+                Assert.That(ex.Message, Does.Contain("no target operand"));
+                Assert.That(ex.Context["SlabIndex"], Is.EqualTo(1));
+            }
         }
 
         [Test]
@@ -283,9 +294,12 @@ namespace UnitTests.Application
             InstList mlir = builder.Build();
 
             var ex = Assert.Throws<GameVmException>(() => CompileUseCase.ConstructCfg(mlir));
-            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
-            Assert.That(ex.Message, Does.Contain("block 9"));
-            Assert.That(ex.Context["SlabIndex"], Is.EqualTo(1));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+                Assert.That(ex.Message, Does.Contain("block 9"));
+                Assert.That(ex.Context["SlabIndex"], Is.EqualTo(1));
+            }
         }
 
         // The while-loop MLIR shape (same as the transformer's own While

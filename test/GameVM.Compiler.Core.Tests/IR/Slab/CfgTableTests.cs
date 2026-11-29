@@ -59,6 +59,11 @@ public class CfgTableTests
 
 public class CfgConstructionPassTests
 {
+    // Successor lists shared by the Cfg shape assertions (CA1861: a
+    // fresh array literal per assertion allocates on every run).
+    private static readonly int[] HeaderSuccessors = { 1, 2 };
+    private static readonly int[] BodySuccessors = { 0 };
+
     private static InstList BuildList(
         InstructionFlag flags0 = InstructionFlag.None,
         InstructionFlag flags1 = InstructionFlag.None,
@@ -197,14 +202,17 @@ public class CfgConstructionPassTests
 
         // Baseline shape this test pins against (same as the transformer's
         // own While test): Label, Cmp, Transition, Branch, Assign, Branch, Label.
-        Assert.That(mlir.Count, Is.EqualTo(7));
-        Assert.That(mlir.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label));
-        Assert.That(mlir.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp));
-        Assert.That(mlir.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition));
-        Assert.That(mlir.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch));
-        Assert.That(mlir.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
-        Assert.That(mlir.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
-        Assert.That(mlir.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(mlir.Count, Is.EqualTo(7));
+            Assert.That(mlir.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(mlir.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp));
+            Assert.That(mlir.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition));
+            Assert.That(mlir.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(mlir.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            Assert.That(mlir.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(mlir.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
+        }
 
         // Every instruction belongs to a block, split at the branches:
         // header [0..3], body [4..5], exit [6]. Block IDs are the
@@ -218,10 +226,13 @@ public class CfgConstructionPassTests
         }
 
         // The two branches terminate their blocks.
-        Assert.That(((InstructionFlag)mlir.GetFlags(3)).HasFlag(InstructionFlag.Terminator), Is.True,
-            "the conditional exit branch must terminate the header block");
-        Assert.That(((InstructionFlag)mlir.GetFlags(5)).HasFlag(InstructionFlag.Terminator), Is.True,
-            "the back-edge branch must terminate the body block");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(((InstructionFlag)mlir.GetFlags(3)).HasFlag(InstructionFlag.Terminator), Is.True,
+                "the conditional exit branch must terminate the header block");
+            Assert.That(((InstructionFlag)mlir.GetFlags(5)).HasFlag(InstructionFlag.Terminator), Is.True,
+                "the back-edge branch must terminate the body block");
+        }
 
         // Build the CFG from the MLIR. The successor resolver reads
         // branch targets as Block IDs (the post-slice encoding) and adds
@@ -254,12 +265,12 @@ public class CfgConstructionPassTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(table.BlockCount, Is.EqualTo(3), "the loop has three blocks: header, body, exit");
-            Assert.That(table.GetBlockOffset(0), Is.EqualTo(0), "header starts at instruction 0");
+            Assert.That(table.GetBlockOffset(0), Is.Zero, "header starts at instruction 0");
             Assert.That(table.GetBlockOffset(1), Is.EqualTo(4), "body starts at instruction 4");
             Assert.That(table.GetBlockOffset(2), Is.EqualTo(6), "exit starts at instruction 6");
-            Assert.That(table.GetSuccessors(0), Is.EquivalentTo(new[] { 1, 2 }),
+            Assert.That(table.GetSuccessors(0), Is.EquivalentTo(HeaderSuccessors),
                 "the header falls through to the body and branches to the exit");
-            Assert.That(table.GetSuccessors(1), Is.EquivalentTo(new[] { 0 }),
+            Assert.That(table.GetSuccessors(1), Is.EquivalentTo(BodySuccessors),
                 "the body branches back to the header");
             Assert.That(table.GetSuccessors(2), Is.Empty, "the exit block has no outgoing edges");
         }

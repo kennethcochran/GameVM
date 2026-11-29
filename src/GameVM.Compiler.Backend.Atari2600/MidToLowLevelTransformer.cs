@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using GameVM.Compiler.Core.IR;
+using GameVM.Compiler.Core.IR.SlabProcessing;
 using GameVM.Compiler.Core.IR.Soa;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Interfaces;
@@ -63,6 +64,14 @@ namespace GameVM.Compiler.Backend.Atari2600
         // slab already carries, which the counter alone cannot rule out.
         private int _wideCmpCounter;
 
+        // Branch targets arrive as Block IDs (the MLIR CFG encoding):
+        // the Block ID of each target block mapped to the pool offset of
+        // the Label that opens it, so the LLIR keeps the label-offset
+        // encoding the code generator resolves. Rebuilt on every
+        // TransformSlab call, like the width table — it describes one
+        // slab, never the transformer's history.
+        private Dictionary<int, uint> _labelByBlock = new();
+
         public MidToLowLevelTransformer()
         {
             InitializeAddressMap();
@@ -102,22 +111,7 @@ namespace GameVM.Compiler.Backend.Atari2600
 
             var builder = new InstListBuilder();
 
-            // Branch targets arrive as Block IDs (the MLIR CFG encoding):
-            // map each target block to the pool offset of the Label that
-            // opens it, so the LLIR keeps the label-offset encoding the
-            // code generator resolves. The map is keyed by the Block ID of
-            // the Label instruction itself.
-            var labelByBlock = new Dictionary<int, uint>();
-            for (int i = 0; i < inputSlab.Count; i++)
-            {
-                if (inputSlab.GetKind(i) == (byte)MlirInstructionKind.Label
-                    && inputSlab.GetArgCount(i) >= 1)
-                {
-                    int blockId = inputSlab.GetBlockId(i);
-                    if (blockId != 0 && !labelByBlock.ContainsKey(blockId))
-                        labelByBlock[blockId] = inputSlab.GetOperand(i, 0);
-                }
-            }
+            _labelByBlock = BuildLabelByBlock(inputSlab);
 
             for (int i = 0; i < inputSlab.Count; i++)
             {
@@ -139,7 +133,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                         break;
 
                     case MlirInstructionKind.Branch:
-                        ProcessBranch(inputSlab, i, builder, labelByBlock);
+                        ProcessBranch(inputSlab, i, builder);
                         break;
 
                     case MlirInstructionKind.Transition:
@@ -194,12 +188,35 @@ namespace GameVM.Compiler.Backend.Atari2600
                             });
 
                     default:
-                        MapArithmetic(inputSlab, i, kind, builder, stringPool, consumed, labelByBlock);
+                        MapArithmetic(inputSlab, i, kind, builder, stringPool, consumed);
                         break;
                 }
             }
 
             return builder.Build();
+        }
+
+        /// <summary>
+        /// Maps each target block to the pool offset of the Label that
+        /// opens it. Keyed by the Block ID of the Label instruction
+        /// itself; the first Label wins when a block carries more than
+        /// one — a block is entered at its first instruction, so the
+        /// branch target is the block's opening label.
+        /// </summary>
+        private static Dictionary<int, uint> BuildLabelByBlock(InstList inputSlab)
+        {
+            var labelByBlock = new Dictionary<int, uint>();
+            for (int i = 0; i < inputSlab.Count; i++)
+            {
+                if (inputSlab.GetKind(i) == (byte)MlirInstructionKind.Label
+                    && inputSlab.GetArgCount(i) >= 1)
+                {
+                    int blockId = inputSlab.GetBlockId(i);
+                    if (blockId != 0 && !labelByBlock.ContainsKey(blockId))
+                        labelByBlock[blockId] = inputSlab.GetOperand(i, 0);
+                }
+            }
+            return labelByBlock;
         }
 
         private static InstList Empty()
@@ -217,14 +234,14 @@ namespace GameVM.Compiler.Backend.Atari2600
         }
 
         /// <summary>Maps an arithmetic/compare MLIR op to its LLIR op with resolved operands.</summary>
-        private void MapArithmetic(InstList inputSlab, int instIdx, byte kind, InstListBuilder builder, StringPool stringPool, HashSet<int> consumed, Dictionary<int, uint> labelByBlock)
+        private void MapArithmetic(InstList inputSlab, int instIdx, byte kind, InstListBuilder builder, StringPool stringPool, HashSet<int> consumed)
         {
             ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
             byte llirKind = MapToLlirKind(kind, instIdx);
 
             if (TryEmitMultiply(builder, stringPool, llirKind, operands, instIdx))
                 return;
-            if (TryEmitLoadThenOp(inputSlab, instIdx, builder, stringPool, llirKind, operands, consumed, labelByBlock))
+            if (TryEmitLoadThenOp(inputSlab, instIdx, builder, stringPool, llirKind, operands, consumed))
                 return;
             if (TryEmitBitwiseNot(builder, stringPool, llirKind, operands, instIdx))
                 return;
@@ -323,7 +340,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// a single-byte Cmp would decide the following branch on the
         /// low bytes alone, so `x := 256; if x = 0` would take the
         /// then-arm and a case selector of 251 would match a -5 label.</summary>
-        private bool TryEmitLoadThenOp(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, byte llirKind, ReadOnlySpan<uint> operands, HashSet<int> consumed, Dictionary<int, uint> labelByBlock)
+        private bool TryEmitLoadThenOp(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, byte llirKind, ReadOnlySpan<uint> operands, HashSet<int> consumed)
         {
             if (!IsLoadThenOpKind(llirKind) || operands.Length < 2)
                 return false;
@@ -339,7 +356,7 @@ namespace GameVM.Compiler.Backend.Atari2600
 
             if (llirKind == (byte)LlirInstructionKind.Cmp
                 && ArithmeticWidth(operands, stringPool) == 2
-                && TryEmitWideCmp(inputSlab, instIdx, builder, stringPool, operands, consumed, labelByBlock))
+                && TryEmitWideCmp(inputSlab, instIdx, builder, stringPool, operands, consumed))
             {
                 return true;
             }
@@ -377,7 +394,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// semantics until their encodings land.
         /// A one-slot operand has no high byte: its high contribution is
         /// immediate 0, which is exact — the missing byte is zero.</summary>
-        private bool TryEmitWideCmp(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, ReadOnlySpan<uint> operands, HashSet<int> consumed, Dictionary<int, uint> labelByBlock)
+        private bool TryEmitWideCmp(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, ReadOnlySpan<uint> operands, HashSet<int> consumed)
         {
             int nextIdx = instIdx + 1;
             bool hasTransition = false;
@@ -410,7 +427,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             // as ProcessBranch does. Passing the Block ID through would
             // let the code generator resolve it as a pool offset and
             // jump to the wrong address silently.
-            uint target = ResolveBranchTarget(nextIdx, branchOperands[0], labelByBlock);
+            uint target = ResolveBranchTarget(nextIdx, branchOperands[0], _labelByBlock);
             if (hasTransition || hasBcs)
                 consumed.Add(instIdx + 1);
             consumed.Add(nextIdx);
@@ -1004,44 +1021,13 @@ namespace GameVM.Compiler.Backend.Atari2600
             return false;
         }
 
-        private static void ProcessBranch(InstList inputSlab, int instIdx, InstListBuilder builder,
-            Dictionary<int, uint> labelByBlock)
+        private void ProcessBranch(InstList inputSlab, int instIdx, InstListBuilder builder)
         {
             ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
             if (operands.Length < 1) return;
 
-            uint targetLabel = ResolveBranchTarget(instIdx, operands[0], labelByBlock);
-
-            bool isConditional = false;
-            bool invert = false;
-            bool carrySet = false;
-
-            if (instIdx > 0)
-            {
-                byte prevKind = inputSlab.GetKind(instIdx - 1);
-                if (prevKind == (byte)LlirInstructionKind.Transition)
-                {
-                    invert = true;
-
-                    if (instIdx > 1 && inputSlab.GetKind(instIdx - 2) == (byte)LlirInstructionKind.Cmp)
-                        isConditional = true;
-                }
-                else if (prevKind == (byte)LlirInstructionKind.Bcs)
-                {
-                    carrySet = true;
-
-                    if (instIdx > 1 && inputSlab.GetKind(instIdx - 2) == (byte)LlirInstructionKind.Cmp)
-                        isConditional = true;
-                }
-                else if (prevKind == (byte)LlirInstructionKind.Cmp)
-                {
-                    isConditional = true;
-                }
-                else if (prevKind == (byte)LlirInstructionKind.Load)
-                {
-                    isConditional = true;
-                }
-            }
+            uint targetLabel = ResolveBranchTarget(instIdx, operands[0], _labelByBlock);
+            (bool isConditional, bool invert, bool carrySet) = BranchPolarity(inputSlab, instIdx);
 
             if (isConditional)
             {
@@ -1059,6 +1045,24 @@ namespace GameVM.Compiler.Backend.Atari2600
             {
                 builder.Add((byte)LlirInstructionKind.Jump, InstructionFlag.None, 0, targetLabel);
             }
+        }
+
+        /// <summary>
+        /// The polarity of the branch at <paramref name="instIdx"/>: whether
+        /// it can fall through, and which marker precedes it. Conditionality
+        /// is the single shared rule in
+        /// <see cref="CfgConstructionPass.BranchIsConditional"/> — the CFG
+        /// and the backend must agree on it, or the CFG claims a
+        /// fall-through edge the ROM does not have (or misses one it does).
+        /// The marker only selects the 6502 conditional: Transition means
+        /// the branch inverts (BEQ), Bcs means it branches on carry set.
+        /// </summary>
+        private static (bool IsConditional, bool Invert, bool CarrySet) BranchPolarity(InstList inputSlab, int instIdx)
+        {
+            bool invert = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Transition;
+            bool carrySet = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Bcs;
+            bool isConditional = CfgConstructionPass.BranchIsConditional(inputSlab, instIdx);
+            return (isConditional, invert, carrySet);
         }
 
         /// <summary>

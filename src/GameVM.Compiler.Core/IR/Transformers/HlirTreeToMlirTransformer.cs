@@ -72,7 +72,16 @@ public sealed class HlirTreeToMlirTransformer
         if (list.Count == 0)
             return;
 
-        // Map each label's pool offset to the index of its Label instruction.
+        Dictionary<uint, int> labelIndexByOffset = BuildLabelIndex(list);
+        FlagBranchTerminators(list);
+        new CfgConstructionPass(list).Build(terminatorIdx => Successors(list, labelIndexByOffset, terminatorIdx));
+        RewriteBranchTargets(list, labelIndexByOffset);
+    }
+
+    // Maps each label's pool offset to the index of its Label instruction.
+    // The first Label wins when a pool offset is interned twice.
+    private static Dictionary<uint, int> BuildLabelIndex(InstList list)
+    {
         var labelIndexByOffset = new Dictionary<uint, int>();
         for (int i = 0; i < list.Count; i++)
         {
@@ -83,58 +92,63 @@ public sealed class HlirTreeToMlirTransformer
                     labelIndexByOffset[offset] = i;
             }
         }
+        return labelIndexByOffset;
+    }
 
-        // A branch terminates its block.
+    // A branch terminates its block.
+    private static void FlagBranchTerminators(InstList list)
+    {
         for (int i = 0; i < list.Count; i++)
         {
             if (list.GetKind(i) == (byte)MlirInstructionKind.Branch)
                 list.SetFlags(i, (ushort)(list.GetFlags(i) | (ushort)InstructionFlag.Terminator));
         }
+    }
 
-        // Successors of a terminator: the branch target, plus the
-        // fall-through instruction when the branch is conditional
-        // (CfgConstructionPass.BranchIsConditional — the same rule the
-        // backend uses to decide between a conditional Branch and an
-        // unconditional Jump). A branch naming a label with no Label
-        // instruction, or carrying no target operand, is malformed MLIR
-        // and fails loudly here, never silently.
-        int[] Successors(int terminatorIdx)
-        {
-            if (list.GetKind(terminatorIdx) != (byte)MlirInstructionKind.Branch)
-                return Array.Empty<int>();
-            if (list.GetArgCount(terminatorIdx) < 1)
-                throw new GameVmException(
-                    ErrorCode.UnhandledInstruction,
-                    "HlirTreeToMlirTransformer found a Branch with no target operand at MLIR index " +
-                    $"{terminatorIdx}.",
-                    ErrorSeverity.Error,
-                    new Dictionary<string, object?>
-                    {
-                        ["SlabIndex"] = terminatorIdx,
-                    });
-            uint labelOffset = list.GetOperand(terminatorIdx, 0);
-            if (!labelIndexByOffset.TryGetValue(labelOffset, out int targetIdx))
-                throw new GameVmException(
-                    ErrorCode.UnhandledInstruction,
-                    "HlirTreeToMlirTransformer found a Branch at MLIR index " +
-                    $"{terminatorIdx} targeting label pool offset {labelOffset}, which has no " +
-                    "Label instruction in this stream.",
-                    ErrorSeverity.Error,
-                    new Dictionary<string, object?>
-                    {
-                        ["SlabIndex"] = terminatorIdx,
-                        ["LabelPoolOffset"] = labelOffset,
-                    });
-            bool conditional = CfgConstructionPass.BranchIsConditional(list, terminatorIdx);
-            if (conditional && terminatorIdx + 1 < list.Count)
-                return new[] { targetIdx, terminatorIdx + 1 };
-            return new[] { targetIdx };
-        }
+    // Successors of a terminator: the branch target, plus the fall-through
+    // instruction when the branch is conditional
+    // (CfgConstructionPass.BranchIsConditional — the same rule the backend
+    // uses to decide between a conditional Branch and an unconditional
+    // Jump). A branch naming a label with no Label instruction, or
+    // carrying no target operand, is malformed MLIR and fails loudly
+    // here, never silently.
+    private static int[] Successors(InstList list, Dictionary<uint, int> labelIndexByOffset, int terminatorIdx)
+    {
+        if (list.GetKind(terminatorIdx) != (byte)MlirInstructionKind.Branch)
+            return Array.Empty<int>();
+        if (list.GetArgCount(terminatorIdx) < 1)
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                "HlirTreeToMlirTransformer found a Branch with no target operand at MLIR index " +
+                $"{terminatorIdx}.",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    ["SlabIndex"] = terminatorIdx,
+                });
+        uint labelOffset = list.GetOperand(terminatorIdx, 0);
+        if (!labelIndexByOffset.TryGetValue(labelOffset, out int targetIdx))
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                "HlirTreeToMlirTransformer found a Branch at MLIR index " +
+                $"{terminatorIdx} targeting label pool offset {labelOffset}, which has no " +
+                "Label instruction in this stream.",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    ["SlabIndex"] = terminatorIdx,
+                    ["LabelPoolOffset"] = labelOffset,
+                });
+        bool conditional = CfgConstructionPass.BranchIsConditional(list, terminatorIdx);
+        if (conditional && terminatorIdx + 1 < list.Count)
+            return new[] { targetIdx, terminatorIdx + 1 };
+        return new[] { targetIdx };
+    }
 
-        new CfgConstructionPass(list).Build(Successors);
-
-        // Rewrite each branch target from the label's pool offset to the
-        // Block ID of the block the label opens.
+    // Rewrites each branch target from the label's pool offset to the
+    // Block ID of the block the label opens.
+    private static void RewriteBranchTargets(InstList list, Dictionary<uint, int> labelIndexByOffset)
+    {
         for (int i = 0; i < list.Count; i++)
         {
             if (list.GetKind(i) != (byte)MlirInstructionKind.Branch)

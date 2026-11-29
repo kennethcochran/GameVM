@@ -198,9 +198,12 @@ public class HlirTreeToMlirTransformerTests
         var tree = builder.Build();
 
         var ex = Assert.Throws<GameVmException>(() => _transformer.Transform(tree));
-        Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
-        Assert.That(ex.Message, Does.Contain("no Label instruction"));
-        Assert.That(ex.Context["SlabIndex"], Is.EqualTo(0));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex.Message, Does.Contain("no Label instruction"));
+            Assert.That(ex.Context["SlabIndex"], Is.Zero);
+        }
     }
 
     [Test]
@@ -1405,18 +1408,21 @@ public class HlirTreeToMlirTransformerTests
         var result = new HlirTreeToMlirTransformer(pool).Transform(tree);
 
         // Baseline shape: Label, Cmp, Transition, Branch, Assign, Branch, Label.
-        Assert.That(result.Count, Is.EqualTo(7));
-        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label));
-        Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp));
-        Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition));
-        Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch));
-        Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
-        Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
-        Assert.That(result.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(7));
+            Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp));
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition));
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
+        }
 
         // Every instruction is assigned to a block (0 = Unassigned).
         for (int i = 0; i < result.Count; i++)
-            Assert.That(result.GetBlockId(i), Is.Not.EqualTo(0),
+            Assert.That(result.GetBlockId(i), Is.Not.Zero,
                 $"instruction {i} must be assigned to a block");
 
         // The branch operands must be Block IDs, not label pool offsets:
