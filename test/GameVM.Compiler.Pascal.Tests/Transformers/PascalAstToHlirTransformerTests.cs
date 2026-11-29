@@ -2,7 +2,9 @@ using GameVM.Compiler.Pascal.Ast;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Hlir;
 
+using GameVM.Compiler.Pascal.ANTLR;
 using GameVM.Compiler.Pascal.Transformers;
+using Antlr4.Runtime;
 
 namespace GameVM.Compiler.Pascal.Tests.Transformers
 {
@@ -116,7 +118,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         [Test]
         public void Transform_UnaryMinusLiteral_FoldsToTwosComplement()
         {
-            // x := -5  ->  Assign(Identifier x, LiteralInt "251")
+            // x := -5  ->  Assign(Identifier x, LiteralInt "65531")
             var pool = new StringPool();
             var builder = new AstBuilder();
             uint xOffset = pool.Intern("x");
@@ -146,14 +148,14 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             var assignChildren = hlir.Children(assignIdx);
             Assert.That(hlir.GetKind(assignChildren[1]), Is.EqualTo((byte)HlirNodeKind.LiteralInt),
                 "-5 must constant-fold to a LiteralInt");
-            Assert.That(pool.Resolve(hlir[assignChildren[1]].Payload), Is.EqualTo("251"),
-                "-5 folds to its 8-bit two's complement value 251");
+            Assert.That(pool.Resolve(hlir[assignChildren[1]].Payload), Is.EqualTo("65531"),
+                "-5 folds to its 16-bit two's complement value 65531");
         }
 
         [Test]
         public void Transform_UnaryMinusNamedConstant_FoldsToTwosComplement()
         {
-            // const FIVE = 5; x := -FIVE  ->  Assign(Identifier x, LiteralInt "251")
+            // const FIVE = 5; x := -FIVE  ->  Assign(Identifier x, LiteralInt "65531")
             var pool = new StringPool();
             var builder = new AstBuilder();
             uint xOffset = pool.Intern("x");
@@ -187,7 +189,110 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             var assignChildren = hlir.Children(assignIdx);
             Assert.That(hlir.GetKind(assignChildren[1]), Is.EqualTo((byte)HlirNodeKind.LiteralInt));
-            Assert.That(pool.Resolve(hlir[assignChildren[1]].Payload), Is.EqualTo("251"));
+            Assert.That(pool.Resolve(hlir[assignChildren[1]].Payload), Is.EqualTo("65531"));
+        }
+
+        [Test]
+        public void UnaryMinusOfLiteralFoldsToSixteenBitTwosComplement()
+        {
+            // -N must fold to its 16-bit two's complement value (65536 - N),
+            // not the 8-bit one: -5 is 65531, not 251. Today the fold masks
+            // to 8 bits ((256 - (N & 0xFF)) & 0xFF), so -5 folds to 251 and
+            // -256 folds to 0 — both silently wrong once values are 16-bit.
+            var cases = new (string Literal, string Expected)[]
+            {
+                ("5", "65531"),
+                ("1", "65535"),
+                ("256", "65280"),
+            };
+            using (Assert.EnterMultipleScope())
+            {
+                foreach (var (literal, expected) in cases)
+                {
+                    string actual = FoldUnaryMinusOfLiteral(literal);
+                    Assert.That(actual, Is.EqualTo(expected),
+                        $"-{literal} must fold to its 16-bit two's complement value {expected}");
+                }
+            }
+        }
+
+        [Test]
+        public void Transform_SmallLiteralAssignment_FoldsUnchanged()
+        {
+            // Guard: widening values to 16 bits must not disturb small
+            // literals — x := 42 still folds to "42".
+            Assert.That(AssignedLiteralValue("42"), Is.EqualTo("42"));
+        }
+
+        /// <summary>Builds `x := -N;` for a literal N, lowers it, and
+        /// returns the folded value as decimal text.</summary>
+        private static string FoldUnaryMinusOfLiteral(string literal)
+        {
+            var pool = new StringPool();
+            var builder = new AstBuilder();
+            uint xOffset = pool.Intern("x");
+            uint intOffset = pool.Intern("integer");
+
+            int target = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
+            int literalNode = builder.Add((byte)PascalAstNodeKind.LiteralInt, 0, pool.Intern(literal));
+            int unary = builder.Add((byte)PascalAstNodeKind.UnaryOp, 0, (uint)'-', literalNode);
+            int assign = builder.Add((byte)PascalAstNodeKind.Assignment, 0, 0, target, unary);
+
+            int xId = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
+            int xType = builder.Add((byte)PascalAstNodeKind.TypeDefinition, 0, intOffset);
+            int xDecl = builder.Add((byte)PascalAstNodeKind.VariableDeclaration, 0, 0, xId, xType);
+
+            int block = builder.Add((byte)PascalAstNodeKind.Block, 0, 0, assign);
+            int method = builder.Add((byte)PascalAstNodeKind.MethodDeclaration, 0, pool.Intern("main"), xDecl, block);
+            builder.Add((byte)PascalAstNodeKind.Program, 0, 0, method);
+
+            var transformer = new PascalAstToHlirTransformer(pool);
+            var hlir = transformer.Transform(builder.Build());
+
+            int assignIdx = -1;
+            for (int i = 0; i < hlir.Count; i++)
+                if (hlir.GetKind(i) == (byte)HlirNodeKind.Assign) { assignIdx = i; break; }
+            Assert.That(assignIdx, Is.GreaterThanOrEqualTo(0), "Assign node should be present");
+
+            var assignChildren = hlir.Children(assignIdx);
+            Assert.That(hlir.GetKind(assignChildren[1]), Is.EqualTo((byte)HlirNodeKind.LiteralInt),
+                "-N must constant-fold to a LiteralInt");
+            return pool.Resolve(hlir[assignChildren[1]].Payload);
+        }
+
+        /// <summary>Builds `x := N;` for a literal N, lowers it, and
+        /// returns the assigned value as decimal text.</summary>
+        private static string AssignedLiteralValue(string literal)
+        {
+            var pool = new StringPool();
+            var builder = new AstBuilder();
+            uint xOffset = pool.Intern("x");
+            uint intOffset = pool.Intern("integer");
+
+            int target = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
+            int value = builder.Add((byte)PascalAstNodeKind.LiteralInt, 0, pool.Intern(literal));
+            int assign = builder.Add((byte)PascalAstNodeKind.Assignment, 0, 0, target, value);
+
+            int xId = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
+            int xType = builder.Add((byte)PascalAstNodeKind.TypeDefinition, 0, intOffset);
+            int xDecl = builder.Add((byte)PascalAstNodeKind.VariableDeclaration, 0, 0, xId, xType);
+
+            int block = builder.Add((byte)PascalAstNodeKind.Block, 0, 0, assign);
+            int method = builder.Add((byte)PascalAstNodeKind.MethodDeclaration, 0, pool.Intern("main"), xDecl, block);
+            builder.Add((byte)PascalAstNodeKind.Program, 0, 0, method);
+
+            var transformer = new PascalAstToHlirTransformer(pool);
+            var hlir = transformer.Transform(builder.Build());
+
+            int assignIdx = -1;
+            for (int i = 0; i < hlir.Count; i++)
+                if (hlir.GetKind(i) == (byte)HlirNodeKind.Assign) { assignIdx = i; break; }
+            Assert.That(assignIdx, Is.GreaterThanOrEqualTo(0), "Assign node should be present");
+
+            var assignChildren = hlir.Children(assignIdx);
+            Assert.That(hlir.GetKind(assignChildren[1]), Is.EqualTo((byte)HlirNodeKind.LiteralInt),
+                "a literal assignment must lower to a LiteralInt");
+            return pool.Resolve(hlir[assignChildren[1]].Payload);
         }
 
         private static AstTree BuildCallStatementAst(StringPool pool, string callee)
@@ -256,6 +361,69 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                         $"{left} {OpName(op)} {right} must fold to {expected}");
                 }
             });
+        }
+
+        [Test]
+        public void ModOfLiteralsFoldsToCorrectValue()
+        {
+            // The constant fold in BuildBinaryOp had no '%' arm, so a
+            // constant mod fell through to the default and folded to
+            // 0: `x := 3 mod 2` assigned 0 instead of 1 (and a constant
+            // mod case selector dispatched to the wrong arm). A zero
+            // divisor folds to 0, exactly as the '/' arm already
+            // treats it.
+            var cases = new (string Left, string Right, string Expected)[]
+            {
+                ("3", "2", "1"),
+                ("4", "2", "0"),
+                ("5", "0", "0"),
+            };
+            Assert.Multiple(() =>
+            {
+                foreach (var (left, right, expected) in cases)
+                {
+                    string actual = FoldMod(left, right);
+                    Assert.That(actual, Is.EqualTo(expected),
+                        $"{left} mod {right} must fold to {expected}");
+                }
+            });
+        }
+
+        /// <summary>Builds `x := left mod right;` for literal operands,
+        /// lowers it, and returns the folded value as decimal text.</summary>
+        private static string FoldMod(string left, string right)
+        {
+            var pool = new StringPool();
+            var builder = new AstBuilder();
+            uint xOffset = pool.Intern("x");
+            uint intOffset = pool.Intern("integer");
+
+            int target = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
+            int leftLit = builder.Add((byte)PascalAstNodeKind.LiteralInt, 0, pool.Intern(left));
+            int rightLit = builder.Add((byte)PascalAstNodeKind.LiteralInt, 0, pool.Intern(right));
+            int mod = builder.Add((byte)PascalAstNodeKind.BinaryOp, 0, (uint)'%', leftLit, rightLit);
+            int assign = builder.Add((byte)PascalAstNodeKind.Assignment, 0, 0, target, mod);
+
+            int xId = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
+            int xType = builder.Add((byte)PascalAstNodeKind.TypeDefinition, 0, intOffset);
+            int xDecl = builder.Add((byte)PascalAstNodeKind.VariableDeclaration, 0, 0, xId, xType);
+
+            int block = builder.Add((byte)PascalAstNodeKind.Block, 0, 0, assign);
+            int method = builder.Add((byte)PascalAstNodeKind.MethodDeclaration, 0, pool.Intern("main"), xDecl, block);
+            builder.Add((byte)PascalAstNodeKind.Program, 0, 0, method);
+
+            var transformer = new PascalAstToHlirTransformer(pool);
+            var hlir = transformer.Transform(builder.Build());
+
+            int assignIdx = -1;
+            for (int i = 0; i < hlir.Count; i++)
+                if (hlir.GetKind(i) == (byte)HlirNodeKind.Assign) { assignIdx = i; break; }
+            Assert.That(assignIdx, Is.GreaterThanOrEqualTo(0), "Assign node should be present");
+
+            var assignChildren = hlir.Children(assignIdx);
+            Assert.That(hlir.GetKind(assignChildren[1]), Is.EqualTo((byte)HlirNodeKind.LiteralInt),
+                "a literal mod must constant-fold to a LiteralInt");
+            return pool.Resolve(hlir[assignChildren[1]].Payload);
         }
 
         private static string OpName(char op)
@@ -406,6 +574,52 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 Assert.That(unaryChildren.Length, Is.EqualTo(1), "UnaryOp must have exactly one operand child");
                 Assert.That(hlir.GetKind(unaryChildren[0]), Is.EqualTo((byte)HlirNodeKind.Identifier));
                 Assert.That(hlir[unaryChildren[0]].Payload, Is.EqualTo(yOffset), "operand must be y");
+            }
+        }
+
+        [Test]
+        public void ExpressionCallLowersToCallWithCorrectFunctionName()
+        {
+            // Seam test through the real visitor: parse `result := Double(5);`
+            // and transform the resulting AST. The HLIR Call must name Double.
+            // A Call whose payload resolves to an empty name is the silent
+            // miscompile this spec pins: the backend then has no label to
+            // resolve for the call. The Call's only argument must be the
+            // literal 5 — not the callee name consumed as a spurious
+            // Identifier argument while the real argument vanishes.
+            const string code = @"
+                program Test;
+                var result: integer;
+                begin
+                    result := Double(5);
+                end.
+            ";
+            var inputStream = new AntlrInputStream(code);
+            var lexer = new PascalLexer(inputStream);
+            var parser = new PascalParser(new CommonTokenStream(lexer));
+            var pool = new StringPool();
+            var visitor = new PascalToAstVisitor(new AstBuilder(), pool);
+            visitor.Visit(parser.program());
+            var ast = visitor.BuildTree();
+
+            var transformer = new PascalAstToHlirTransformer(pool);
+            var hlir = transformer.Transform(ast);
+
+            int callIdx = -1;
+            for (int i = 0; i < hlir.Count; i++)
+                if (hlir.GetKind(i) == (byte)HlirNodeKind.Call) { callIdx = i; break; }
+
+            Assert.That(callIdx, Is.GreaterThanOrEqualTo(0), "an expression call must lower to an HLIR Call");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(pool.Resolve(hlir[callIdx].Payload), Is.EqualTo("double"),
+                    "the HLIR Call payload must carry the callee name in its canonical (lowercase) spelling, matching statement calls and declarations");
+                var callChildren = hlir.Children(callIdx);
+                Assert.That(callChildren.Length, Is.EqualTo(1),
+                    "the Call must have exactly its one real argument");
+                Assert.That(hlir.GetKind(callChildren[0]), Is.EqualTo((byte)HlirNodeKind.LiteralInt),
+                    "the argument must be the literal 5, not the callee name");
+                Assert.That(pool.Resolve(hlir[callChildren[0]].Payload), Is.EqualTo("5"));
             }
         }
 
