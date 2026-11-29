@@ -175,8 +175,11 @@ public class PascalSemanticAnalyzerTests
         // this half, the assertion above passes vacuously while function
         // declarations are dropped before analysis.
         var control = Analyze("program Test;\nfunction Seven: Integer;\nbegin\n  Eight := 42;\nend;\nbegin\nend.");
-        Assert.That(control, Has.Length.EqualTo(1));
-        Assert.That(control[0].Message, Does.Contain("Undefined variable 'Eight'"));
-        Assert.That(control[0].ErrorCode, Is.EqualTo("PAS0001"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(control, Has.Length.EqualTo(1));
+            Assert.That(control[0].Message, Does.Contain("Undefined variable 'Eight'"));
+            Assert.That(control[0].ErrorCode, Is.EqualTo("PAS0001"));
+        }
     }
 }
