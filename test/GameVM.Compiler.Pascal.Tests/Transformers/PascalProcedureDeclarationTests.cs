@@ -362,7 +362,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 Assert.That(pSubtree.Count(i =>
                     hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
                     frontend.StringPool!.Resolve(hlir[i].Payload) == "p"),
-                    Is.EqualTo(0),
+                    Is.Zero,
                     "the read (p + 1) inside a procedure body must fold to the enclosing constant 1, not lower as the identifier p");
                 Assert.That(pSubtree.Any(i =>
                     hlir.GetKind(i) == (byte)HlirNodeKind.LiteralInt &&
