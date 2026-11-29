@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using GameVM.Compiler.Core.Interfaces;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Pascal.Ast;
@@ -33,6 +32,17 @@ namespace GameVM.Compiler.Pascal.Semantics
         private readonly Dictionary<uint, string> _declaredTypes = new();
         private readonly HashSet<uint> _constants = new();
         private readonly HashSet<uint> _declaredProcedures = new();
+        /// <summary>Declared variables indexed by name, case-insensitively:
+        /// each entry maps a declared variable's name to its canonical pool
+        /// offset (the offset the declaration interned). The index is the
+        /// single case-insensitive lookup — it replaces scanning
+        /// <see cref="_declaredVariables"/> and resolving every candidate —
+        /// and it returns the declaration's offset so type checks look
+        /// <see cref="_declaredTypes"/> up under the right key. Kept in step
+        /// with <see cref="_declaredVariables"/> at every mutation
+        /// (Analyze's reset, RegisterDeclaration, ProcessMethodDeclaration's
+        /// snapshot/restore).</summary>
+        private readonly Dictionary<string, uint> _declaredVariableByName = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<SemanticError> _errors = new();
         private IReadOnlyList<(int Line, int Column)> _positions = null!;
         private const string ErrorCodeUndefinedVariable = "PAS0001";
@@ -55,6 +65,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             _declaredTypes.Clear();
             _constants.Clear();
             _declaredProcedures.Clear();
+            _declaredVariableByName.Clear();
             _errors.Clear();
             _positions = positions ?? throw new ArgumentNullException(nameof(positions));
 
@@ -152,16 +163,26 @@ namespace GameVM.Compiler.Pascal.Semantics
             var savedTypes = new Dictionary<uint, string>(_declaredTypes);
             var savedConstants = new HashSet<uint>(_constants);
             var savedProcedures = new HashSet<uint>(_declaredProcedures);
+            var savedNames = new Dictionary<string, uint>(_declaredVariableByName, StringComparer.OrdinalIgnoreCase);
 
-            // A callable's own name is assignable inside its body: for a
+            // Only a function name is assignable inside its own body: for a
             // function, `Name := value` sets the return value, so the name
-            // is in scope as a variable while the body is walked. It is
-            // added after the snapshot, so the restore below removes it —
-            // the name is not a variable in the enclosing body. (The AST
-            // uses one MethodDeclaration shape for procedures and
-            // functions, so a procedure name is likewise accepted as a
-            // target inside its own body; no test pins the distinction.)
-            _declaredVariables.Add(astTree[stmtIdx].Payload);
+            // is in scope as a variable while the body is walked. A
+            // procedure has no return value, so its name stays
+            // non-assignable (PAS0001); the visitor marks function
+            // declarations with the Function flag on the MethodDeclaration
+            // node, and the program entry's MethodDeclaration ("main")
+            // carries no flag either. The name is added after the snapshot,
+            // so the restore below removes it — the name is not a variable
+            // in the enclosing body.
+            if ((astTree[stmtIdx].Flags & (ushort)PascalAstNodeFlag.Function) != 0)
+            {
+                uint callableOffset = astTree[stmtIdx].Payload;
+                _declaredVariables.Add(callableOffset);
+                string callableName = _pool.Resolve(callableOffset);
+                if (!string.IsNullOrEmpty(callableName))
+                    _declaredVariableByName[callableName] = callableOffset;
+            }
 
             var mChildren = astTree.Children(stmtIdx);
             for (int i = 0; i < mChildren.Length - 1; i++)
@@ -180,6 +201,9 @@ namespace GameVM.Compiler.Pascal.Semantics
             _constants.UnionWith(savedConstants);
             _declaredProcedures.Clear();
             _declaredProcedures.UnionWith(savedProcedures);
+            _declaredVariableByName.Clear();
+            foreach (var pair in savedNames)
+                _declaredVariableByName[pair.Key] = pair.Value;
         }
 
         /// <summary>Reports a call to a procedure that was never declared.
@@ -233,6 +257,9 @@ namespace GameVM.Compiler.Pascal.Semantics
 
             uint nameOffset = astTree[children[0]].Payload;
             _declaredVariables.Add(nameOffset);
+            string name = _pool.Resolve(nameOffset);
+            if (!string.IsNullOrEmpty(name))
+                _declaredVariableByName[name] = nameOffset;
 
             if (children.Length > 1)
             {
@@ -262,23 +289,30 @@ namespace GameVM.Compiler.Pascal.Semantics
                 _constants.Add(nameNode.Payload);
         }
 
-        /// <summary>Whether an identifier names a declared variable. Pascal
-        /// identifiers are case-insensitive, but the string pool is not: a
-        /// name interned in one case ("Seven") and the same name interned in
-        /// another ("seven") are different offsets. Callable names are
-        /// interned lowercased by the visitor while variable references keep
-        /// their source case, so an offset check alone misses a function name
-        /// used as an assignment target inside its own body. Fall back to
-        /// comparing the resolved names case-insensitively.</summary>
-        private bool IsDeclaredVariable(uint offset)
+        /// <summary>Resolves an identifier to its declaration,
+        /// case-insensitively, returning the declaration's own pool offset.
+        /// Pascal identifiers are case-insensitive, but the string pool is
+        /// not: a name interned in one case ("Seven") and the same name
+        /// interned in another ("seven") are different offsets. An exact
+        /// offset hit wins; a reference in a different case falls back to
+        /// the name index, which returns the declaration's offset — the type
+        /// check looks <see cref="_declaredTypes"/> up under that offset, so
+        /// a mixed-case assignment to an Integer still reports its
+        /// mismatch.</summary>
+        private bool TryResolveDeclaredVariable(uint offset, out uint declaredOffset)
         {
             if (_declaredVariables.Contains(offset))
+            {
+                declaredOffset = offset;
                 return true;
+            }
             string name = _pool.Resolve(offset);
             if (string.IsNullOrEmpty(name))
+            {
+                declaredOffset = 0;
                 return false;
-            return _declaredVariables.Any(declared =>
-                string.Equals(_pool.Resolve(declared), name, StringComparison.OrdinalIgnoreCase));
+            }
+            return _declaredVariableByName.TryGetValue(name, out declaredOffset);
         }
 
         private void ProcessAssignment(AstTree astTree, int stmtIdx)
@@ -291,23 +325,27 @@ namespace GameVM.Compiler.Pascal.Semantics
             int valueIdx = children[1];
             var targetNode = astTree[targetIdx];
 
+            // Resolve the target once and reuse the result: the undefined
+            // check, the type check, and the walk-skip below all need the
+            // same answer.
+            bool targetDeclared = false;
             if (targetNode.Kind == (byte)PascalAstNodeKind.Identifier)
             {
                 uint targetOffset = targetNode.Payload;
-                if (!IsDeclaredVariable(targetOffset))
+                targetDeclared = TryResolveDeclaredVariable(targetOffset, out uint declaredOffset);
+                if (!targetDeclared)
                 {
                     Report(targetIdx, $"Undefined variable '{_pool.Resolve(targetOffset)}'", ErrorCodeUndefinedVariable);
                 }
                 else
                 {
-                    ReportIntegerLiteralTypeMismatch(astTree, valueIdx, targetOffset);
+                    ReportIntegerLiteralTypeMismatch(astTree, valueIdx, declaredOffset);
                 }
             }
 
             // Never abort early — walk both children (skip target only when
             // it was an undefined Identifier, to avoid double-reporting).
-            bool targetWasUndefined = targetNode.Kind == (byte)PascalAstNodeKind.Identifier &&
-                                      !IsDeclaredVariable(targetNode.Payload);
+            bool targetWasUndefined = targetNode.Kind == (byte)PascalAstNodeKind.Identifier && !targetDeclared;
             if (!targetWasUndefined)
                 ProcessExpression(astTree, targetIdx);
             ProcessExpression(astTree, valueIdx);
@@ -401,7 +439,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             {
                 case PascalAstNodeKind.Identifier:
                     uint offset = node.Payload;
-                    if (!IsDeclaredVariable(offset) && !_constants.Contains(offset))
+                    if (!TryResolveDeclaredVariable(offset, out _) && !_constants.Contains(offset))
                         Report(exprIdx, $"Undefined variable '{_pool.Resolve(offset)}'", ErrorCodeUndefinedVariable);
                     return;
                 case PascalAstNodeKind.BinaryOp:

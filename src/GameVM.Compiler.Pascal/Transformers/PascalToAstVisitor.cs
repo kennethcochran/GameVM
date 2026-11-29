@@ -169,7 +169,9 @@ namespace GameVM.Compiler.Pascal.Transformers
             // callable: the Block carries the body's own const/var
             // declarations plus its compound statement. Before this override
             // existed, VisitBlock never visited the declaration part at all
-            // and every user procedure was silently dropped.
+            // and every user procedure was silently dropped. No flags: a
+            // procedure has no return value, so the analyzer must not
+            // register its name as an assignable variable.
             uint nameOffset = InternIdentifier(context.identifier().GetText());
             var blockResult = VisitBlock(context.block());
             int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
@@ -186,11 +188,13 @@ namespace GameVM.Compiler.Pascal.Transformers
             // through the same ProcessFunction path with an implicit Return.
             // The return type is not carried: caller-side return capture is
             // a separate slice, and until then the return value stays in the
-            // function-name slot.
+            // function-name slot. The node carries the Function flag so the
+            // analyzer can tell it from a procedure: only a function name is
+            // assignable inside its own body.
             uint nameOffset = InternIdentifier(context.identifier().GetText());
             var blockResult = VisitBlock(context.block());
             int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
-            return Add((byte)PascalAstNodeKind.MethodDeclaration, 0, nameOffset, context.Start, blockIdx);
+            return Add((byte)PascalAstNodeKind.MethodDeclaration, (ushort)PascalAstNodeFlag.Function, nameOffset, context.Start, blockIdx);
         }
 
         public override object VisitVariableDeclaration(PascalParser.VariableDeclarationContext context)

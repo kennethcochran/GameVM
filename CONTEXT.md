@@ -203,12 +203,21 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   lowercased name offset, child = body Block) and lowers through
   `ProcessFunction` with an implicit Return; the function name is in scope as
   a variable inside its body (the return target), so `Seven := 42` is
-  accepted, and it leaves scope when the body ends. The analyzer matches
-  declared variables case-insensitively: the pool is case-sensitive while
-  Pascal identifiers are not, and callable names are interned lowercased
-  while references keep source case. Regression-tested in
-  `PascalToAstVisitorTests.FunctionDeclarationProducesMethodDeclaration`,
+  accepted, and it leaves scope when the body ends. The node carries the
+  `PascalAstNodeFlag.Function` flag so the analyzer can tell it from a
+  procedure: a procedure name assigned inside its own body is still
+  PAS0001, and the program entry's `MethodDeclaration` ("main") carries no
+  flag either. The analyzer matches declared variables case-insensitively
+  through a name index that returns the declaration's own offset: the pool
+  is case-sensitive while Pascal identifiers are not, and callable names
+  are interned lowercased while references keep source case — so a
+  mixed-case assignment to an Integer (`X := 'hello'` for `var x:
+  Integer`) reports PAS0002 naming the declared variable. Regression-tested
+  in `PascalToAstVisitorTests.FunctionDeclarationProducesMethodDeclaration`,
   `PascalSemanticAnalyzerTests.FunctionNameAssignmentInsideFunctionIsNotUndefinedVariable`,
+  `PascalSemanticAnalyzerTests.ProcedureNameAssignmentInsideProcedureIsUndefinedVariable`,
+  `PascalSemanticAnalyzerTests.MixedCaseReferenceToIntegerVariableReportsTypeMismatch`,
+  `PascalSemanticAnalyzerTests.MixedCaseTypeMismatchNamesTheReferencedVariable`,
   `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
   and `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`.
 - **Known remaining gaps (not lowered yet):** parameterized

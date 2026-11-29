@@ -76,9 +76,10 @@ public class PascalProcedureRomTests
         return false;
     }
 
-    /// <summary>Finds a JSR (0x20) whose absolute target lands exactly on
-    /// the given byte sequence inside the ROM image.</summary>
-    private static bool HasJsrToSequence(byte[] rom, params byte[] sequence)
+    /// <summary>Finds the target of a JSR (0x20) whose absolute target lands
+    /// exactly on the given byte sequence inside the ROM image, or -1 when no
+    /// such JSR exists.</summary>
+    private static int FindJsrTarget(byte[] rom, params byte[] sequence)
     {
         for (int i = 0; i + 2 < rom.Length; i++)
         {
@@ -90,10 +91,14 @@ public class PascalProcedureRomTests
             {
                 if (rom[target + j] != sequence[j]) { match = false; break; }
             }
-            if (match) return true;
+            if (match) return target;
         }
-        return false;
+        return -1;
     }
+
+    /// <summary>Whether a JSR in the ROM targets the given byte sequence.</summary>
+    private static bool HasJsrToSequence(byte[] rom, params byte[] sequence) =>
+        FindJsrTarget(rom, sequence) >= 0;
 
     private const string IfTrueAndIfFalseProgram =
         "program Test;\n" +
@@ -326,14 +331,17 @@ public class PascalProcedureRomTests
         // The body's first statement is x := 42 (LDA #42; STA $80): a JSR
         // from the main body must land exactly on it, i.e. the body is
         // emitted once as a callable slab, not inlined or dropped.
-        Assert.That(HasJsrToSequence(rom, 0xA9, 0x2A, 0x85, 0x80), Is.True,
+        int bodyStart = FindJsrTarget(rom, 0xA9, 0x2A, 0x85, 0x80);
+        Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0),
             "the ROM must contain the function body (LDA #42; STA $80; ...) and a JSR targeting it");
         // Two 4-byte stores (x := 42, then Seven := 42 into the
-        // function-name slot) and the body terminates in RTS.
-        int bodyStart = IndexOfSequence(rom, 0, 0xA9, 0x2A, 0x85, 0x80);
-        Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0));
-        Assert.That(rom[bodyStart + 8], Is.EqualTo(0x60),
-            "the function body must terminate in RTS (0x60) after its two stores");
+        // function-name slot $81) and the body terminates in RTS — all
+        // checked at the JSR target itself, so a first-match search
+        // elsewhere in the ROM cannot check a different body, and a body
+        // that never stores the function result cannot pass.
+        Assert.That(rom.AsSpan(bodyStart, 9).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, 0x2A, 0x85, 0x80, 0xA9, 0x2A, 0x85, 0x81, 0x60 }),
+            "the function body at the JSR target must be the two stores (x := 42; Seven := 42 into slot $81) terminated by RTS");
         // The unresolved-label fallback JSR $F000 must not appear.
         Assert.That(ContainsSequence(rom, 0x20, 0x00, 0xF0), Is.False,
             "a call to a declared function must never fall back to JSR $F000 (reset entry)");
