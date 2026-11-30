@@ -2658,5 +2658,36 @@ public class MidToLowLevelTransformerTests
             }
         }
 
+        [Test]
+        public void Transform_BranchWithoutOperand_Throws()
+        {
+            // A Branch with no target operand is malformed MLIR: the
+            // backend must fail loudly rather than silently drop the
+            // branch from the LLIR.
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 1, 11u);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 1);
+            InstList mlir = builder.Build();
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+        }
+
+        [Test]
+        public void Transform_BranchToMissingLabel_Throws()
+        {
+            // A Branch naming a block with no Label instruction is
+            // malformed MLIR: the backend must fail loudly rather than
+            // resolve the Block ID as a pool offset and jump to the
+            // wrong address.
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 1, 11u);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 1, 99u);
+            InstList mlir = builder.Build();
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+        }
+
         #endregion
 }

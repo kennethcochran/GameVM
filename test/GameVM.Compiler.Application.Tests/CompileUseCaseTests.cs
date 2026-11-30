@@ -9,7 +9,6 @@ using GameVM.Compiler.Core.IR.Interfaces;
 using GameVM.Compiler.Core.Interfaces;
 using GameVM.Compiler.Core.IR.Hlir;
 using GameVM.Compiler.Core.IR.Buffers;
-using GameVM.Compiler.Core.IR.Slab;
 using GameVM.Compiler.Core.IR.Soa;
 
 namespace UnitTests.Application
@@ -17,11 +16,6 @@ namespace UnitTests.Application
     [TestFixture]
     public class CompileUseCaseTests
     {
-        // Successor lists shared by the Cfg shape assertions (CA1861: a
-        // fresh array literal per assertion allocates on every run).
-        private static readonly int[] HeaderSuccessors = { 1, 2 };
-        private static readonly int[] BodySuccessors = { 0 };
-
         private CompileUseCase _compileUseCase = null!;
 
         [SetUp]
@@ -209,14 +203,11 @@ namespace UnitTests.Application
         }
 
         [Test]
-        public void Execute_WhileLoop_ResultCarriesCfgWithLoopEdges()
+        public void Execute_WhileLoop_Succeeds()
         {
-            // Every compilation constructs a real CFG from its MLIR and
-            // exposes it on the result: a while loop has three blocks
-            // (header, body, exit) with the header falling through to the
-            // body and branching to the exit, and the body branching back
-            // to the header. Removing the CFG construction must fail this
-            // test — the table is the observable proof the wiring ran.
+            // A while-loop program compiles successfully. The control-flow
+            // graph is the MLIR itself now: there is no separate table built
+            // per compilation and nothing to expose on the result.
             var useCase = new CompileUseCase(
                 new MockFrontendWhileLoop(),
                 new MockMidLevelOptimizer(),
@@ -229,94 +220,7 @@ namespace UnitTests.Application
             var result = useCase.Execute("program test; begin end.", ".pas",
                 new CompilationOptions { Target = Architecture.Atari2600 });
 
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(result.Success, Is.True, result.ErrorMessage);
-                Assert.That(result.Cfg, Is.Not.Null, "a successful compilation carries its CFG");
-            }
-            CfgTable cfg = result.Cfg!.Value;
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(cfg.BlockCount, Is.EqualTo(3), "the loop has three blocks: header, body, exit");
-                Assert.That(cfg.GetBlockOffset(0), Is.Zero, "header starts at instruction 0");
-                Assert.That(cfg.GetBlockOffset(1), Is.EqualTo(4), "body starts at instruction 4");
-                Assert.That(cfg.GetBlockOffset(2), Is.EqualTo(6), "exit starts at instruction 6");
-                Assert.That(cfg.GetSuccessors(0), Is.EquivalentTo(HeaderSuccessors),
-                    "the header falls through to the body and branches to the exit");
-                Assert.That(cfg.GetSuccessors(1), Is.EquivalentTo(BodySuccessors),
-                    "the body branches back to the header");
-                Assert.That(cfg.GetSuccessors(2), Is.Empty, "the exit block has no outgoing edges");
-            }
-        }
-
-        [Test]
-        public void ConstructCfg_WhileLoop_ReturnsTableWithLoopEdges()
-        {
-            CfgTable table = CompileUseCase.ConstructCfg(BuildMlirWhileLoop());
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(table.BlockCount, Is.EqualTo(3), "the loop has three blocks: header, body, exit");
-                Assert.That(table.GetBlockOffset(0), Is.Zero, "header starts at instruction 0");
-                Assert.That(table.GetBlockOffset(1), Is.EqualTo(4), "body starts at instruction 4");
-                Assert.That(table.GetBlockOffset(2), Is.EqualTo(6), "exit starts at instruction 6");
-                Assert.That(table.GetSuccessors(0), Is.EquivalentTo(HeaderSuccessors),
-                    "the header falls through to the body and branches to the exit");
-                Assert.That(table.GetSuccessors(1), Is.EquivalentTo(BodySuccessors),
-                    "the body branches back to the header");
-                Assert.That(table.GetSuccessors(2), Is.Empty, "the exit block has no outgoing edges");
-            }
-        }
-
-        [Test]
-        public void ConstructCfg_BranchWithoutOperand_ThrowsGameVmException()
-        {
-            var builder = new InstListBuilder();
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 1, 11u);
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 1);
-            InstList mlir = builder.Build();
-
-            var ex = Assert.Throws<GameVmException>(() => CompileUseCase.ConstructCfg(mlir));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
-                Assert.That(ex.Message, Does.Contain("no target operand"));
-                Assert.That(ex.Context["SlabIndex"], Is.EqualTo(1));
-            }
-        }
-
-        [Test]
-        public void ConstructCfg_BranchToMissingBlock_ThrowsGameVmException()
-        {
-            var builder = new InstListBuilder();
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 1, 11u);
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 1, 9u);
-            InstList mlir = builder.Build();
-
-            var ex = Assert.Throws<GameVmException>(() => CompileUseCase.ConstructCfg(mlir));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
-                Assert.That(ex.Message, Does.Contain("block 9"));
-                Assert.That(ex.Context["SlabIndex"], Is.EqualTo(1));
-            }
-        }
-
-        // The while-loop MLIR shape (same as the transformer's own While
-        // test): Label, Cmp, Transition, Branch, Assign, Branch, Label.
-        // The header branch targets the exit block (Block ID 3); the body
-        // branch targets the header block (Block ID 1).
-        private static InstList BuildMlirWhileLoop()
-        {
-            var builder = new InstListBuilder();
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 1, 11u);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, 0x80u, 0u);
-            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 1);
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 1, 3u);
-            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, 0x80u, 0u);
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 2, 1u);
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 3, 22u);
-            return builder.Build();
+            Assert.That(result.Success, Is.True, result.ErrorMessage);
         }
 
         private class MockFrontendWhileLoop : ILanguageFrontend

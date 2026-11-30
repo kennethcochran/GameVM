@@ -1,5 +1,6 @@
 using GameVM.Compiler.Core.IR.Slab;
 using GameVM.Compiler.Core.IR.Buffers;
+using GameVM.Compiler.Core.IR;
 using GameVM.Compiler.Core.IR.Transformers;
 using GameVM.Compiler.Core.Enums;
 using GameVM.Compiler.Pascal;
@@ -95,6 +96,55 @@ namespace GameVM.Compiler.Optimizers.MidLevel.Tests
             
             // Assert
             Assert.That(resultSlab.Count, Is.GreaterThan(0));
+        }
+
+        [Test]
+        public void OptimizeSlab_ConstantFoldedAssign_KeepsSourceBlockId()
+        {
+            // When the optimizer folds a constant assignment, the folded
+            // Assign must keep the source instruction's Block ID: a folded
+            // instruction with an Unassigned Block ID would break the
+            // MLIR-is-a-CFG invariant for every instruction downstream of
+            // the fold. Today the fold never fires at all (the constants
+            // map is never populated), so this fails because no folded
+            // assignment exists; the fix must wire up constant tracking
+            // and carry the source Block ID onto the folded Assign.
+            var mlir = BuildHlirSlabFromSource("program Test;\nvar x: Integer;\nbegin\n  x := (5 + 3);\nend.");
+            uint xOffset = _frontend.StringPool!.Intern("x");
+
+            int sourceAssign = FindAssign(mlir, xOffset);
+            Assert.That(sourceAssign, Is.GreaterThanOrEqualTo(0), "the source program must assign x");
+            int sourceBlock = mlir.GetBlockId(sourceAssign);
+            Assert.That(sourceBlock, Is.Not.Zero, "the source assignment must be assigned to a block");
+
+            InstList optimized = _optimizer.OptimizeSlab(mlir, _frontend.StringPool!, OptimizationLevel.Aggressive);
+
+            int folded = FindAssignWithValue(optimized, xOffset, 8u);
+            Assert.That(folded, Is.GreaterThanOrEqualTo(0), "the optimizer must fold x := (5 + 3) to x := 8");
+            Assert.That(optimized.GetBlockId(folded), Is.EqualTo(sourceBlock),
+                "the folded assignment must keep the source assignment's Block ID");
+        }
+
+        private static int FindAssign(InstList slab, uint target)
+        {
+            for (int i = 0; i < slab.Count; i++)
+            {
+                if ((MlirInstructionKind)slab.GetKind(i) != MlirInstructionKind.Assign) continue;
+                var operands = slab.GetOperands(i);
+                if (operands.Length >= 1 && operands[0] == target) return i;
+            }
+            return -1;
+        }
+
+        private static int FindAssignWithValue(InstList slab, uint target, uint value)
+        {
+            for (int i = 0; i < slab.Count; i++)
+            {
+                if ((MlirInstructionKind)slab.GetKind(i) != MlirInstructionKind.Assign) continue;
+                var operands = slab.GetOperands(i);
+                if (operands.Length >= 2 && operands[0] == target && operands[1] == value) return i;
+            }
+            return -1;
         }
 
         [Test]
