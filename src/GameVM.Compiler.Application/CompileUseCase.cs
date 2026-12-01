@@ -3,9 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR;
-using GameVM.Compiler.Core.IR.Slab;
 using GameVM.Compiler.Core.IR.Soa;
-using GameVM.Compiler.Core.IR.SlabProcessing;
 using GameVM.Compiler.Core.IR.Interfaces;
 using GameVM.Compiler.Core.Interfaces;
 using GameVM.Compiler.Application.Services;
@@ -90,15 +88,11 @@ namespace GameVM.Compiler.Application
                     return FailResult(extension, options, "Failed to lower HLIR tree to MLIR");
                 }
 
-                // Every compilation constructs a real CFG from its MLIR: the
-                // pass re-derives the blocks from the branch operands (Block
-                // IDs) and fails loudly if a branch names a block that does
-                // not exist, instead of emitting a ROM that jumps to the
-                // wrong address. No compilation stage consumes the table
-                // yet; it is exposed on the result for inspection and
-                // tooling, and its construction is what validates the MLIR
-                // branch encoding on every compilation.
-                CfgTable cfg = ConstructCfg(mlirFromHlir);
+                // The MLIR is a CFG by construction: the transformer assigns
+                // Block IDs at emit time and fails loudly on a branch naming
+                // a block no Label opens, so no second derivation is needed
+                // here. The branch encoding is validated on every
+                // compilation by the transformer itself.
 
                 // Validate Capability Profile
                 if (options.Enforcement == EnforcementLevel.Strict)
@@ -164,8 +158,7 @@ namespace GameVM.Compiler.Application
                     Target = options.Target,
                     Profile = options.Profile,
                     ErrorMessage = string.Empty,
-                    Symbols = symbols,
-                    Cfg = cfg
+                    Symbols = symbols
                 };
             }
             catch (CompilerException ex)
@@ -196,59 +189,6 @@ namespace GameVM.Compiler.Application
                 Target = options.Target,
                 ErrorMessage = errorMessage
             };
-        }
-
-        /// <summary>
-        /// Builds the control-flow graph for a compilation's MLIR. Branch
-        /// operands are Block IDs: a branch's successors are the block its
-        /// operand names (found by the first instruction carrying that Block
-        /// ID) plus the fall-through instruction when the branch is
-        /// conditional. A branch naming a block with no instruction, or
-        /// carrying no target operand, fails loudly. Internal so the
-        /// Application tests can pin the fail-loud contract directly;
-        /// the table itself is exposed on the compilation result.
-        /// </summary>
-        internal static CfgTable ConstructCfg(InstList mlir)
-        {
-            int FirstIndexOfBlock(int blockId)
-            {
-                for (int i = 0; i < mlir.Count; i++)
-                    if (mlir.GetBlockId(i) == blockId) return i;
-                return -1;
-            }
-
-            int[] Successors(int terminatorIdx)
-            {
-                if ((MlirInstructionKind)mlir.GetKind(terminatorIdx) != MlirInstructionKind.Branch)
-                    return Array.Empty<int>();
-                if (mlir.GetArgCount(terminatorIdx) < 1)
-                    throw new GameVmException(
-                        ErrorCode.UnhandledInstruction,
-                        $"CompileUseCase found a Branch with no target operand at MLIR index {terminatorIdx}.",
-                        ErrorSeverity.Error,
-                        new Dictionary<string, object?>
-                        {
-                            ["SlabIndex"] = terminatorIdx,
-                        });
-                int targetBlockId = (int)mlir.GetOperand(terminatorIdx, 0);
-                int targetIdx = FirstIndexOfBlock(targetBlockId);
-                if (targetIdx < 0)
-                    throw new GameVmException(
-                        ErrorCode.UnhandledInstruction,
-                        $"CompileUseCase found a Branch at MLIR index {terminatorIdx} targeting block " +
-                        $"{targetBlockId}, which has no instruction in this stream.",
-                        ErrorSeverity.Error,
-                        new Dictionary<string, object?>
-                        {
-                            ["SlabIndex"] = terminatorIdx,
-                            ["BlockId"] = targetBlockId,
-                        });
-                if (CfgConstructionPass.BranchIsConditional(mlir, terminatorIdx) && terminatorIdx + 1 < mlir.Count)
-                    return new[] { targetIdx, terminatorIdx + 1 };
-                return new[] { targetIdx };
-            }
-
-            return new CfgConstructionPass(mlir).Build(Successors);
         }
 
         /// <summary>
@@ -410,14 +350,5 @@ namespace GameVM.Compiler.Application
         /// Symbol table populated during frontend parsing.
         /// </summary>
         public SymbolTable Symbols { get; set; }
-
-        /// <summary>
-        /// The control-flow graph constructed from the MLIR for this
-        /// compilation: basic blocks with terminators and edges, keyed by
-        /// stable Block IDs. Null when compilation failed before the CFG
-        /// was constructed. No compilation stage consumes it yet — it is
-        /// exposed for inspection and tooling.
-        /// </summary>
-        public CfgTable? Cfg { get; set; }
     }
 }

@@ -106,14 +106,6 @@ public readonly struct InstList
         return _blockIds[instIndex];
     }
 
-    /// <summary>Sets the CFG block ID at the specified index. Accepts a BlockId handle value
-    /// (0 = unassigned via BlockId.Unassigned, 1+ = assigned).</summary>
-    public void SetBlockId(int instIndex, int blockId)
-    {
-        CheckIndex(instIndex);
-        _blockIds[instIndex] = blockId;
-    }
-
     /// <summary>
     /// Gets the operand span for the instruction at <paramref name="instIndex"/>.
     /// Fast path (argCount &lt;= MAX_FIXED_OPS): span over the fixed operand slots.
@@ -174,28 +166,6 @@ public readonly struct InstList
     }
 
     /// <summary>
-    /// Writes a single operand value for an instruction, transparently handling the
-    /// fast path (fixedOps) and slow path (extra pool). Used when a later pipeline
-    /// stage rewrites an operand in place (e.g. a branch target resolved from a
-    /// label pool offset to a Block ID).
-    /// </summary>
-    public void SetOperand(int instIndex, int operandIndex, uint value)
-    {
-        int argCount = GetArgCount(instIndex);
-        if (operandIndex < 0 || operandIndex >= argCount)
-            throw new ArgumentOutOfRangeException(nameof(operandIndex));
-
-        if (argCount <= InstConstants.MAX_FIXED_OPS)
-        {
-            _fixedOps[instIndex * InstConstants.MAX_FIXED_OPS + operandIndex] = value;
-        }
-        else
-        {
-            _extra[(int)_extraOffsets[instIndex] + operandIndex] = value;
-        }
-    }
-
-    /// <summary>
     /// Compacts the extra operand pool to reduce fragmentation.
     /// Returns a new <see cref="InstList"/> with a defragmented extra pool.
     /// </summary>
@@ -234,30 +204,6 @@ public readonly struct InstList
             _blockIds,
             _count,
             cursor);
-    }
-
-    /// <summary>
-    /// Returns a new <see cref="InstList"/> with updated block IDs.
-    /// Used by CFG construction to assign block IDs after building the slab.
-    /// </summary>
-    public InstList WithBlockIds(ReadOnlySpan<int> blockIds)
-    {
-        if (blockIds.Length != _count)
-            throw new ArgumentException("Block IDs length must match instruction count", nameof(blockIds));
-
-        var newBlockIds = new int[_count];
-        blockIds.CopyTo(newBlockIds);
-
-        return new InstList(
-            _tags,
-            _flags,
-            _argCounts,
-            _fixedOps,
-            _extra,
-            _extraOffsets,
-            newBlockIds,
-            _count,
-            _extraUsed);
     }
 
     /// <summary>

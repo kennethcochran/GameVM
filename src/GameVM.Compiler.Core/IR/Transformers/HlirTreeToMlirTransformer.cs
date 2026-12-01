@@ -4,7 +4,6 @@ using GameVM.Compiler.Core.Enums;
 using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Hlir;
-using GameVM.Compiler.Core.IR.SlabProcessing;
 using GameVM.Compiler.Core.IR.Soa;
 
 namespace GameVM.Compiler.Core.IR.Transformers;
@@ -36,6 +35,16 @@ public sealed class HlirTreeToMlirTransformer
     private const string TreeIndexKey = "TreeIndex";
     private const string HlirKindKey = "HlirKind";
 
+    // CFG state, assigned at emit time. Block IDs are pre-allocated when
+    // a label is created (first-mention order) and every instruction is
+    // stamped with its block as it is emitted, so the MLIR stream is a
+    // CFG the moment the transformer finishes it. There is no post-pass:
+    // no CfgConstructionPass, no CfgTable, no second derivation.
+    private readonly Dictionary<uint, int> _blockIdByLabelOffset = new();
+    private int _nextBlockId;
+    private int _currentBlockId;
+    private bool _pendingNewBlock;
+
 
 
     public HlirTreeToMlirTransformer(StringPool stringPool)
@@ -52,110 +61,129 @@ public sealed class HlirTreeToMlirTransformer
         var builder = new InstListBuilder();
         _labelCounter = 0;
         _tempCounter = 0;
+        _nextBlockId = 1;
+        _blockIdByLabelOffset.Clear();
+        _currentBlockId = 0;
+        _pendingNewBlock = true;
         int rootIdx = tree.Count - 1;
 
         ProcessNode(tree, rootIdx, builder);
 
         InstList list = builder.Build();
-        AssignBlocks(list);
+        ValidateBranchTargets(list);
         return list;
     }
 
-    // Turns the flat stream into a real CFG: every branch terminates its
-    // block, every instruction is assigned a Block ID by CfgConstructionPass,
-    // and every branch target is rewritten from the target label's StringPool
-    // offset to the stable Block ID of the block that label opens. The pass
-    // assigns the Block IDs in place; the CfgTable it returns is rebuilt
-    // (and kept, as the per-compilation CFG) by CompileUseCase.
-    private static void AssignBlocks(InstList list)
+    // Allocates the Block ID for a label the first time it is mentioned
+    // (created, branched to, or emitted), so a forward reference
+    // resolves to a stable ID before the Label instruction exists.
+    // IDs are handed out in first-mention order.
+    private int BlockIdForLabel(uint labelOffset)
     {
-        if (list.Count == 0)
-            return;
-
-        Dictionary<uint, int> labelIndexByOffset = BuildLabelIndex(list);
-        FlagBranchTerminators(list);
-        new CfgConstructionPass(list).Build(terminatorIdx => Successors(list, labelIndexByOffset, terminatorIdx));
-        RewriteBranchTargets(list, labelIndexByOffset);
+        if (_blockIdByLabelOffset.TryGetValue(labelOffset, out int blockId))
+            return blockId;
+        blockId = _nextBlockId++;
+        _blockIdByLabelOffset[labelOffset] = blockId;
+        return blockId;
     }
 
-    // Maps each label's pool offset to the index of its Label instruction.
-    // The first Label wins when a pool offset is interned twice.
-    private static Dictionary<uint, int> BuildLabelIndex(InstList list)
+    // Creates a generated label: interns the name and pre-allocates its
+    // Block ID now, so the ID exists before any branch to it is emitted.
+    private uint CreateLabel(string prefix)
     {
-        var labelIndexByOffset = new Dictionary<uint, int>();
-        for (int i = 0; i < list.Count; i++)
+        string name = $"{prefix}_{_labelCounter++}";
+        uint offset = _pool.Intern(name);
+        BlockIdForLabel(offset);
+        return offset;
+    }
+
+    // Emits one instruction, stamping it with its block. A Label opens
+    // its pre-allocated block; any other instruction goes into the block
+    // currently open, opening a fresh one first when the previous
+    // instruction was a Branch or Return (textbook leader rule). A Branch
+    // is a terminator, so it carries the Terminator flag and closes its
+    // block; a Return closes its block without the flag, as before.
+    private void Emit(InstListBuilder builder, byte kind, InstructionFlag flags, ReadOnlySpan<uint> operands)
+    {
+        int blockId;
+        if (kind == (byte)MlirInstructionKind.Label)
         {
-            if (list.GetKind(i) == (byte)MlirInstructionKind.Label && list.GetArgCount(i) >= 1)
+            blockId = BlockIdForLabel(operands[0]);
+            _currentBlockId = blockId;
+            _pendingNewBlock = false;
+        }
+        else
+        {
+            if (_pendingNewBlock)
             {
-                uint offset = list.GetOperand(i, 0);
-                if (!labelIndexByOffset.ContainsKey(offset))
-                    labelIndexByOffset[offset] = i;
+                _currentBlockId = _nextBlockId++;
+                _pendingNewBlock = false;
             }
+            blockId = _currentBlockId;
         }
-        return labelIndexByOffset;
+        if (kind == (byte)MlirInstructionKind.Branch)
+            flags |= InstructionFlag.Terminator;
+        builder.Add(kind, flags, blockId, operands);
+        if (kind == (byte)MlirInstructionKind.Branch || kind == (byte)MlirInstructionKind.Return)
+            _pendingNewBlock = true;
     }
 
-    // A branch terminates its block.
-    private static void FlagBranchTerminators(InstList list)
+    private void Emit(InstListBuilder builder, byte kind, InstructionFlag flags)
+        => Emit(builder, kind, flags, ReadOnlySpan<uint>.Empty);
+
+    private void Emit(InstListBuilder builder, byte kind, InstructionFlag flags, uint operand0)
     {
+        Span<uint> ops = stackalloc uint[1];
+        ops[0] = operand0;
+        Emit(builder, kind, flags, ops);
+    }
+
+    private void Emit(InstListBuilder builder, byte kind, InstructionFlag flags, uint operand0, uint operand1)
+    {
+        Span<uint> ops = stackalloc uint[2];
+        ops[0] = operand0;
+        ops[1] = operand1;
+        Emit(builder, kind, flags, ops);
+    }
+
+    // A branch naming a block no Label opens is malformed MLIR: fail
+    // loudly rather than emit a branch to nowhere. Every branch operand
+    // is a Block ID, so the target block must contain a Label.
+    private static void ValidateBranchTargets(InstList list)
+    {
+        var labelBlockIds = new HashSet<int>();
         for (int i = 0; i < list.Count; i++)
         {
-            if (list.GetKind(i) == (byte)MlirInstructionKind.Branch)
-                list.SetFlags(i, (ushort)(list.GetFlags(i) | (ushort)InstructionFlag.Terminator));
+            if (list.GetKind(i) == (byte)MlirInstructionKind.Label)
+                labelBlockIds.Add(list.GetBlockId(i));
         }
-    }
-
-    // Successors of a terminator: the branch target, plus the fall-through
-    // instruction when the branch is conditional
-    // (CfgConstructionPass.BranchIsConditional — the same rule the backend
-    // uses to decide between a conditional Branch and an unconditional
-    // Jump). A branch naming a label with no Label instruction, or
-    // carrying no target operand, is malformed MLIR and fails loudly
-    // here, never silently.
-    private static int[] Successors(InstList list, Dictionary<uint, int> labelIndexByOffset, int terminatorIdx)
-    {
-        if (list.GetKind(terminatorIdx) != (byte)MlirInstructionKind.Branch)
-            return Array.Empty<int>();
-        if (list.GetArgCount(terminatorIdx) < 1)
-            throw new GameVmException(
-                ErrorCode.UnhandledInstruction,
-                "HlirTreeToMlirTransformer found a Branch with no target operand at MLIR index " +
-                $"{terminatorIdx}.",
-                ErrorSeverity.Error,
-                new Dictionary<string, object?>
-                {
-                    ["SlabIndex"] = terminatorIdx,
-                });
-        uint labelOffset = list.GetOperand(terminatorIdx, 0);
-        if (!labelIndexByOffset.TryGetValue(labelOffset, out int targetIdx))
-            throw new GameVmException(
-                ErrorCode.UnhandledInstruction,
-                "HlirTreeToMlirTransformer found a Branch at MLIR index " +
-                $"{terminatorIdx} targeting label pool offset {labelOffset}, which has no " +
-                "Label instruction in this stream.",
-                ErrorSeverity.Error,
-                new Dictionary<string, object?>
-                {
-                    ["SlabIndex"] = terminatorIdx,
-                    ["LabelPoolOffset"] = labelOffset,
-                });
-        bool conditional = CfgConstructionPass.BranchIsConditional(list, terminatorIdx);
-        if (conditional && terminatorIdx + 1 < list.Count)
-            return new[] { targetIdx, terminatorIdx + 1 };
-        return new[] { targetIdx };
-    }
-
-    // Rewrites each branch target from the label's pool offset to the
-    // Block ID of the block the label opens.
-    private static void RewriteBranchTargets(InstList list, Dictionary<uint, int> labelIndexByOffset)
-    {
         for (int i = 0; i < list.Count; i++)
         {
             if (list.GetKind(i) != (byte)MlirInstructionKind.Branch)
                 continue;
-            uint labelOffset = list.GetOperand(i, 0);
-            int targetIdx = labelIndexByOffset[labelOffset];
-            list.SetOperand(i, 0, (uint)list.GetBlockId(targetIdx));
+            if (list.GetArgCount(i) < 1)
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    "HlirTreeToMlirTransformer found a Branch with no target operand at MLIR index " +
+                    $"{i}.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        ["SlabIndex"] = i,
+                    });
+            int targetBlockId = (int)list.GetOperand(i, 0);
+            if (!labelBlockIds.Contains(targetBlockId))
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    "HlirTreeToMlirTransformer found a Branch at MLIR index " +
+                    $"{i} targeting block {targetBlockId}, which has no " +
+                    "Label instruction in this stream.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        ["SlabIndex"] = i,
+                        ["BlockId"] = targetBlockId,
+                    });
         }
     }
 
@@ -185,13 +213,13 @@ public sealed class HlirTreeToMlirTransformer
                 // into the body and hit its CalleeReturn (an RTS) with no
                 // return address on the stack. The outermost declaration
                 // is the entry itself and is never skipped.
-                string? afterFnLabel = null;
+                uint? afterFnLabel = null;
                 if (_functionDepth > 0)
                 {
-                    afterFnLabel = $"L_after_fn_{_labelCounter++}";
-                    builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(afterFnLabel));
+                    afterFnLabel = CreateLabel("L_after_fn");
+                    Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(afterFnLabel.Value));
                 }
-                builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, node.Payload);
+                Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, node.Payload);
                 var bodyChildren = tree.Children(idx);
                 if (bodyChildren.Length > 0)
                 {
@@ -206,7 +234,7 @@ public sealed class HlirTreeToMlirTransformer
                     }
                 }
                 if (afterFnLabel != null)
-                    builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(afterFnLabel));
+                    Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, afterFnLabel.Value);
                 break;
 
             case HlirNodeKind.Assign:
@@ -237,11 +265,11 @@ public sealed class HlirTreeToMlirTransformer
                 ProcessReturn(tree, idx, builder);
                 break;
             case HlirNodeKind.Label:
-                builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, node.Payload);
+                Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, node.Payload);
                 break;
 
             case HlirNodeKind.Jump:
-                builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, node.Payload);
+                Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(node.Payload));
                 break;
 
             case HlirNodeKind.Call:
@@ -259,11 +287,11 @@ public sealed class HlirTreeToMlirTransformer
                 // output must stay distinguishable downstream, because a
                 // target without a console has to reject output loudly while
                 // a Nop is simply skipped.
-                builder.Add((byte)MlirInstructionKind.Output, InstructionFlag.None, 0, node.Payload);
+                Emit(builder, (byte)MlirInstructionKind.Output, InstructionFlag.None, node.Payload);
                 break;
 
             case HlirNodeKind.Nop:
-                builder.Add((byte)MlirInstructionKind.Nop, InstructionFlag.None, 0);
+                Emit(builder, (byte)MlirInstructionKind.Nop, InstructionFlag.None);
                 break;
 
             case HlirNodeKind.VariableDeclaration:
@@ -322,12 +350,12 @@ public sealed class HlirTreeToMlirTransformer
 
         if (valueIdx < 0)
         {
-            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, targetOffset, 0);
+            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, targetOffset, 0);
             return;
         }
 
         uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);
-        builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, targetOffset, valueSlot);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, targetOffset, valueSlot);
     }
     private uint EvaluateExpression(HlirTree tree, int idx, InstListBuilder builder, out bool isImmediate)
     {
@@ -355,7 +383,7 @@ public sealed class HlirTreeToMlirTransformer
                     string temp = NewTemp();
                     uint tempOffset = _pool.Intern(temp);
                     ProcessCallStatement(tree, idx, builder);
-                    builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 0);
+                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
                     isImmediate = false;
                     return tempOffset;
                 }
@@ -380,13 +408,13 @@ public sealed class HlirTreeToMlirTransformer
                     byte kind = ArithToMlirKind(op);
                     if (kind != (byte)MlirInstructionKind.Nop)
                     {
-                        builder.Add(kind, InstructionFlag.None, 0, leftSlot, rightSlot);
-                        builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 0);
+                        Emit(builder, kind, InstructionFlag.None, leftSlot, rightSlot);
+                        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
                     }
                     else
                     {
-                        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, leftSlot, rightSlot);
-                        builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 1);
+                        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, leftSlot, rightSlot);
+                        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 1);
                     }
 
                     isImmediate = false;
@@ -423,7 +451,7 @@ public sealed class HlirTreeToMlirTransformer
                     uint tempOffset = _pool.Intern(temp);
                     if ((char)node.Payload == '!')
                     {
-                        builder.Add((byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, 0, operandSlot);
+                        Emit(builder, (byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, operandSlot);
                     }
                     else
                     {
@@ -436,9 +464,9 @@ public sealed class HlirTreeToMlirTransformer
                         // Sub, producing 251 for y = 5. A source-written
                         // binary Sub never carries the flag.
                         uint zeroSlot = _pool.Intern("0");
-                        builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.WideResult, 0, zeroSlot, operandSlot);
+                        Emit(builder, (byte)LlirInstructionKind.Sub, InstructionFlag.WideResult, zeroSlot, operandSlot);
                     }
-                    builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 0);
+                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
 
                     isImmediate = false;
                     return tempOffset;
@@ -485,10 +513,10 @@ public sealed class HlirTreeToMlirTransformer
         for (int i = 0; i < argSlots.Count; i++)
             ops[i + 1] = argSlots[i];
 
-        builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 0, ops);
+        Emit(builder, (byte)MlirInstructionKind.Call, InstructionFlag.None, ops);
     }
 
-    private static void ProcessVariableDeclaration(HlirTree tree, int idx, InstListBuilder builder)
+    private void ProcessVariableDeclaration(HlirTree tree, int idx, InstListBuilder builder)
     {
         var children = tree.Children(idx);
         if (children.Length < 1) return;
@@ -497,7 +525,7 @@ public sealed class HlirTreeToMlirTransformer
         var nameNode = tree[nameIdx];
         uint nameOffset = nameNode.Payload;
 
-        builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, nameOffset, 0);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, nameOffset, 0);
     }
 
     private void ProcessReturn(HlirTree tree, int idx, InstListBuilder builder)
@@ -510,13 +538,13 @@ public sealed class HlirTreeToMlirTransformer
         var children = tree.Children(idx);
         if (children.Length == 0)
         {
-            builder.Add((byte)MlirInstructionKind.Return, flags, 0);
+            Emit(builder, (byte)MlirInstructionKind.Return, flags);
             return;
         }
 
         int valueIdx = ChildIndex(tree, idx, 0);
         uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);
-        builder.Add((byte)MlirInstructionKind.Return, flags, 0, valueSlot);
+        Emit(builder, (byte)MlirInstructionKind.Return, flags, valueSlot);
     }
 
     private void ProcessIf(HlirTree tree, int idx, InstListBuilder builder)
@@ -528,23 +556,23 @@ public sealed class HlirTreeToMlirTransformer
         int thenIdx = ChildIndex(tree, idx, 1);
         int elseIdx = children.Length > 2 ? ChildIndex(tree, idx, 2) : -1;
 
-        string endLabel = $"L_if_end_{_labelCounter++}";
+        uint endLabel = CreateLabel("L_if_end");
 
         if (elseIdx < 0)
         {
             EmitConditionalBranch(tree, condIdx, builder, endLabel, invert: true);
             ProcessNode(tree, thenIdx, builder);
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
         }
         else
         {
-            string elseLabel = $"L_else_{_labelCounter++}";
+            uint elseLabel = CreateLabel("L_else");
             EmitConditionalBranch(tree, condIdx, builder, elseLabel, invert: false);
             ProcessNode(tree, thenIdx, builder);
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(endLabel));
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(elseLabel));
+            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(endLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, elseLabel);
             ProcessNode(tree, elseIdx, builder);
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
         }
     }
 
@@ -556,14 +584,14 @@ public sealed class HlirTreeToMlirTransformer
         int condIdx = ChildIndex(tree, idx, 0);
         int bodyIdx = ChildIndex(tree, idx, 1);
 
-        string loopLabel = $"L_while_{_labelCounter++}";
-        string endLabel = $"L_while_end_{_labelCounter++}";
+        uint loopLabelOffset = CreateLabel("L_while");
+        uint endLabelOffset = CreateLabel("L_while_end");
 
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(loopLabel));
-        EmitConditionalBranch(tree, condIdx, builder, endLabel, invert: true);
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
+        EmitConditionalBranch(tree, condIdx, builder, endLabelOffset, invert: true);
         ProcessNode(tree, bodyIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(loopLabel));
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(loopLabelOffset));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
     private void ProcessCase(HlirTree tree, int idx, InstListBuilder builder)
@@ -606,8 +634,8 @@ public sealed class HlirTreeToMlirTransformer
 
         int pairCount = (children.Length - 1) / 2;
         bool hasElse = (children.Length - 1) % 2 == 1;
-        string endLabel = $"L_case_end_{_labelCounter++}";
-        string elseLabel = hasElse ? $"L_case_else_{_labelCounter++}" : endLabel;
+        uint endLabel = CreateLabel("L_case_end");
+        uint elseLabel = hasElse ? CreateLabel("L_case_else") : endLabel;
 
         int pairIdx = 0;
         while (pairIdx < pairCount)
@@ -623,9 +651,9 @@ public sealed class HlirTreeToMlirTransformer
             // Where control lands when no label of this group matches:
             // the next group's first test, or the else/end fall-through
             // for the last group.
-            string afterGroupLabel = groupEnd == pairCount - 1
+            uint afterGroupLabel = groupEnd == pairCount - 1
                 ? elseLabel
-                : $"L_case_next_{_labelCounter++}";
+                : CreateLabel("L_case_next");
 
             if (groupEnd == pairIdx)
             {
@@ -638,7 +666,7 @@ public sealed class HlirTreeToMlirTransformer
                     builder);
             }
 
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(afterGroupLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, afterGroupLabel);
             pairIdx = groupEnd + 1;
         }
 
@@ -646,14 +674,14 @@ public sealed class HlirTreeToMlirTransformer
         {
             int elseIdx = ChildIndex(tree, idx, children.Length - 1);
             ProcessNode(tree, elseIdx, builder);
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
         }
     }
 
     /// <summary>Emits one label test: Cmp(selector, label) + a Branch to
-    /// <paramref name="skipLabel"/> taken when the selector differs.</summary>
+    /// <paramref name="skipLabelOffset"/> taken when the selector differs.</summary>
     private void EmitCaseLabelTest(HlirTree tree, int idx, int pairIdx, uint selectorSlot,
-        string skipLabel, InstListBuilder builder)
+        uint skipLabelOffset, InstListBuilder builder)
     {
         int labelIdx = ChildIndex(tree, idx, 1 + 2 * pairIdx);
         var labelNode = tree[labelIdx];
@@ -672,20 +700,20 @@ public sealed class HlirTreeToMlirTransformer
         }
 
         uint labelSlot = EvaluateExpression(tree, labelIdx, builder, out _);
-        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, selectorSlot, labelSlot);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(skipLabel));
+        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, selectorSlot, labelSlot);
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(skipLabelOffset));
     }
 
     /// <summary>Emits a single-pair group: the label test, the arm, and
     /// the arm's jump to the shared end label. The caller emits the
-    /// <paramref name="nextLabel"/> Label the test skips to.</summary>
+    /// <paramref name="nextLabelOffset"/> Label the test skips to.</summary>
     private void EmitCasePair(HlirTree tree, int idx, int pairIdx, uint selectorSlot,
-        string nextLabel, string endLabel, InstListBuilder builder)
+        uint nextLabelOffset, uint endLabelOffset, InstListBuilder builder)
     {
         int armIdx = ChildIndex(tree, idx, 2 + 2 * pairIdx);
-        EmitCaseLabelTest(tree, idx, pairIdx, selectorSlot, nextLabel, builder);
+        EmitCaseLabelTest(tree, idx, pairIdx, selectorSlot, nextLabelOffset, builder);
         ProcessNode(tree, armIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(endLabel));
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(endLabelOffset));
     }
 
     /// <summary>The per-group inputs to <see cref="EmitCaseGroup"/>,
@@ -695,7 +723,7 @@ public sealed class HlirTreeToMlirTransformer
     private readonly struct CaseGroupEmission
     {
         public CaseGroupEmission(int firstPair, int lastPair, uint selectorSlot,
-            string afterGroupLabel, string endLabel)
+            uint afterGroupLabel, uint endLabel)
         {
             FirstPair = firstPair;
             LastPair = lastPair;
@@ -707,8 +735,8 @@ public sealed class HlirTreeToMlirTransformer
         public int FirstPair { get; }
         public int LastPair { get; }
         public uint SelectorSlot { get; }
-        public string AfterGroupLabel { get; }
-        public string EndLabel { get; }
+        public uint AfterGroupLabel { get; }
+        public uint EndLabel { get; }
     }
 
     /// <summary>Emits a multi-label group (pairs
@@ -722,22 +750,22 @@ public sealed class HlirTreeToMlirTransformer
     private void EmitCaseGroup(HlirTree tree, int idx, CaseGroupEmission group, InstListBuilder builder)
     {
         int armIdx = ChildIndex(tree, idx, 2 + 2 * group.FirstPair);
-        string armLabel = $"L_case_arm_{_labelCounter++}";
+        uint armLabel = CreateLabel("L_case_arm");
 
-        string nextTestLabel = $"L_case_test_{_labelCounter++}";
+        uint nextTestLabel = CreateLabel("L_case_test");
         EmitCaseLabelTest(tree, idx, group.FirstPair, group.SelectorSlot, nextTestLabel, builder);
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(armLabel));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, armLabel);
         ProcessNode(tree, armIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(group.EndLabel));
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(group.EndLabel));
 
         for (int pairIdx = group.FirstPair + 1; pairIdx <= group.LastPair; pairIdx++)
         {
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(nextTestLabel));
-            string skipLabel = pairIdx == group.LastPair
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, nextTestLabel);
+            uint skipLabel = pairIdx == group.LastPair
                 ? group.AfterGroupLabel
-                : $"L_case_test_{_labelCounter++}";
+                : CreateLabel("L_case_test");
             EmitCaseLabelTest(tree, idx, pairIdx, group.SelectorSlot, skipLabel, builder);
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(armLabel));
+            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(armLabel));
             nextTestLabel = skipLabel;
         }
     }
@@ -750,17 +778,17 @@ public sealed class HlirTreeToMlirTransformer
         int bodyIdx = ChildIndex(tree, idx, 0);
         int condIdx = ChildIndex(tree, idx, 1);
 
-        string loopLabel = $"L_repeat_{_labelCounter++}";
-        string endLabel = $"L_repeat_end_{_labelCounter++}";
+        uint loopLabelOffset = CreateLabel("L_repeat");
+        uint endLabelOffset = CreateLabel("L_repeat_end");
 
         // The body runs before the first condition test — that ordering is
         // what distinguishes repeat from while. The back-edge fires while
         // the exit condition is false (invert: true selects that polarity
         // in EmitConditionalBranch), so the loop exits when it holds.
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(loopLabel));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
         ProcessNode(tree, bodyIdx, builder);
-        EmitConditionalBranch(tree, condIdx, builder, loopLabel, invert: true);
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+        EmitConditionalBranch(tree, condIdx, builder, loopLabelOffset, invert: true);
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
     private void ProcessFor(HlirTree tree, int idx, InstListBuilder builder)
@@ -772,15 +800,15 @@ public sealed class HlirTreeToMlirTransformer
         int condIdx = ChildIndex(tree, idx, 1);
         int bodyIdx = ChildIndex(tree, idx, 2);
 
-        string loopLabel = $"L_for_{_labelCounter++}";
-        string endLabel = $"L_for_end_{_labelCounter++}";
+        uint loopLabelOffset = CreateLabel("L_for");
+        uint endLabelOffset = CreateLabel("L_for_end");
 
         ProcessNode(tree, initIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(loopLabel));
-        EmitConditionalBranch(tree, condIdx, builder, endLabel, invert: true);
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
+        EmitConditionalBranch(tree, condIdx, builder, endLabelOffset, invert: true);
         ProcessNode(tree, bodyIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(loopLabel));
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(loopLabelOffset));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
     // The relational operators, by the payload char the frontend assigns
@@ -790,11 +818,11 @@ public sealed class HlirTreeToMlirTransformer
     private static bool IsComparisonOp(char op) =>
         op is '=' or '!' or '<' or '>' or 'L' or 'G';
 
-    private void EmitConditionalBranch(HlirTree tree, int condIdx, InstListBuilder builder, string targetLabel, bool invert)
+    private void EmitConditionalBranch(HlirTree tree, int condIdx, InstListBuilder builder, uint targetLabelOffset, bool invert)
     {
         ValidateBranchCondition(tree, condIdx);
 
-        uint labelOffset = _pool.Intern(targetLabel);
+        uint labelOffset = targetLabelOffset;
 
         var condNode = tree[condIdx];
         switch ((HlirNodeKind)condNode.Kind)
@@ -810,7 +838,7 @@ public sealed class HlirTreeToMlirTransformer
                         uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
 
                         // Emit Cmp(left, right) — sets Z flag for zero-test
-                        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, leftSlot, rightSlot);
+                        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, leftSlot, rightSlot);
 
                         // Polarity: emit Transition (→ BEQ) when the exit branch should
                         // fire on Z=1 (x==0). `<>` → emit Transition (BEQ); `=` → no
@@ -824,10 +852,10 @@ public sealed class HlirTreeToMlirTransformer
                         bool emitTransition = !isLessThan && opIsNotEqual == invert;
 
                         if (emitTransition)
-                            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 0);
+                            Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
                         if (isLessThan)
-                            builder.Add((byte)LlirInstructionKind.Bcs, InstructionFlag.None, 0);
-                        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, labelOffset);
+                            Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
+                        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
                     }
                 }
                 break;
@@ -865,11 +893,11 @@ public sealed class HlirTreeToMlirTransformer
                     // applies — unlike a comparison, there is no Cmp/BEQ/BNE
                     // to flip.
                     if (condNode.Payload == 0)
-                        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, labelOffset);
+                        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
                 }
                 break;
             default:
-                builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, labelOffset);
+                Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
                 break;
         }
     }
@@ -978,11 +1006,11 @@ public sealed class HlirTreeToMlirTransformer
     // so the backend renders the branch as BEQ (fire on Z set). The target
     // is the skip/exit/else label in every caller, so this polarity does
     // not depend on the caller's invert flag the way a comparison's does.
-    private static void EmitBranchOnZero(InstListBuilder builder, uint slot, uint labelOffset)
+    private void EmitBranchOnZero(InstListBuilder builder, uint slot, uint labelOffset)
     {
-        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, slot, 0);
-        builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 0);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, labelOffset);
+        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, slot, 0);
+        Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
     }
 
 }

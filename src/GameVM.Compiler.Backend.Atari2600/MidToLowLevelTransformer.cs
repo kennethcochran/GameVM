@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using GameVM.Compiler.Core.IR;
-using GameVM.Compiler.Core.IR.SlabProcessing;
 using GameVM.Compiler.Core.IR.Soa;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Interfaces;
@@ -1024,7 +1023,15 @@ namespace GameVM.Compiler.Backend.Atari2600
         private void ProcessBranch(InstList inputSlab, int instIdx, InstListBuilder builder)
         {
             ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
-            if (operands.Length < 1) return;
+            if (operands.Length < 1)
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"MidToLowLevelTransformer found a Branch with no target operand at MLIR index {instIdx}.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        [SlabIndexKey] = instIdx,
+                    });
 
             uint targetLabel = ResolveBranchTarget(instIdx, operands[0], _labelByBlock);
             (bool isConditional, bool invert, bool carrySet) = BranchPolarity(inputSlab, instIdx);
@@ -1050,18 +1057,15 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// <summary>
         /// The polarity of the branch at <paramref name="instIdx"/>: whether
         /// it can fall through, and which marker precedes it. Conditionality
-        /// is the single shared rule in
-        /// <see cref="CfgConstructionPass.BranchIsConditional"/> — the CFG
-        /// and the backend must agree on it, or the CFG claims a
-        /// fall-through edge the ROM does not have (or misses one it does).
-        /// The marker only selects the 6502 conditional: Transition means
+        /// is the Conditional flag the transformer sets at emit time; the
+        /// marker only selects the 6502 conditional: Transition means
         /// the branch inverts (BEQ), Bcs means it branches on carry set.
         /// </summary>
         private static (bool IsConditional, bool Invert, bool CarrySet) BranchPolarity(InstList inputSlab, int instIdx)
         {
             bool invert = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Transition;
             bool carrySet = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Bcs;
-            bool isConditional = CfgConstructionPass.BranchIsConditional(inputSlab, instIdx);
+            bool isConditional = ((InstructionFlag)inputSlab.GetFlags(instIdx)).HasFlag(InstructionFlag.Conditional);
             return (isConditional, invert, carrySet);
         }
 
