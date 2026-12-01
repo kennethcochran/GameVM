@@ -1,3 +1,5 @@
+using System;
+
 namespace GameVM.Compiler.Pascal
 {
     /// <summary>
@@ -56,5 +58,22 @@ namespace GameVM.Compiler.Pascal
         CaseBranch = 48,
         VariantCase = 49,
         ConstantDefinition = 58,
+    }
+
+    /// <summary>
+    /// Pascal-specific AST node flags, carried in <see cref="Ast.AstNode.Flags"/>.
+    /// A flag's meaning is defined per node kind; only the kinds named on each
+    /// value read it. No other layer interprets these bits.
+    /// </summary>
+    [Flags]
+    public enum PascalAstNodeMarkers : ushort
+    {
+        None = 0,
+
+        /// <summary>On a <see cref="PascalAstNodeKind.MethodDeclaration"/>: the
+        /// declaration is a function, not a procedure. The analyzer registers
+        /// the name as a variable (the return target) only for functions; the
+        /// transformer lowers both through the same path.</summary>
+        Function = 1,
     }
 }

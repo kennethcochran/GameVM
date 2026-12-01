@@ -202,7 +202,62 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   rebuilt instructions with `InstructionFlag.None`, silently stripping `CalleeReturn`
   (a called procedure's return became a jump to the halt loop). Regression-tested in
   `LowLevelOptimizerTests.OptimizeSlab_ShouldPreserveInstructionFlags`.
-- **Known remaining gaps (not lowered yet):** function declarations, parameterized
+- **Parameterless function declarations lower like procedures.** A `function`
+  with no formal parameter list becomes a `MethodDeclaration` (payload =
+  lowercased name offset, child = body Block) and lowers through
+  `ProcessFunction` with an implicit Return; the function name is in scope as
+  a variable inside its body (the return target), so `Seven := 42` is
+  accepted, and it leaves scope when the body ends. The node carries the
+  `PascalAstNodeMarkers.Function` flag so the analyzer can tell it from a
+  procedure: a procedure name assigned inside its own body is still
+  PAS0001, and the program entry's `MethodDeclaration` ("main") carries no
+  flag either. The analyzer matches declared variables case-insensitively
+  through a name index that returns the declaration's own offset: the pool
+  is case-sensitive while Pascal identifiers are not, and callable names
+  are interned lowercased while references keep source case — so a
+  mixed-case assignment to an Integer (`X := 'hello'` for `var x:
+  Integer`) reports PAS0002 naming the declared variable. The index is
+  consulted before any exact-offset match, so a shadowing local wins over
+  an outer declaration of the same name in a different case. The function
+  result variable carries no type: when it is registered, any inherited
+  type entry for its (lowercased) offset is removed, so an enclosing
+  variable of the same name cannot lend the result its type — the
+  snapshot restore puts the enclosing entry back when the body ends.
+  The result variable is likewise not an enclosing constant of the same
+  name: the transformer removes the callable's name from the constant map
+  while lowering its body, so identifiers there resolve to the result
+  variable instead of folding to the constant's value; the restore returns
+  the enclosing constant afterward. The removal matches the constant by
+  name, case-insensitively: the callable name is interned lowercased
+  while an enclosing constant keeps source case, so their pool offsets
+  differ and an offset-based removal would miss it. Every case variant
+  is removed, not just the first: nested scopes can leave two
+  differently cased keys in the map, and a leftover key still folds
+  that spelling to the constant. A procedure has no result variable,
+  so it keeps the enclosing constant. A folded named-constant read emits
+  a `LiteralInt` whose payload is the StringPool offset of the value's
+  text, never the raw value: the backend resolves a `LiteralInt` payload
+  as a pool offset, so a raw value could name another pool entry and load
+  a variable's address instead of the constant. Mixed-case spellings of one variable share one zero-page slot downstream (the
+  backend allocates addresses per variable name, case-insensitively), so
+  `COUNT := 7` for a declared `count` stores where `count` reads.
+  Regression-tested in
+  `PascalToAstVisitorTests.FunctionDeclarationProducesMethodDeclaration`,
+  `PascalSemanticAnalyzerTests.FunctionNameAssignmentInsideFunctionIsNotUndefinedVariable`,
+  `PascalSemanticAnalyzerTests.ProcedureNameAssignmentInsideProcedureIsUndefinedVariable`,
+  `PascalSemanticAnalyzerTests.MixedCaseReferenceToIntegerVariableReportsTypeMismatch`,
+  `PascalSemanticAnalyzerTests.MixedCaseTypeMismatchNamesTheReferencedVariable`,
+  `PascalSemanticAnalyzerTests.ShadowedNameResolvesToLocalDeclaration`,
+  `PascalSemanticAnalyzerTests.FunctionNameDoesNotInheritEnclosingVariableType`,
+  `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstant`,
+  `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstantRegardlessOfCase`,
+  `PascalProcedureDeclarationTests.FunctionNameShadowsEveryCaseVariantOfEnclosingConstant`,
+  `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstantRegardlessOfCaseInNestedScope`,
+  `PascalProcedureDeclarationTests.ProcedureNameDoesNotRemoveEnclosingConstant`,
+  `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
+  `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`,
+  and `PascalProcedureRomTests.Compile_MixedCaseVariableProgram_StoresToOneSlot`.
+- **Known remaining gaps (not lowered yet):** parameterized
   procedures (a declaration with a formal parameter list is not emitted as a
   `MethodDeclaration`), expression-position function calls (the visitor's
   `functionDesignator` shape loses the callee name in the transformer), `repeat`,

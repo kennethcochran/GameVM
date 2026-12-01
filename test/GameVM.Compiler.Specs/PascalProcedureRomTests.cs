@@ -34,6 +34,19 @@ public class PascalProcedureRomTests
         "  Bump;\n" +
         "end.";
 
+    private const string FunctionProgram =
+        "program Probe;\n" +
+        "var x: Integer;\n" +
+        "function Seven: Integer;\n" +
+        "begin\n" +
+        "  x := 42;\n" +
+        "  Seven := 42;\n" +
+        "end;\n" +
+        "begin\n" +
+        "  x := 0;\n" +
+        "  Seven;\n" +
+        "end.";
+
     private static CompilationResult Compile(string source)
     {
         var codeGen = new Atari2600CodeGenerator();
@@ -63,9 +76,10 @@ public class PascalProcedureRomTests
         return false;
     }
 
-    /// <summary>Finds a JSR (0x20) whose absolute target lands exactly on
-    /// the given byte sequence inside the ROM image.</summary>
-    private static bool HasJsrToSequence(byte[] rom, params byte[] sequence)
+    /// <summary>Finds the target of a JSR (0x20) whose absolute target lands
+    /// exactly on the given byte sequence inside the ROM image, or -1 when no
+    /// such JSR exists.</summary>
+    private static int FindJsrTarget(byte[] rom, params byte[] sequence)
     {
         for (int i = 0; i + 2 < rom.Length; i++)
         {
@@ -77,10 +91,14 @@ public class PascalProcedureRomTests
             {
                 if (rom[target + j] != sequence[j]) { match = false; break; }
             }
-            if (match) return true;
+            if (match) return target;
         }
-        return false;
+        return -1;
     }
+
+    /// <summary>Whether a JSR in the ROM targets the given byte sequence.</summary>
+    private static bool HasJsrToSequence(byte[] rom, params byte[] sequence) =>
+        FindJsrTarget(rom, sequence) >= 0;
 
     private const string IfTrueAndIfFalseProgram =
         "program Test;\n" +
@@ -290,6 +308,74 @@ public class PascalProcedureRomTests
         // The unresolved-label fallback JSR $F000 must not appear.
         Assert.That(ContainsSequence(rom, 0x20, 0x00, 0xF0), Is.False,
             "a call to a declared procedure must never fall back to JSR $F000 (reset entry)");
+    }
+
+    [Test]
+    public void Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts()
+    {
+        // Body emission for a declared function is this slice's own
+        // territory (function-declarations-are-lowered): lowering the
+        // declaration is what puts the body into the ROM. The
+        // expression-function-calls spec deliberately pins nothing that
+        // depends on body bytes, and parameterized functions stay with
+        // the parameters slice — this program's function takes no
+        // parameters, so nothing but the declaration stands between the
+        // source and the emitted body.
+        var result = Compile(FunctionProgram);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        // The body's first statement is x := 42 (LDA #42; STA $80): a JSR
+        // from the main body must land exactly on it, i.e. the body is
+        // emitted once as a callable slab, not inlined or dropped.
+        int bodyStart = FindJsrTarget(rom, 0xA9, 0x2A, 0x85, 0x80);
+        Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0),
+            "the ROM must contain the function body (LDA #42; STA $80; ...) and a JSR targeting it");
+        // Two 4-byte stores (x := 42, then Seven := 42 into the
+        // function-name slot $81) and the body terminates in RTS — all
+        // checked at the JSR target itself, so a first-match search
+        // elsewhere in the ROM cannot check a different body, and a body
+        // that never stores the function result cannot pass.
+        Assert.That(rom.AsSpan(bodyStart, 9).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, 0x2A, 0x85, 0x80, 0xA9, 0x2A, 0x85, 0x81, 0x60 }),
+            "the function body at the JSR target must be the two stores (x := 42; Seven := 42 into slot $81) terminated by RTS");
+        // The unresolved-label fallback JSR $F000 must not appear.
+        Assert.That(ContainsSequence(rom, 0x20, 0x00, 0xF0), Is.False,
+            "a call to a declared function must never fall back to JSR $F000 (reset entry)");
+    }
+
+    [Test]
+    public void Compile_MixedCaseVariableProgram_StoresToOneSlot()
+    {
+        // A store through a differently-cased reference must land in the
+        // same zero-page slot as the declaration: the backend allocates
+        // addresses per variable name, case-insensitively, so `count` and
+        // `COUNT` share $80. (CodeRabbit review on PR #78 alleged the two
+        // spellings would use different slots and the read would miss the
+        // assignment; the emitted bytes show they do not.)
+        var result = Compile(
+            "program Probe;\n" +
+            "var count: Integer;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  count := 42;\n" +
+            "  COUNT := 7;\n" +
+            "  x := count;\n" +
+            "end.");
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        int bodyStart = IndexOfSequence(rom, 0, 0xA9, 0x2A, 0x85, 0x80);
+        Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0));
+        Assert.That(rom.AsSpan(bodyStart, 12).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, 0x2A, 0x85, 0x80, 0xA9, 0x07, 0x85, 0x80, 0xA5, 0x80, 0x85, 0x81 }),
+            "count := 42 and COUNT := 7 must both store to $80, and x := count must load $80");
     }
 
     [Test]
