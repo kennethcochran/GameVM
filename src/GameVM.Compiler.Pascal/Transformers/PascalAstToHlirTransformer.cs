@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using GameVM.Compiler.Core.Enums;
 using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR.Buffers;
@@ -103,6 +104,13 @@ namespace GameVM.Compiler.Pascal.Transformers
             // body and later folds resolve to the wrong constant.
             var savedConstants = new Dictionary<uint, uint>(_constantValues);
 
+            // A nested function's own name is its result variable inside its
+            // body, not the enclosing constant of the same name: remove that
+            // entry so identifiers in the body resolve to the result
+            // variable instead of folding to the constant's value. The
+            // restore below returns the enclosing constant afterward.
+            RemoveShadowedConstant(astTree, fnIdx, isProgramEntry);
+
             // Pre-register constants and variable declarations declared in the
             // method header so body expressions can reference them.
             for (int i = 0; i < fnChildren.Length - 1; i++)
@@ -153,6 +161,33 @@ namespace GameVM.Compiler.Pascal.Transformers
                 _constantValues[pair.Key] = pair.Value;
 
             return functionHlir;
+        }
+
+        /// <summary>
+        /// Removes every enclosing constant shadowed by a nested function's own
+        /// name from the constant map, so identifiers in the function body
+        /// resolve to the result variable instead of folding to the
+        /// constant's value. A procedure has no result variable and the
+        /// program entry ("main") is not one either, so neither removes
+        /// anything. The match is by name, case-insensitively: the callable
+        /// name is interned lowercased while an enclosing constant keeps
+        /// source case, so their pool offsets differ and an offset-based
+        /// removal would miss the constant. Every match must go: nested
+        /// scopes can leave two differently cased keys in the map (a
+        /// program-level "Seven" and a procedure-level "SEVEN"), and a
+        /// leftover key still folds that spelling to the constant.
+        /// </summary>
+        private void RemoveShadowedConstant(AstTree astTree, int fnIdx, bool isProgramEntry)
+        {
+            if (isProgramEntry || (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) == 0)
+                return;
+
+            string fnName = _pool.Resolve(astTree[fnIdx].Payload);
+            List<uint> shadowed = _constantValues.Keys
+                .Where(key => string.Equals(_pool.Resolve(key), fnName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (uint key in shadowed)
+                _constantValues.Remove(key);
         }
 
         /// <summary>
@@ -600,8 +635,13 @@ namespace GameVM.Compiler.Pascal.Transformers
                 case PascalAstNodeKind.Identifier:
                     if (_constantValues.TryGetValue(node.Payload, out uint constVal))
                     {
-                        // Named constant: fold to its literal value.
-                        return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, constVal, HlirPayloadKind.Immediate);
+                        // Named constant: fold to its literal value. Intern
+                        // the value as text, as the binary and unary folds do:
+                        // the backend resolves a LiteralInt payload as a pool
+                        // offset, so the raw value could name another pool
+                        // entry and load a variable's address instead.
+                        uint constOffset = _pool.Intern(constVal.ToString());
+                        return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, constOffset, HlirPayloadKind.Immediate);
                     }
                     return _builder.Add((byte)HlirNodeKind.Identifier, 0, node.Payload, HlirPayloadKind.PoolOffset);
                 case PascalAstNodeKind.BinaryOp:
@@ -668,9 +708,14 @@ namespace GameVM.Compiler.Pascal.Transformers
             char op = (char)astTree[exprIdx].Payload;
             if (op != '-' && op != '!') return -1; // unary minus and `not` are the only unary ops the frontend produces
 
-            // Constant-fold: -N becomes its 8-bit two's complement value,
+            // Constant-fold: -N becomes its 16-bit two's complement value,
             // `not N` its 8-bit complement, interned as decimal text like
-            // every other integer literal in this pipeline.
+            // every other integer literal in this pipeline. The minus fold
+            // is 16-bit because integer values are 16-bit: -5 is 65531,
+            // not 251. (`not` stays 8-bit: the variable complement is a
+            // single-byte EOR and widening the literal fold alone would
+            // make `not 12` disagree with `not y` for y = 12; widening
+            // `not` end to end is a separate slice.)
             var operandNode = astTree[children[0]];
 
             // Logical `not` on a Boolean literal folds to the opposite Boolean
@@ -688,7 +733,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             if (constVal.HasValue)
             {
                 uint folded = op == '-'
-                    ? (256 - (constVal.Value & 0xFF)) & 0xFF
+                    ? (65536 - (constVal.Value & 0xFFFF)) & 0xFFFF
                     : (~constVal.Value) & 0xFF;
                 uint foldedOffset = _pool.Intern(folded.ToString());
                 return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, foldedOffset, HlirPayloadKind.Immediate);
