@@ -386,7 +386,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 ("3", 'G', "3"),
                 ("3", 'G', "2"),
             };
-            Assert.Multiple(() =>
+            using (Assert.EnterMultipleScope())
             {
                 foreach (var (left, op, right) in cases)
                 {
@@ -394,7 +394,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     Assert.That(valueKind, Is.EqualTo((byte)HlirNodeKind.BinaryOp),
                         $"{left} {OpName(op)} {right} must not fold to a literal; it must remain a BinaryOp");
                 }
-            });
+            }
         }
 
         [Test]
