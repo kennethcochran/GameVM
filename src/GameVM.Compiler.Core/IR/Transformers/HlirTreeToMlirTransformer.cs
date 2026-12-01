@@ -282,10 +282,30 @@ public sealed class HlirTreeToMlirTransformer
                         builder.Add(kind, InstructionFlag.None, 0, leftSlot, rightSlot);
                         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 0);
                     }
+                    else if (IsComparisonOp(op))
+                    {
+                        // A comparison in value position materializes
+                        // its 0/1 result (see EmitComparisonValue). The
+                        // old path emitted Cmp and then Assign(temp, 1):
+                        // the constant 1 whatever the outcome — and the
+                        // temp Assign was a no-op declaration, so the
+                        // consumer stored the accumulator, which still
+                        // held the left operand.
+                        EmitComparisonValue(leftSlot, rightSlot, op, tempOffset, builder);
+                    }
                     else
                     {
-                        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, leftSlot, rightSlot);
-                        builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 1);
+                        // '%' has no lowering: it used to fall through
+                        // to the comparison path and silently evaluate
+                        // as a constant. Fail loudly instead, the way
+                        // div/mod in conditions and selectors already do.
+                        throw new GameVmException(
+                            ErrorCode.UnhandledInstruction,
+                            $"HlirTreeToMlirTransformer has no MLIR lowering for mod in a value position " +
+                            $"at tree index {idx}: operator '{op}' would silently evaluate as a different operation " +
+                            $"and the assignment would store the wrong value.",
+                            ErrorSeverity.Error,
+                            ConditionOperatorContext(idx, op));
                     }
 
                     isImmediate = false;
@@ -347,6 +367,72 @@ public sealed class HlirTreeToMlirTransformer
                 isImmediate = true;
                 return 0;
         }
+    }
+
+    /// <summary>Materializes a comparison as a 0/1 value in
+    /// <paramref name="tempOffset"/>: Cmp, then a conditional branch —
+    /// immediately after the Cmp, so the MLIR-to-LLIR lowering still
+    /// reads it as conditional — to the arm holding the literal the
+    /// comparison selects, with the other literal loaded on the
+    /// fall-through path and an unconditional branch over it. Each arm
+    /// loads its literal into the accumulator and then declares the
+    /// result temp (Assign(temp, 0)): the declaration is what makes the
+    /// branch over the target arm unconditional — the lowering reads a
+    /// Branch after a Load as a conditional BNE, which would not fire
+    /// after loading 0 — and it is also what stores the accumulator to
+    /// the temp's slot when a later operation reads the temp, exactly as
+    /// the arithmetic path does. A temp Assign on its own cannot load
+    /// the literal: it is a no-op declaration naming the accumulator's
+    /// current value. The branch fires on exactly one flag condition per
+    /// op (6502 CMP: Z set iff equal, C set iff left &gt;= right), which
+    /// is why `&gt;` and `&lt;=` compare swapped operands — `left &gt;
+    /// right` is false exactly when `right &gt;= left`, and `left &lt;=
+    /// right` is true exactly when `right &gt;= left` — so every op
+    /// needs only the one branch the marker set provides (BEQ, BNE, or
+    /// BCS; there is no BCC). The Cmp, marker, and Branch stay adjacent
+    /// so the backend's wide-compare path still recognizes the group and
+    /// decides on both bytes for 16-bit operands.</summary>
+    private void EmitComparisonValue(uint leftSlot, uint rightSlot, char op, uint tempOffset, InstListBuilder builder)
+    {
+        // `&gt;` and `&lt;=` compare swapped operands (see above).
+        bool swapOperands = op is '>' or 'L';
+        uint cmpLeft = swapOperands ? rightSlot : leftSlot;
+        uint cmpRight = swapOperands ? leftSlot : rightSlot;
+
+        // Whether the conditional branch fires when the comparison is
+        // true (target arm loads 1) or false (target arm loads 0).
+        bool branchOnTrue = op is '=' or '!' or 'L' or 'G';
+
+        // The marker selecting the branch opcode: Transition renders
+        // BEQ, Bcs renders BCS, no marker renders BNE.
+        byte marker = op switch
+        {
+            '=' => (byte)LlirInstructionKind.Transition,
+            '<' or '>' or 'L' or 'G' => (byte)LlirInstructionKind.Bcs,
+            _ => 0,
+        };
+
+        string armLabel = branchOnTrue
+            ? $"L_cmp_true_{_labelCounter++}"
+            : $"L_cmp_false_{_labelCounter++}";
+        string endLabel = $"L_cmp_end_{_labelCounter++}";
+
+        // One arm: load the literal, then declare the result temp.
+        void EmitArm(string literal)
+        {
+            builder.Add((byte)LlirInstructionKind.Load, InstructionFlag.None, 0, _pool.Intern(literal));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 0);
+        }
+
+        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, cmpLeft, cmpRight);
+        if (marker != 0)
+            builder.Add(marker, InstructionFlag.None, 0);
+        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(armLabel));
+        EmitArm(branchOnTrue ? "0" : "1");
+        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(endLabel));
+        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(armLabel));
+        EmitArm(branchOnTrue ? "1" : "0");
+        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
     }
 
     private static byte ArithToMlirKind(char op)
@@ -777,21 +863,26 @@ public sealed class HlirTreeToMlirTransformer
     // loudly rather than miscompile. Div/mod anywhere in a condition:
     // division has no lowering (ArithToMlirKind maps '/' to Sub), so the
     // branch would silently test a subtraction result. A comparison
-    // nested inside a compound condition: its result is not materialized
-    // as a 0/1 value, so the enclosing operator would consume the wrong
-    // operand. A comparison is supported as the condition's root, where
-    // EmitConditionalBranch gives it its comparison encoding.
+    // nested inside a compound condition is still rejected even though
+    // EvaluateExpression now materializes comparisons as 0/1 values:
+    // the compound-condition path has not been verified end to end with
+    // a materialized operand, so the rejection stays until the
+    // comparisons-as-values slice lifts it deliberately. A comparison is
+    // supported as the condition's root, where EmitConditionalBranch
+    // gives it its comparison encoding.
     // A case selector has no correct lowering for div/mod either:
     // division has no lowering (ArithToMlirKind maps '/' to Sub), so
     // the dispatch would silently test a subtraction result. The check
     // mirrors ValidateBranchCondition but names the case selector, so
     // the diagnostic points at the construct that must change.
-    // A comparison in a selector is likewise not materialized as a
-    // 0/1 value: EvaluateExpression emits Cmp and assigns the constant
-    // 1 to the result temp, so the dispatch would test 1 whatever the
-    // operands are. Unlike a branch condition, a selector has no root
-    // position where a comparison keeps its comparison encoding, so
-    // comparisons are rejected at any depth.
+    // A comparison in a selector is likewise still rejected even though
+    // EvaluateExpression now materializes comparisons as 0/1 values:
+    // the dispatch path has not been verified end to end with a
+    // comparison selector, so the rejection stays until the
+    // comparisons-as-values slice lifts it deliberately. Unlike a branch
+    // condition, a selector has no root position where a comparison
+    // keeps its comparison encoding, so comparisons are rejected at any
+    // depth.
     private static void ValidateCaseSelector(HlirTree tree, int idx)
     {
         var node = tree[idx];
@@ -814,8 +905,9 @@ public sealed class HlirTreeToMlirTransformer
                 throw new GameVmException(
                     ErrorCode.UnhandledInstruction,
                     $"HlirTreeToMlirTransformer has no MLIR lowering for a comparison in a case selector " +
-                    $"at tree index {idx}: operator '{op}' would silently evaluate as the constant 1 " +
-                    $"and the dispatch would test the wrong value.",
+                    $"at tree index {idx}: operator '{op}' is not supported as a selector yet, even though " +
+                    $"comparisons now materialize as 0/1 values — the dispatch path has not been verified " +
+                    $"end to end with a comparison selector.",
                     ErrorSeverity.Error,
                     ConditionOperatorContext(idx, op));
             }
@@ -851,9 +943,10 @@ public sealed class HlirTreeToMlirTransformer
                 throw new GameVmException(
                     ErrorCode.UnhandledInstruction,
                     $"HlirTreeToMlirTransformer cannot use comparison '{op}' as an operand inside a branch " +
-                    $"condition at tree index {idx}: a nested comparison's result is not materialized as a " +
-                    $"0/1 value, so the enclosing operator would consume the wrong operand. A comparison is " +
-                    $"supported as the whole condition only.",
+                    $"condition at tree index {idx}: a nested comparison is not supported as a condition " +
+                    $"operand yet, even though comparisons now materialize as 0/1 values — the compound-" +
+                    $"condition path has not been verified end to end with a materialized operand. A " +
+                    $"comparison is supported as the whole condition only.",
                     ErrorSeverity.Error,
                     ConditionOperatorContext(idx, op));
             }
