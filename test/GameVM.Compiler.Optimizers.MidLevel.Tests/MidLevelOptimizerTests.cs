@@ -117,9 +117,12 @@ namespace GameVM.Compiler.Optimizers.MidLevel.Tests
             InstList optimized = _optimizer.OptimizeSlab(mlir, _frontend.StringPool!, OptimizationLevel.Aggressive);
 
             int copied = FindAssign(optimized, xOffset);
-            Assert.That(copied, Is.GreaterThanOrEqualTo(0), "the optimized slab must still assign x");
-            Assert.That(optimized.GetBlockId(copied), Is.EqualTo(sourceBlock),
-                "the copied assignment must keep the source assignment's Block ID");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(copied, Is.GreaterThanOrEqualTo(0), "the optimized slab must still assign x");
+                Assert.That(optimized.GetBlockId(copied), Is.EqualTo(sourceBlock),
+                    "the copied assignment must keep the source assignment's Block ID");
+            }
         }
 
         [Test]
@@ -157,9 +160,12 @@ namespace GameVM.Compiler.Optimizers.MidLevel.Tests
             Assert.That(actual.Count, Is.EqualTo(expected.Count), "the optimizer must not add or drop instructions");
             for (int i = 0; i < expected.Count; i++)
             {
-                Assert.That(actual.GetKind(i), Is.EqualTo(expected.GetKind(i)), $"instruction {i} kind must be unchanged");
-                Assert.That(actual.GetFlags(i), Is.EqualTo(expected.GetFlags(i)), $"instruction {i} flags must be unchanged");
-                Assert.That(actual.GetBlockId(i), Is.EqualTo(expected.GetBlockId(i)), $"instruction {i} Block ID must be unchanged");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(actual.GetKind(i), Is.EqualTo(expected.GetKind(i)), $"instruction {i} kind must be unchanged");
+                    Assert.That(actual.GetFlags(i), Is.EqualTo(expected.GetFlags(i)), $"instruction {i} flags must be unchanged");
+                    Assert.That(actual.GetBlockId(i), Is.EqualTo(expected.GetBlockId(i)), $"instruction {i} Block ID must be unchanged");
+                }
                 var expectedOperands = expected.GetOperands(i);
                 var actualOperands = actual.GetOperands(i);
                 Assert.That(actualOperands.Length, Is.EqualTo(expectedOperands.Length), $"instruction {i} operand count must be unchanged");
