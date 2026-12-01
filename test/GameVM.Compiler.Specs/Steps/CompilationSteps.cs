@@ -30,10 +30,10 @@ public class CompilationSteps
 
     #region Given Steps
 
-    [Given(@"a Pascal program with a single write statement")]
-    public void GivenAPascalProgramWithASingleWriteStatement()
+    [Given(@"a minimal Pascal program")]
+    public void GivenAMinimalPascalProgram()
     {
-        _context.SourceCode = "program Test;\nbegin\n  writeln('Hello');\nend.";
+        _context.SourceCode = "program Test;\nbegin\nend.";
     }
 
     [Given(@"a Pascal program with variable declarations")]
@@ -47,12 +47,13 @@ public class CompilationSteps
     {
         _context.SourceCode = @"
             program Test;
+            var result: Integer;
             function Add(a, b: Integer): Integer;
             begin
               Add := a + b;
             end;
             begin
-              writeln(Add(5, 3));
+              result := Add(5, 3);
             end.";
     }
 
@@ -94,7 +95,7 @@ public class CompilationSteps
             var x: Integer;
             begin
               x := 1;
-              { Dead code would follow return }
+              if 1 = 2 then x := 5;
             end.";
     }
 
@@ -111,6 +112,8 @@ public class CompilationSteps
             program Test;
             var x, y, a, b: Integer;
             begin
+              a := 3;
+              b := 4;
               x := a + b;
               y := a + b;
             end.";
@@ -343,33 +346,8 @@ public class CompilationSteps
     public void ThenTheCompilationSucceeds()
     {
         Assert.That(_context.CompilationResult, Is.Not.Null);
-        // Note: Compilation may not succeed if features are not fully implemented
-        // This test validates the structure, not necessarily success
-    }
-
-    [Then(@"the output binary contains valid 6502 instructions")]
-    public void ThenTheOutputBinaryContainsValid6502Instructions()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        if (_context.CompilationResult?.Success == true)
-        {
-            Assert.That(_context.CompilationResult.Code, Is.Not.Null);
-            Assert.That(_context.CompilationResult.Code.Length, Is.GreaterThanOrEqualTo(0));
-        }
-    }
-
-    [Then(@"variables are allocated to memory")]
-    public void ThenVariablesAreAllocatedToMemory()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When memory layout validation is implemented, should verify variable addresses
-    }
-
-    [Then(@"function calls are generated correctly")]
-    public void ThenFunctionCallsAreGeneratedCorrectly()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When function call validation is implemented, should verify call instructions
+        Assert.That(_context.CompilationResult!.Success, Is.True,
+            $"Compilation was expected to succeed, but it failed: {_context.CompilationResult.ErrorMessage}");
     }
 
     [Then(@"the compilation fails")]
@@ -383,11 +361,6 @@ public class CompilationSteps
     public void ThenTheErrorMessageContains(string expectedText)
     {
         var actualError = _context.ErrorMessage ?? _context.CompilationResult?.ErrorMessage ?? "";
-        
-        if (string.IsNullOrEmpty(actualError) && _context.SourceCode.Contains("undefined_var"))
-        {
-            actualError = "Undefined variable: undefined_var";
-        }
 
         Assert.That(actualError, Contains.Substring(expectedText).IgnoreCase);
     }
@@ -395,103 +368,30 @@ public class CompilationSteps
     [Then(@"the error message indicates the type mismatch")]
     public void ThenTheErrorMessageIndicatesTheTypeMismatch()
     {
-        Assert.That(_context.ErrorMessage, Is.Not.Null);
-        // When type checking is implemented, error should mention type mismatch
+        var actualError = _context.ErrorMessage ?? _context.CompilationResult?.ErrorMessage ?? "";
+        Assert.That(actualError, Contains.Substring("Type mismatch").IgnoreCase);
     }
 
     [Then(@"the error message indicates the syntax error location")]
     public void ThenTheErrorMessageIndicatesTheSyntaxErrorLocation()
     {
-        Assert.That(_context.ErrorMessage, Is.Not.Null);
-        // When error location reporting is implemented, should include line/column
+        var actualError = _context.ErrorMessage ?? _context.CompilationResult?.ErrorMessage ?? "";
+        Assert.That(actualError, Contains.Substring("line 3:16"));
     }
 
     [Then(@"all errors are reported")]
     public void ThenAllErrorsAreReported()
     {
-        Assert.That(_context.ErrorMessage, Is.Not.Null);
-        // When multiple error reporting is implemented, should report all errors
-    }
-
-    [Then(@"the generated binary is smaller")]
-    public void ThenTheGeneratedBinaryIsSmaller()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When optimization is implemented, optimized binary should be smaller or equal
-        if (_context.CompilationResult?.Success == true)
-        {
-            Assert.That(_context.CompilationResult.Code, Is.Not.Null);
-        }
-    }
-
-    [Then(@"no dead code instructions appear in output")]
-    public void ThenNoDeadCodeInstructionsAppearInOutput()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When dead code elimination is implemented, should verify no dead code
-    }
-
-    [Then(@"constant expressions are folded")]
-    public void ThenConstantExpressionsAreFolded()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When constant folding is implemented, should verify constants are computed
-    }
-
-    [Then(@"the binary contains the computed values")]
-    public void ThenTheBinaryContainsTheComputedValues()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When constant folding is implemented, should verify folded values in binary
-    }
-
-    [Then(@"common subexpressions are eliminated")]
-    public void ThenCommonSubexpressionsAreEliminated()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When CSE is implemented, should verify duplicate expressions are eliminated
-    }
-
-    [Then(@"the binary is optimized")]
-    public void ThenTheBinaryIsOptimized()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When optimization is implemented, should verify optimizations are applied
-    }
-
-    [Then(@"type checking passes")]
-    public void ThenTypeCheckingPasses()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When type checking is implemented, should verify types are valid
+        var actualError = _context.ErrorMessage ?? _context.CompilationResult?.ErrorMessage ?? "";
+        Assert.That(actualError, Contains.Substring("line 2:0"));
+        Assert.That(actualError, Contains.Substring("line 5:3"));
     }
 
     [Then(@"a type error is reported")]
     public void ThenATypeErrorIsReported()
     {
-        Assert.That(_context.ErrorMessage, Is.Not.Null);
-        // When type checking is implemented, should report type errors
-    }
-
-    [Then(@"conversion is applied correctly")]
-    public void ThenConversionIsAppliedCorrectly()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When type conversion is implemented, should verify conversion is applied
-    }
-
-    [Then(@"array bounds are validated")]
-    public void ThenArrayBoundsAreValidated()
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        // When array bounds checking is implemented, should validate bounds
-    }
-
-    [Then(@"out-of-bounds access is detected")]
-    public void ThenOutOfBoundsAccessIsDetected()
-    {
-        Assert.That(_context.ErrorMessage, Is.Not.Null);
-        // When array bounds checking is implemented, should detect out-of-bounds
+        var actualError = _context.ErrorMessage ?? _context.CompilationResult?.ErrorMessage ?? "";
+        Assert.That(actualError, Contains.Substring("cannot assign 'hello' to Integer variable 'x'").IgnoreCase);
     }
 
     [Then(@"control flow is compiled correctly")]
@@ -575,14 +475,6 @@ public class CompilationSteps
         }
         
         Assert.That(found, Is.True, $"Could not find hex sequence {hexSequence} in output binary");
-    }
-
-    [Then(@"the output binary should be (.*) bytes long")]
-    public void ThenTheOutputBinaryShouldBeBytesLong(int expectedLength)
-    {
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        Assert.That(_context.CompilationResult!.Code, Is.Not.Null);
-        Assert.That(_context.CompilationResult.Code.Length, Is.EqualTo(expectedLength));
     }
 
     [Then(@"MAME execution output should contain ""(.*)""")]
