@@ -47,5 +47,14 @@ public enum InstructionFlag : ushort
     /// </summary>
     WideResult = 1 << 4,
 
-    // Bits 5-15 reserved for future use
+    /// <summary>
+    /// On a Branch instruction: the branch is conditional (it can fall
+    /// through to the next instruction). Set by HlirTreeToMlirTransformer
+    /// at emit time, when it knows whether the branch is conditional;
+    /// read by the backend instead of re-deriving conditionality from the
+    /// preceding marker instructions. Unconditional branches do not carry it.
+    /// </summary>
+    Conditional = 1 << 5,
+
+    // Bits 6-15 reserved for future use
 }

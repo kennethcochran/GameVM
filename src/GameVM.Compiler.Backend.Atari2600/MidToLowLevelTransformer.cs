@@ -63,6 +63,14 @@ namespace GameVM.Compiler.Backend.Atari2600
         // slab already carries, which the counter alone cannot rule out.
         private int _wideCmpCounter;
 
+        // Branch targets arrive as Block IDs (the MLIR CFG encoding):
+        // the Block ID of each target block mapped to the pool offset of
+        // the Label that opens it, so the LLIR keeps the label-offset
+        // encoding the code generator resolves. Rebuilt on every
+        // TransformSlab call, like the width table — it describes one
+        // slab, never the transformer's history.
+        private Dictionary<int, uint> _labelByBlock = new();
+
         public MidToLowLevelTransformer()
         {
             InitializeAddressMap();
@@ -101,6 +109,9 @@ namespace GameVM.Compiler.Backend.Atari2600
             var consumed = new HashSet<int>();
 
             var builder = new InstListBuilder();
+
+            _labelByBlock = BuildLabelByBlock(inputSlab);
+
             for (int i = 0; i < inputSlab.Count; i++)
             {
                 if (consumed.Contains(i))
@@ -182,6 +193,29 @@ namespace GameVM.Compiler.Backend.Atari2600
             }
 
             return builder.Build();
+        }
+
+        /// <summary>
+        /// Maps each target block to the pool offset of the Label that
+        /// opens it. Keyed by the Block ID of the Label instruction
+        /// itself; the first Label wins when a block carries more than
+        /// one — a block is entered at its first instruction, so the
+        /// branch target is the block's opening label.
+        /// </summary>
+        private static Dictionary<int, uint> BuildLabelByBlock(InstList inputSlab)
+        {
+            var labelByBlock = new Dictionary<int, uint>();
+            for (int i = 0; i < inputSlab.Count; i++)
+            {
+                if (inputSlab.GetKind(i) == (byte)MlirInstructionKind.Label
+                    && inputSlab.GetArgCount(i) >= 1)
+                {
+                    int blockId = inputSlab.GetBlockId(i);
+                    if (blockId != 0 && !labelByBlock.ContainsKey(blockId))
+                        labelByBlock[blockId] = inputSlab.GetOperand(i, 0);
+                }
+            }
+            return labelByBlock;
         }
 
         private static InstList Empty()
@@ -387,7 +421,12 @@ namespace GameVM.Compiler.Backend.Atari2600
             if (branchOperands.Length < 1)
                 return false;
 
-            uint target = branchOperands[0];
+            // The following Branch carries its target as a Block ID (the
+            // MLIR CFG encoding): resolve it to the label's pool offset,
+            // as ProcessBranch does. Passing the Block ID through would
+            // let the code generator resolve it as a pool offset and
+            // jump to the wrong address silently.
+            uint target = ResolveBranchTarget(nextIdx, branchOperands[0], _labelByBlock);
             if (hasTransition || hasBcs)
                 consumed.Add(instIdx + 1);
             consumed.Add(nextIdx);
@@ -442,10 +481,12 @@ namespace GameVM.Compiler.Backend.Atari2600
         private uint FreshWideCmpLabel(InstList inputSlab, StringPool stringPool)
         {
             var inputLabelNames = new HashSet<string>(StringComparer.Ordinal);
+            // Only Label instructions carry pool offsets: Branch
+            // operands are Block IDs in the MLIR CFG encoding, so
+            // resolving one as a string would read the wrong pool entry.
             for (int i = 0; i < inputSlab.Count; i++)
             {
-                byte kind = inputSlab.GetKind(i);
-                if (kind != (byte)MlirInstructionKind.Label && kind != (byte)MlirInstructionKind.Branch)
+                if (inputSlab.GetKind(i) != (byte)MlirInstructionKind.Label)
                     continue;
                 ReadOnlySpan<uint> labelOperands = inputSlab.GetOperands(i);
                 if (labelOperands.Length > 0)
@@ -979,43 +1020,21 @@ namespace GameVM.Compiler.Backend.Atari2600
             return false;
         }
 
-        private static void ProcessBranch(InstList inputSlab, int instIdx, InstListBuilder builder)
+        private void ProcessBranch(InstList inputSlab, int instIdx, InstListBuilder builder)
         {
             ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
-            if (operands.Length < 1) return;
+            if (operands.Length < 1)
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"MidToLowLevelTransformer found a Branch with no target operand at MLIR index {instIdx}.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        [SlabIndexKey] = instIdx,
+                    });
 
-            uint targetLabel = operands[0];
-
-            bool isConditional = false;
-            bool invert = false;
-            bool carrySet = false;
-
-            if (instIdx > 0)
-            {
-                byte prevKind = inputSlab.GetKind(instIdx - 1);
-                if (prevKind == (byte)LlirInstructionKind.Transition)
-                {
-                    invert = true;
-
-                    if (instIdx > 1 && inputSlab.GetKind(instIdx - 2) == (byte)LlirInstructionKind.Cmp)
-                        isConditional = true;
-                }
-                else if (prevKind == (byte)LlirInstructionKind.Bcs)
-                {
-                    carrySet = true;
-
-                    if (instIdx > 1 && inputSlab.GetKind(instIdx - 2) == (byte)LlirInstructionKind.Cmp)
-                        isConditional = true;
-                }
-                else if (prevKind == (byte)LlirInstructionKind.Cmp)
-                {
-                    isConditional = true;
-                }
-                else if (prevKind == (byte)LlirInstructionKind.Load)
-                {
-                    isConditional = true;
-                }
-            }
+            uint targetLabel = ResolveBranchTarget(instIdx, operands[0], _labelByBlock);
+            (bool isConditional, bool invert, bool carrySet) = BranchPolarity(inputSlab, instIdx);
 
             if (isConditional)
             {
@@ -1033,6 +1052,45 @@ namespace GameVM.Compiler.Backend.Atari2600
             {
                 builder.Add((byte)LlirInstructionKind.Jump, InstructionFlag.None, 0, targetLabel);
             }
+        }
+
+        /// <summary>
+        /// The polarity of the branch at <paramref name="instIdx"/>: whether
+        /// it can fall through, and which marker precedes it. Conditionality
+        /// is the Conditional flag the transformer sets at emit time; the
+        /// marker only selects the 6502 conditional: Transition means
+        /// the branch inverts (BEQ), Bcs means it branches on carry set.
+        /// </summary>
+        private static (bool IsConditional, bool Invert, bool CarrySet) BranchPolarity(InstList inputSlab, int instIdx)
+        {
+            bool invert = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Transition;
+            bool carrySet = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Bcs;
+            bool isConditional = ((InstructionFlag)inputSlab.GetFlags(instIdx)).HasFlag(InstructionFlag.Conditional);
+            return (isConditional, invert, carrySet);
+        }
+
+        /// <summary>
+        /// Resolves a branch target Block ID to the pool offset of the Label
+        /// that opens the target block. A target with no label is malformed
+        /// MLIR: failing here is loud, where passing the Block ID through
+        /// would let the code generator resolve it as a pool offset and
+        /// jump to the wrong address silently.
+        /// </summary>
+        private static uint ResolveBranchTarget(int instIdx, uint blockId,
+            Dictionary<int, uint> labelByBlock)
+        {
+            if (labelByBlock.TryGetValue((int)blockId, out uint labelOffset))
+                return labelOffset;
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"MidToLowLevelTransformer found a Branch at MLIR index {instIdx} targeting block " +
+                $"{blockId}, which has no Label instruction in this stream.",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    [SlabIndexKey] = instIdx,
+                    ["BlockId"] = blockId,
+                });
         }
 
         private void ProcessCall(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool)
