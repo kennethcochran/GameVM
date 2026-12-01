@@ -364,6 +364,40 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void UnhandledRelationalOpsOfLiterals_DoNotFold()
+        {
+            // The constant fold in BuildBinaryOp had arms only for the
+            // arithmetic ops and '<'. The other relational ops ('>', '=',
+            // '<>', '<=', '>=') fell through to the default arm and folded
+            // to 0, so `x := 3 > 2` assigned 0. Those ops must not fold at
+            // all: the comparison stays a BinaryOp node and is evaluated at
+            // run time. Fold arms for them are a future slice (see the
+            // future-slice marker at the fold in BuildBinaryOp).
+            var cases = new (string Left, char Op, string Right)[]
+            {
+                ("3", '>', "2"),
+                ("2", '>', "3"),
+                ("3", '=', "3"),
+                ("3", '=', "2"),
+                ("3", '!', "2"),
+                ("3", '!', "3"),
+                ("3", 'L', "3"),
+                ("2", 'L', "3"),
+                ("3", 'G', "3"),
+                ("3", 'G', "2"),
+            };
+            Assert.Multiple(() =>
+            {
+                foreach (var (left, op, right) in cases)
+                {
+                    byte valueKind = ComparisonValueKind(left, op, right);
+                    Assert.That(valueKind, Is.EqualTo((byte)HlirNodeKind.BinaryOp),
+                        $"{left} {OpName(op)} {right} must not fold to a literal; it must remain a BinaryOp");
+                }
+            });
+        }
+
+        [Test]
         public void ModOfLiteralsFoldsToCorrectValue()
         {
             // The constant fold in BuildBinaryOp had no '%' arm, so a
@@ -434,6 +468,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 '>' => ">",
                 'L' => "<=",
                 'G' => ">=",
+                '!' => "<>",
                 _ => op.ToString(),
             };
         }
@@ -474,6 +509,49 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             Assert.That(hlir.GetKind(assignChildren[1]), Is.EqualTo((byte)HlirNodeKind.LiteralInt),
                 "a literal ordering comparison must constant-fold to a LiteralInt");
             return pool.Resolve(hlir[assignChildren[1]].Payload);
+        }
+
+        /// <summary>Builds `x := left op right;` for literal operands, lowers
+        /// it, and returns the kind of the Assign's value node: BinaryOp when
+        /// the comparison is not folded, LiteralInt when it is.</summary>
+        private static byte ComparisonValueKind(string left, char op, string right)
+        {
+            var pool = new StringPool();
+            var builder = new AstBuilder();
+            uint xOffset = pool.Intern("x");
+            uint intOffset = pool.Intern("integer");
+
+            int target = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
+            int leftLit = builder.Add((byte)PascalAstNodeKind.LiteralInt, 0, pool.Intern(left));
+            int rightLit = builder.Add((byte)PascalAstNodeKind.LiteralInt, 0, pool.Intern(right));
+            int opNode = builder.Add((byte)PascalAstNodeKind.BinaryOp, 0, (uint)op);
+            int comparison = builder.Add((byte)PascalAstNodeKind.BinaryOp, 0, 0, leftLit, rightLit, opNode);
+            int assign = builder.Add((byte)PascalAstNodeKind.Assignment, 0, 0, target, comparison);
+
+            int xId = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
+            int xType = builder.Add((byte)PascalAstNodeKind.TypeDefinition, 0, intOffset);
+            int xDecl = builder.Add((byte)PascalAstNodeKind.VariableDeclaration, 0, 0, xId, xType);
+
+            int block = builder.Add((byte)PascalAstNodeKind.Block, 0, 0, assign);
+            int method = builder.Add((byte)PascalAstNodeKind.MethodDeclaration, 0, pool.Intern("main"), xDecl, block);
+            builder.Add((byte)PascalAstNodeKind.Program, 0, 0, method);
+
+            var transformer = new PascalAstToHlirTransformer(pool);
+            var hlir = transformer.Transform(builder.Build());
+
+            int assignIdx = -1;
+            for (int i = 0; i < hlir.Count; i++)
+                if (hlir.GetKind(i) == (byte)HlirNodeKind.Assign) { assignIdx = i; break; }
+            Assert.That(assignIdx, Is.GreaterThanOrEqualTo(0), "Assign node should be present");
+
+            var assignChildren = hlir.Children(assignIdx);
+            byte valueKind = hlir.GetKind(assignChildren[1]);
+            if (valueKind == (byte)HlirNodeKind.BinaryOp)
+            {
+                Assert.That(hlir[assignChildren[1]].Payload, Is.EqualTo((uint)op),
+                    "the unfolded comparison must keep its operator");
+            }
+            return valueKind;
         }
 
         [Test]
