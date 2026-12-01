@@ -668,10 +668,11 @@ namespace GameVM.Compiler.Pascal.Transformers
                 '&' => leftVal & rightVal,
                 '|' => leftVal | rightVal,
                 '<' => leftVal < rightVal ? 1u : 0u,
-                // Future slice (issue #84): fold arms for '>', '=', '<>',
-                // '<=', '>=' (encoded as '>', '=', '!', 'L', 'G'). They must
-                // fold to the correct 0/1 value; the old default arm folded
-                // them to 0 unconditionally, so `x := 3 > 2` assigned 0.
+#pragma warning disable S1135 // Scoped suppression: the TODO below marks a real future slice (issue #84), not a forgotten note.
+                // TODO: fold arms for '>', '=', '<>', '<=', '>=' (encoded as '>', '=', '!', 'L', 'G').
+                // They must fold to the correct 0/1 value; the old default arm folded them to 0
+                // unconditionally, so `x := 3 > 2` assigned 0.
+#pragma warning restore S1135
                 _ => null,
             };
         }
