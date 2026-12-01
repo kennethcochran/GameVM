@@ -34,6 +34,19 @@ public class PascalProcedureRomTests
         "  Bump;\n" +
         "end.";
 
+    private const string FunctionProgram =
+        "program Probe;\n" +
+        "var x: Integer;\n" +
+        "function Seven: Integer;\n" +
+        "begin\n" +
+        "  x := 42;\n" +
+        "  Seven := 42;\n" +
+        "end;\n" +
+        "begin\n" +
+        "  x := 0;\n" +
+        "  Seven;\n" +
+        "end.";
+
     private static CompilationResult Compile(string source)
     {
         var codeGen = new Atari2600CodeGenerator();
@@ -63,9 +76,10 @@ public class PascalProcedureRomTests
         return false;
     }
 
-    /// <summary>Finds a JSR (0x20) whose absolute target lands exactly on
-    /// the given byte sequence inside the ROM image.</summary>
-    private static bool HasJsrToSequence(byte[] rom, params byte[] sequence)
+    /// <summary>Finds the target of a JSR (0x20) whose absolute target lands
+    /// exactly on the given byte sequence inside the ROM image, or -1 when no
+    /// such JSR exists.</summary>
+    private static int FindJsrTarget(byte[] rom, params byte[] sequence)
     {
         for (int i = 0; i + 2 < rom.Length; i++)
         {
@@ -77,10 +91,14 @@ public class PascalProcedureRomTests
             {
                 if (rom[target + j] != sequence[j]) { match = false; break; }
             }
-            if (match) return true;
+            if (match) return target;
         }
-        return false;
+        return -1;
     }
+
+    /// <summary>Whether a JSR in the ROM targets the given byte sequence.</summary>
+    private static bool HasJsrToSequence(byte[] rom, params byte[] sequence) =>
+        FindJsrTarget(rom, sequence) >= 0;
 
     private const string IfTrueAndIfFalseProgram =
         "program Test;\n" +
@@ -293,6 +311,74 @@ public class PascalProcedureRomTests
     }
 
     [Test]
+    public void Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts()
+    {
+        // Body emission for a declared function is this slice's own
+        // territory (function-declarations-are-lowered): lowering the
+        // declaration is what puts the body into the ROM. The
+        // expression-function-calls spec deliberately pins nothing that
+        // depends on body bytes, and parameterized functions stay with
+        // the parameters slice — this program's function takes no
+        // parameters, so nothing but the declaration stands between the
+        // source and the emitted body.
+        var result = Compile(FunctionProgram);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        // The body's first statement is x := 42 (LDA #42; STA $80): a JSR
+        // from the main body must land exactly on it, i.e. the body is
+        // emitted once as a callable slab, not inlined or dropped.
+        int bodyStart = FindJsrTarget(rom, 0xA9, 0x2A, 0x85, 0x80);
+        Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0),
+            "the ROM must contain the function body (LDA #42; STA $80; ...) and a JSR targeting it");
+        // Two 4-byte stores (x := 42, then Seven := 42 into the
+        // function-name slot $81) and the body terminates in RTS — all
+        // checked at the JSR target itself, so a first-match search
+        // elsewhere in the ROM cannot check a different body, and a body
+        // that never stores the function result cannot pass.
+        Assert.That(rom.AsSpan(bodyStart, 9).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, 0x2A, 0x85, 0x80, 0xA9, 0x2A, 0x85, 0x81, 0x60 }),
+            "the function body at the JSR target must be the two stores (x := 42; Seven := 42 into slot $81) terminated by RTS");
+        // The unresolved-label fallback JSR $F000 must not appear.
+        Assert.That(ContainsSequence(rom, 0x20, 0x00, 0xF0), Is.False,
+            "a call to a declared function must never fall back to JSR $F000 (reset entry)");
+    }
+
+    [Test]
+    public void Compile_MixedCaseVariableProgram_StoresToOneSlot()
+    {
+        // A store through a differently-cased reference must land in the
+        // same zero-page slot as the declaration: the backend allocates
+        // addresses per variable name, case-insensitively, so `count` and
+        // `COUNT` share $80. (CodeRabbit review on PR #78 alleged the two
+        // spellings would use different slots and the read would miss the
+        // assignment; the emitted bytes show they do not.)
+        var result = Compile(
+            "program Probe;\n" +
+            "var count: Integer;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  count := 42;\n" +
+            "  COUNT := 7;\n" +
+            "  x := count;\n" +
+            "end.");
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        int bodyStart = IndexOfSequence(rom, 0, 0xA9, 0x2A, 0x85, 0x80);
+        Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0));
+        Assert.That(rom.AsSpan(bodyStart, 12).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, 0x2A, 0x85, 0x80, 0xA9, 0x07, 0x85, 0x80, 0xA5, 0x80, 0x85, 0x81 }),
+            "count := 42 and COUNT := 7 must both store to $80, and x := count must load $80");
+    }
+
+    [Test]
     public void Compile_ProcedureProgram_MlirBranchesOverBodyAndFlagsCalleeReturn()
     {
         var frontend = new PascalFrontend();
@@ -334,6 +420,126 @@ public class PascalProcedureRomTests
     }
 
     [Test]
+    public void CaseSelectingAmongThreeBranches()
+    {
+        // `case x of 1: x := 10; 2: x := 20; 3: x := 30; else x := 40 end`
+        // with x = 2 must dispatch on the selector: each label is tested in
+        // source order with CMP against the label constant, skipping its arm
+        // with BNE when the selector differs (the '=' relation's skip branch,
+        // the same machinery `if x = n` uses), and each arm jumps to the
+        // shared end — the halt loop just past the else arm. The else arm
+        // sits in the fall-through position after the last test. Today the
+        // visitor drops the whole case to a Nop, so the ROM contains no
+        // comparison against any label and no arm at all.
+        var result = Compile(CaseOfProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        // Selector assignment: x := 2 (LDA #2; STA $80).
+        int selectorAt = IndexOfSequence(rom, 0, 0xA9, 0x02, 0x85, 0x80);
+        Assert.That(selectorAt, Is.GreaterThanOrEqualTo(0),
+            "the ROM must contain the selector assignment (LDA #2; STA $80)");
+
+        // Test 1 compares the selector against label 1 and skips arm 1
+        // when they differ; the arm immediately follows its test.
+        int test1At = IndexOfSequence(rom, selectorAt + 4, 0xA5, 0x80, 0xC9, 0x01, 0xD0, 0x07);
+        Assert.That(test1At, Is.GreaterThanOrEqualTo(0),
+            "the ROM must test the selector against label 1 (LDA $80; CMP #1; BNE +7)");
+        int arm1At = IndexOfSequence(rom, test1At + 6, 0xA9, 0x0A, 0x85, 0x80);
+        Assert.That(arm1At, Is.EqualTo(test1At + 6),
+            "arm 1 (LDA #10; STA $80) must immediately follow its test");
+        Assert.That(rom[arm1At + 4], Is.EqualTo(0x4C),
+            "arm 1 must end in a JMP to the shared end label");
+
+        // Test 2 follows arm 1's JMP; its BNE lands on test 3.
+        int test2At = IndexOfSequence(rom, arm1At + 4, 0xA5, 0x80, 0xC9, 0x02, 0xD0, 0x07);
+        Assert.That(test2At, Is.EqualTo(arm1At + 7),
+            "test 2 must follow arm 1's JMP");
+        int arm2At = IndexOfSequence(rom, test2At + 6, 0xA9, 0x14, 0x85, 0x80);
+        Assert.That(arm2At, Is.EqualTo(test2At + 6),
+            "arm 2 (LDA #20; STA $80) must immediately follow its test");
+        Assert.That(rom[arm2At + 4], Is.EqualTo(0x4C),
+            "arm 2 must end in a JMP to the shared end label");
+
+        // Test 3 follows arm 2's JMP; its BNE lands on the else arm.
+        int test3At = IndexOfSequence(rom, arm2At + 4, 0xA5, 0x80, 0xC9, 0x03, 0xD0, 0x07);
+        Assert.That(test3At, Is.EqualTo(arm2At + 7),
+            "test 3 must follow arm 2's JMP");
+        int arm3At = IndexOfSequence(rom, test3At + 6, 0xA9, 0x1E, 0x85, 0x80);
+        Assert.That(arm3At, Is.EqualTo(test3At + 6),
+            "arm 3 (LDA #30; STA $80) must immediately follow its test");
+        Assert.That(rom[arm3At + 4], Is.EqualTo(0x4C),
+            "arm 3 must end in a JMP to the shared end label");
+
+        // Else arm sits in the fall-through position after the last test.
+        int elseAt = IndexOfSequence(rom, arm3At + 4, 0xA9, 0x28, 0x85, 0x80);
+        Assert.That(elseAt, Is.EqualTo(arm3At + 7),
+            "the else arm (LDA #40; STA $80) must sit in the fall-through position after the last test");
+
+        // Halt loop right after the else arm; every arm's JMP lands on it.
+        int haltAt = elseAt + 4;
+        Assert.That(rom[haltAt], Is.EqualTo(0x4C),
+            "a JMP must follow the else arm (halt loop)");
+        int haltTarget = rom[haltAt + 1] | (rom[haltAt + 2] << 8);
+        Assert.That(haltTarget - 0xF000, Is.EqualTo(haltAt),
+            "the JMP after the else arm must target itself (halt loop)");
+        foreach (int armAt in new[] { arm1At, arm2At, arm3At })
+        {
+            int jmpTarget = rom[armAt + 5] | (rom[armAt + 6] << 8);
+            Assert.That(jmpTarget - 0xF000, Is.EqualTo(haltAt),
+                "each arm's JMP must land on the halt loop (the shared end)");
+        }
+    }
+
+    [Test]
+    public void CaseSelectingByNamedConstantLabel()
+    {
+        // `case x of k: ...` with `const k = 2` and x = 2 must dispatch
+        // to the k arm: the ROM must test the selector against the
+        // constant's VALUE (CMP #2), exactly as a literal `2:` label
+        // does. The named-constant fold emitted the raw value 2 as the
+        // label's pool offset, so the backend resolved unrelated pool
+        // bytes, classified them as a zero-page name, and compared the
+        // selector against uninitialized memory instead.
+        var result = Compile(CaseOfNamedConstantProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        // Selector assignment: x := 2 (LDA #2; STA $80).
+        int selectorAt = IndexOfSequence(rom, 0, 0xA9, 0x02, 0x85, 0x80);
+        Assert.That(selectorAt, Is.GreaterThanOrEqualTo(0),
+            "the ROM must contain the selector assignment (LDA #2; STA $80)");
+
+        // The label test compares the selector against the constant's
+        // value and skips the arm when they differ; the arm follows.
+        int testAt = IndexOfSequence(rom, selectorAt + 4, 0xA5, 0x80, 0xC9, 0x02, 0xD0, 0x07);
+        Assert.That(testAt, Is.GreaterThanOrEqualTo(0),
+            "the ROM must test the selector against the named constant's value (LDA $80; CMP #2; BNE +7)");
+        int armAt = IndexOfSequence(rom, testAt + 6, 0xA9, 0x14, 0x85, 0x80);
+        Assert.That(armAt, Is.EqualTo(testAt + 6),
+            "the k arm (LDA #20; STA $80) must immediately follow its test");
+        Assert.That(rom[armAt + 4], Is.EqualTo(0x4C),
+            "the k arm must end in a JMP to the shared end label");
+    }
+
+    private const string CaseOfNamedConstantProgram =
+        "program Probe;\n" +
+        "const k = 2;\n" +
+        "var x: Integer;\n" +
+        "begin\n" +
+        "  x := 2;\n" +
+        "  case x of\n" +
+        "    k: x := 20;\n" +
+        "  else\n" +
+        "    x := 40\n" +
+        "  end;\n" +
+        "end.";
+
+    [Test]
     public void ProgramBranchingOnLessThan()
     {
         // `x < 5` must skip its then-arm with BCS (0xB0, carry set after
@@ -367,6 +573,106 @@ public class PascalProcedureRomTests
             "`if x = 5` must still guard its then-arm with BNE");
     }
 
+    private const string CaseOfProgram =
+        "program Probe;\n" +
+        "var x: Integer;\n" +
+        "begin\n" +
+        "  x := 2;\n" +
+        "  case x of\n" +
+        "    1: x := 10;\n" +
+        "    2: x := 20;\n" +
+        "    3: x := 30;\n" +
+        "  else\n" +
+        "    x := 40\n" +
+        "  end;\n" +
+        "end.";
+
+
+    [Test]
+    public void ProgramStoringAndReadingBackAValueGreaterThan255()
+    {
+        // End to end: 300 must survive a store and a read-back whole. Today
+        // every layer truncates to 8 bits, so x := 300 stores 44 (300 & 0xFF)
+        // and y := x copies only that one byte.
+        var result = Compile(ValueGreaterThan255Program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        // x := 300: LDA #$2C; STA $80 (low byte 44); LDA #$01; STA $81 (high byte 1).
+        Assert.That(ContainsSequence(rom, 0xA9, 0x2C, 0x85, 0x80, 0xA9, 0x01, 0x85, 0x81), Is.True,
+            "storing 300 must write both bytes: low 44 to $80, high 1 to $81");
+        // y := x: LDA $80; STA $82; LDA $81; STA $83 — both bytes copied, low first.
+        Assert.That(ContainsSequence(rom, 0xA5, 0x80, 0x85, 0x82, 0xA5, 0x81, 0x85, 0x83), Is.True,
+            "reading 300 back into y must copy both bytes");
+    }
+
+    [Test]
+    public void ProgramAddingTwoValuesAbove255CarriesIntoHighByte()
+    {
+        // 300 + 500 = 800. The low bytes (44 + 244 = 288) carry, so the high
+        // add must run with the carry set — no CLC between the low ADC and
+        // the high ADC. Today the addition is a single 8-bit add (and the
+        // values are already truncated to 44 and 244), so the carry is lost.
+        var result = Compile(AddAbove255Program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        // LDA $80; CLC; ADC $82; STA $84; LDA $81; ADC $83; STA $85.
+        Assert.That(ContainsSequence(result.Code,
+            0xA5, 0x80, 0x18, 0x65, 0x82, 0x85, 0x84, 0xA5, 0x81, 0x65, 0x83, 0x85, 0x85), Is.True,
+            "16-bit addition must carry from the low byte into the high byte: CLC only before the low ADC");
+    }
+
+    [Test]
+    public void ProgramSubtractingTwoValuesAbove255BorrowsFromHighByte()
+    {
+        // 300 - 500 = -200. The low bytes (44 - 244) borrow, so the high
+        // subtract must run with the borrow outstanding — no SEC between
+        // the low SBC and the high SBC.
+        var result = Compile(SubtractAbove255Program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        // LDA $80; SEC; SBC $82; STA $84; LDA $81; SBC $83; STA $85.
+        Assert.That(ContainsSequence(result.Code,
+            0xA5, 0x80, 0x38, 0xE5, 0x82, 0x85, 0x84, 0xA5, 0x81, 0xE5, 0x83, 0x85, 0x85), Is.True,
+            "16-bit subtraction must borrow from the low byte into the high byte: SEC only before the low SBC");
+    }
+
+    [Test]
+    public void ProgramNegatingANarrowVariableYields65531()
+    {
+        // Unary minus is a 16-bit operation: -5 is 65531, not 251. The
+        // literal fold already does this (x := -5 stores 65531), but
+        // negating a narrow variable took the 8-bit Sub path: y := 5
+        // records width 1, the zero literal is width 1, so the Sub
+        // result temp and x stayed width 1 and only the low byte was
+        // produced (x = 251). The negation must take the 16-bit path
+        // regardless of the operand's width, matching the constant fold.
+        var result = Compile(UnaryMinusNarrowVariableProgram);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        // y := 5 stores to $82; x := -y is a 16-bit Sub(0, y) storing
+        // into x at $80/$81 (the declarations allocate x first, two
+        // slots once the negation is known 16-bit). The low pair
+        // subtracts y's low byte from 0 with the borrow set and stores
+        // 0xFB; the high pair subtracts immediate 0 with the borrow
+        // outstanding and stores 0xFF — x = 65531.
+        Assert.That(ContainsSequence(result.Code,
+            0xA9, 0x00, 0x38, 0xE5, 0x82, 0x85, 0x80, 0xA9, 0x00, 0xE9, 0x00, 0x85, 0x81), Is.True,
+            "negating a narrow variable must produce the full 16-bit two's complement (65531), not just the low byte (251)");
+    }
+
     [Test]
     public void RepeatUntilLoopRunningUntilConditionMet()
     {
@@ -376,42 +682,58 @@ public class PascalProcedureRomTests
         // body (the body runs before the first test), and a BNE branches back
         // to the body start while x is not yet 3. Today the visitor drops the
         // whole repeat to a Nop, so the ROM contains no increment at all.
+        // The increment is the wide two-pair form (fix round 15): x + 1 can
+        // carry out of the low byte, so x takes two slots and the `x = 3`
+        // test compares both bytes, each BNE branching back to the body.
         var result = Compile(RepeatUntilProgram);
         Assert.That(result.Success, Is.True, result.ErrorMessage);
         Assert.That(result.Code, Is.Not.Null);
         Assert.That(result.Code!.Length, Is.EqualTo(4096));
 
         byte[] rom = result.Code;
-        // Body: LDA $80; CLC; ADC #1; STA $80 (x := x + 1).
-        int bodyAt = IndexOfSequence(rom, 0, 0xA5, 0x80, 0x18, 0x69, 0x01, 0x85, 0x80);
+        // Body: the two-pair x := x + 1 — load, add 1 and store for the low
+        // byte, then load, add 0 and store for the high byte, which the low
+        // pair's carry feeds.
+        int bodyAt = IndexOfSequence(rom, 0, 0xA5, 0x80, 0x18, 0x69, 0x01, 0x85, 0x80, 0xA5, 0x81, 0x69, 0x00, 0x85, 0x81);
         Assert.That(bodyAt, Is.GreaterThanOrEqualTo(0),
-            "the ROM must contain the repeat body (LDA $80; CLC; ADC #1; STA $80)");
+            "the ROM must contain the repeat body (the two-pair x := x + 1)");
 
-        // Entry path: the `x := 0` store sits immediately before the body,
+        // Entry path: the `x := 0` stores sit immediately before the body,
         // so execution falls through from initialization into the body. A
         // pre-tested lowering would emit a branch to the condition between
         // them instead, and locating the condition bytes after the body
-        // would not catch it.
-        Assert.That(bodyAt, Is.GreaterThanOrEqualTo(4));
-        Assert.That(rom.AsSpan(bodyAt - 4, 4).ToArray(),
-            Is.EqualTo(new byte[] { 0xA9, 0x00, 0x85, 0x80 }),
-            "the x := 0 store must directly precede the body (fall-through entry, no branch to a pre-test)");
+        // would not catch it. x is two slots, so the initialization is two
+        // stores, one per byte.
+        Assert.That(bodyAt, Is.GreaterThanOrEqualTo(8));
+        Assert.That(rom.AsSpan(bodyAt - 8, 8).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, 0x00, 0x85, 0x80, 0xA9, 0x00, 0x85, 0x81 }),
+            "the x := 0 stores must directly precede the body (fall-through entry, no branch to a pre-test)");
 
-        // Exit condition, tested after the body: LDA $80; CMP #3; BNE back.
-        int condAt = IndexOfSequence(rom, bodyAt + 7, 0xA5, 0x80, 0xC9, 0x03, 0xD0);
+        // Exit condition, tested after the body: the low byte is compared
+        // against 3 and the high byte against 0, each with a BNE back to
+        // the body — the loop repeats while either byte differs.
+        int condAt = IndexOfSequence(rom, bodyAt + 12, 0xA5, 0x80, 0xC9, 0x03, 0xD0);
         Assert.That(condAt, Is.GreaterThanOrEqualTo(0),
             "the ROM must test `x = 3` after the body — the body runs before the first test");
         int bneOffset = (sbyte)rom[condAt + 5];
         int bneTarget = condAt + 6 + bneOffset;
         Assert.That(bneTarget, Is.EqualTo(bodyAt),
-            "the BNE back-edge must land on the body start, so the loop repeats while x <> 3");
+            "the low-byte BNE back-edge must land on the body start, so the loop repeats while x <> 3");
 
-        // Falling through past the BNE (x = 3) must reach the halt loop, not
-        // run off into padding: a JMP to itself sits right after the branch.
-        Assert.That(rom[condAt + 6], Is.EqualTo(0x4C),
-            "a JMP must follow the back-edge branch so the program halts once the condition holds");
-        int jmpTarget = rom[condAt + 7] | (rom[condAt + 8] << 8);
-        Assert.That(jmpTarget - 0xF000, Is.EqualTo(condAt + 6),
+        Assert.That(rom.AsSpan(condAt + 6, 5).ToArray(),
+            Is.EqualTo(new byte[] { 0xA5, 0x81, 0xC9, 0x00, 0xD0 }),
+            "the high byte must be tested too — the equality must not be decided on the low byte alone");
+        int highBneOffset = (sbyte)rom[condAt + 11];
+        int highBneTarget = condAt + 12 + highBneOffset;
+        Assert.That(highBneTarget, Is.EqualTo(bodyAt),
+            "the high-byte BNE back-edge must land on the body start as well");
+
+        // Falling through past the BNEs (x = 3) must reach the halt loop, not
+        // run off into padding: a JMP to itself sits right after the branches.
+        Assert.That(rom[condAt + 12], Is.EqualTo(0x4C),
+            "a JMP must follow the back-edge branches so the program halts once the condition holds");
+        int jmpTarget = rom[condAt + 13] | (rom[condAt + 14] << 8);
+        Assert.That(jmpTarget - 0xF000, Is.EqualTo(condAt + 12),
             "the JMP after the loop must target itself (halt loop)");
     }
 
@@ -421,48 +743,70 @@ public class PascalProcedureRomTests
         // The condition `x = 5` already holds on entry (x starts at 5), so
         // a pre-tested (while-style) lowering would skip the body entirely.
         // A repeat loop is post-tested: the body is still entered first —
-        // execution falls through from the `x := 5` store into the body,
-        // and the test sits after the body with its back-edge landing on
-        // the body start.
+        // execution falls through from the `x := 5` stores into the body,
+        // and the test sits after the body with its back-edges landing on
+        // the body start. The body and test are the wide forms (fix round
+        // 15): x takes two slots, so the increment is two byte pairs and
+        // the `x = 5` test compares both bytes.
         var result = Compile(RepeatUntilInitiallyTrueProgram);
         Assert.That(result.Success, Is.True, result.ErrorMessage);
         Assert.That(result.Code, Is.Not.Null);
         Assert.That(result.Code!.Length, Is.EqualTo(4096));
 
         byte[] rom = result.Code;
-        int bodyAt = IndexOfSequence(rom, 0, 0xA5, 0x80, 0x18, 0x69, 0x01, 0x85, 0x80);
+        int bodyAt = IndexOfSequence(rom, 0, 0xA5, 0x80, 0x18, 0x69, 0x01, 0x85, 0x80, 0xA5, 0x81, 0x69, 0x00, 0x85, 0x81);
         Assert.That(bodyAt, Is.GreaterThanOrEqualTo(0),
-            "the ROM must contain the repeat body (LDA $80; CLC; ADC #1; STA $80)");
+            "the ROM must contain the repeat body (the two-pair x := x + 1)");
 
-        Assert.That(bodyAt, Is.GreaterThanOrEqualTo(4));
-        Assert.That(rom.AsSpan(bodyAt - 4, 4).ToArray(),
-            Is.EqualTo(new byte[] { 0xA9, 0x05, 0x85, 0x80 }),
-            "the x := 5 store must directly precede the body (fall-through entry — the body runs before the first test even when the condition is already true)");
+        Assert.That(bodyAt, Is.GreaterThanOrEqualTo(8));
+        Assert.That(rom.AsSpan(bodyAt - 8, 8).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, 0x05, 0x85, 0x80, 0xA9, 0x00, 0x85, 0x81 }),
+            "the x := 5 stores must directly precede the body (fall-through entry — the body runs before the first test even when the condition is already true)");
 
-        int condAt = IndexOfSequence(rom, bodyAt + 7, 0xA5, 0x80, 0xC9, 0x05, 0xD0);
+        int condAt = IndexOfSequence(rom, bodyAt + 12, 0xA5, 0x80, 0xC9, 0x05, 0xD0);
         Assert.That(condAt, Is.GreaterThanOrEqualTo(0),
             "the ROM must test `x = 5` after the body");
         int bneOffset = (sbyte)rom[condAt + 5];
         int bneTarget = condAt + 6 + bneOffset;
         Assert.That(bneTarget, Is.EqualTo(bodyAt),
-            "the BNE back-edge must land on the body start, so the loop repeats while x <> 5");
+            "the low-byte BNE back-edge must land on the body start, so the loop repeats while x <> 5");
+
+        Assert.That(rom.AsSpan(condAt + 6, 5).ToArray(),
+            Is.EqualTo(new byte[] { 0xA5, 0x81, 0xC9, 0x00, 0xD0 }),
+            "the high byte must be tested too — the equality must not be decided on the low byte alone");
+        int highBneOffset = (sbyte)rom[condAt + 11];
+        int highBneTarget = condAt + 12 + highBneOffset;
+        Assert.That(highBneTarget, Is.EqualTo(bodyAt),
+            "the high-byte BNE back-edge must land on the body start as well");
     }
 
     [Test]
     public void WhileLoopStillRunsBodyAndExits()
     {
         // Guard: `while` already works and this slice must not disturb it.
-        // The condition is tested before the body (CMP #3; BCS past the
-        // body), the body increments x, and a JMP returns to the test.
+        // The condition is tested before the body, the body increments x,
+        // and a JMP returns to the test. Since fix round 15 the increment
+        // is the wide two-pair form (x + 1 can carry out of the low byte),
+        // so x takes two slots: the initialization stores both bytes, and
+        // the `x < 3` test compares the high byte (against 0) first, then
+        // the low byte against 3, each BCS leaving the loop. Since fix
+        // round 17 the declaration's raw-zero clear writes both bytes
+        // too (it previously wrote only the low byte), which moves the
+        // loop test four bytes later and the JMP target with it. The
+        // loop structure — test before body, JMP back to the test — is
+        // what this guard pins, and it is unchanged.
         var result = Compile(WhileLoopProgram);
         Assert.That(result.Success, Is.True, result.ErrorMessage);
         Assert.That(result.Code, Is.Not.Null);
         Assert.That(result.Code!.Length, Is.EqualTo(4096));
         Assert.That(ContainsSequence(result.Code,
-            0xA9, 0x00, 0x85, 0x80, 0xA9, 0x00, 0x85, 0x80,
-            0xA5, 0x80, 0xC9, 0x03, 0xB0, 0x0A,
+            0xA9, 0x00, 0x85, 0x80, 0xA9, 0x00, 0x85, 0x81,
+            0xA5, 0x81, 0xC9, 0x00, 0xD0, 0x06,
+            0xA5, 0x80, 0xC9, 0x03, 0xB0, 0x12,
+            0xB0, 0x10,
             0xA5, 0x80, 0x18, 0x69, 0x01, 0x85, 0x80,
-            0x4C, 0x15, 0xF0), Is.True,
+            0xA5, 0x81, 0x69, 0x00, 0x85, 0x81,
+            0x4C, 0x1D, 0xF0), Is.True,
             "`while x < 3` must keep its established lowering (test before body, JMP back to the test)");
     }
     [Test]
@@ -536,6 +880,39 @@ public class PascalProcedureRomTests
             "`and`/`or` must not lower through a CMP — there is no comparison in this program");
     }
 
+    private const string ValueGreaterThan255Program =
+        "program Probe;\n" +
+        "var x, y: Integer;\n" +
+        "begin\n" +
+        "  x := 300;\n" +
+        "  y := x;\n" +
+        "end.";
+
+    private const string AddAbove255Program =
+        "program Probe;\n" +
+        "var x, y, z: Integer;\n" +
+        "begin\n" +
+        "  x := 300;\n" +
+        "  y := 500;\n" +
+        "  z := x + y;\n" +
+        "end.";
+
+    private const string SubtractAbove255Program =
+        "program Probe;\n" +
+        "var x, y, w: Integer;\n" +
+        "begin\n" +
+        "  x := 300;\n" +
+        "  y := 500;\n" +
+        "  w := x - y;\n" +
+        "end.";
+
+    private const string UnaryMinusNarrowVariableProgram =
+        "program Probe;\n" +
+        "var x, y: Integer;\n" +
+        "begin\n" +
+        "  y := 5;\n" +
+        "  x := -y;\n" +
+        "end.";
 
     private const string RepeatUntilInitiallyTrueProgram =
         "program Probe;\n" +

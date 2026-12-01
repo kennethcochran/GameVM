@@ -180,6 +180,26 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
+    public void FunctionNameAssignmentInsideFunctionIsNotUndefinedVariable()
+    {
+        var errors = Analyze("program Test;\nfunction Seven: Integer;\nbegin\n  Seven := 42;\nend;\nbegin\nend.");
+
+        // Control: the body must actually be traversed. An undeclared name
+        // in the same position is still an undefined variable — without
+        // this half, the assertion above passes vacuously while function
+        // declarations are dropped before analysis.
+        var control = Analyze("program Test;\nfunction Seven: Integer;\nbegin\n  Eight := 42;\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Is.Empty,
+                "assigning to the function's own name inside its body sets its return value — the name is in scope there, not an undefined variable");
+            Assert.That(control, Has.Length.EqualTo(1));
+            Assert.That(control[0].Message, Does.Contain("Undefined variable 'Eight'"));
+            Assert.That(control[0].ErrorCode, Is.EqualTo("PAS0001"));
+        }
+    }
+
+    [Test]
     public void NamedTypeAliasChainResolvesToUnderlyingType()
     {
         // Resolution is transitive: B names A, A names Integer.
@@ -189,6 +209,23 @@ public class PascalSemanticAnalyzerTests
             Assert.That(errors, Has.Length.EqualTo(1));
             Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'true' to Integer variable 'x'"));
             Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void ProcedureNameAssignmentInsideProcedureIsUndefinedVariable()
+    {
+        // A procedure has no return value, so its name is not assignable
+        // inside its own body — only a function's name is. (CodeRabbit
+        // review on PR #78: the result-variable registration made procedure
+        // names assignable too.)
+        var errors = Analyze("program Test;\nprocedure Bump;\nbegin\n  Bump := 42;\nend;\nbegin\nend.");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined variable 'Bump'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0001"));
         }
     }
 
@@ -225,5 +262,78 @@ public class PascalSemanticAnalyzerTests
             Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
             Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
         }
+    }
+
+    [Test]
+    public void MixedCaseReferenceToIntegerVariableReportsTypeMismatch()
+    {
+        // Pascal identifiers are case-insensitive, so X is x — and the
+        // type check must use the declaration's offset, not the reference's,
+        // or the lookup misses and the mismatch is silently accepted.
+        // (CodeRabbit review on PR #78.)
+        var errors = Analyze("program Test;\nvar x: Integer;\nbegin\n  X := 'hello';\nend.");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void MixedCaseAssignmentToIntegerVariableIsAccepted()
+    {
+        var errors = Analyze("program Test;\nvar x: Integer;\nbegin\n  X := 42;\nend.");
+
+        Assert.That(errors, Is.Empty,
+            "a valid assignment through a differently-cased reference is not an error — Pascal identifiers are case-insensitive");
+    }
+
+    [Test]
+    public void MixedCaseTypeMismatchNamesTheReferencedVariable()
+    {
+        // With two Integer variables, the mismatch must name the one
+        // actually assigned through — the index must map the reference to
+        // that variable's declaration, not any same-named one.
+        var errors = Analyze("program Test;\nvar a: Integer; var b: Integer;\nbegin\n  B := 'hello';\nend.");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Integer variable 'b'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void ShadowedNameResolvesToLocalDeclaration()
+    {
+        // A function-local variable shadows an outer variable of the same
+        // name in different case: the reference inside the function must
+        // resolve to the local, not the outer. (CodeRabbit review on
+        // PR #78: the exact-offset shortcut returned the outer declaration
+        // even though the name index held the shadowing local, so the type
+        // check reported a PAS0002 for a string target.)
+        var errors = Analyze("program Test;\nvar Value: Integer;\nfunction F: Integer;\nvar value: string;\nbegin\n  Value := 'hello';\nend;\nbegin\nend.");
+
+        Assert.That(errors, Is.Empty,
+            "Value inside the function is the local string variable, not the outer Integer — assigning a string to it is not a type mismatch");
+    }
+
+    [Test]
+    public void FunctionNameDoesNotInheritEnclosingVariableType()
+    {
+        // A function whose name matches an enclosing variable in a
+        // different case must not inherit that variable's type: the
+        // visitor interns the function name lowercased, so it shares the
+        // global's pool offset, and the result variable itself carries no
+        // type (the return type is not recorded). Assigning a value of the
+        // function's own return type is therefore not a mismatch.
+        // (CodeRabbit review on PR #78.)
+        var errors = Analyze("program Test;\nvar f: Integer;\nprocedure P;\nfunction F: Boolean;\nbegin\n  F := true;\nend;\nbegin\nend;\nbegin\nend.");
+
+        Assert.That(errors, Is.Empty,
+            "F is a Boolean function — assigning true to its result is not a type mismatch, even though a global Integer f shares the name");
     }
 }

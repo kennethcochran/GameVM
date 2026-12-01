@@ -124,16 +124,30 @@ namespace GameVM.Compiler.Pascal.Transformers
                 var decl = pdp.procedureOrFunctionDeclaration();
                 if (decl == null)
                     continue;
-                // Slice scope: zero-argument procedure declarations.
-                // Function declarations and parameterized procedures are
-                // not lowered yet (known gap, see CONTEXT.md); only
-                // parameterless procedures become MethodDeclarations.
+                // Slice scope: zero-argument procedure and function
+                // declarations. Parameterized declarations are not lowered
+                // yet (known gap, see CONTEXT.md); only parameterless
+                // declarations become MethodDeclarations. A function lowers
+                // through the same shape as a procedure — MethodDeclaration
+                // (payload = name pool offset, single child = the
+                // declaration's Block) — with the function name as the
+                // return target inside its body (see PascalSemanticAnalyzer).
                 var proc = decl.procedureDeclaration();
-                if (proc == null || proc.formalParameterList() != null)
+                if (proc != null)
+                {
+                    if (proc.formalParameterList() != null)
+                        continue;
+                    var procResult = VisitProcedureDeclaration(proc);
+                    if (procResult is int pidx)
+                        childIndices.Add(pidx);
                     continue;
-                var procResult = VisitProcedureDeclaration(proc);
-                if (procResult is int pidx)
-                    childIndices.Add(pidx);
+                }
+                var func = decl.functionDeclaration();
+                if (func == null || func.formalParameterList() != null)
+                    continue;
+                var funcResult = VisitFunctionDeclaration(func);
+                if (funcResult is int fidx)
+                    childIndices.Add(fidx);
             }
 
             if (context.compoundStatement() != null)
@@ -155,11 +169,32 @@ namespace GameVM.Compiler.Pascal.Transformers
             // callable: the Block carries the body's own const/var
             // declarations plus its compound statement. Before this override
             // existed, VisitBlock never visited the declaration part at all
-            // and every user procedure was silently dropped.
+            // and every user procedure was silently dropped. No flags: a
+            // procedure has no return value, so the analyzer must not
+            // register its name as an assignable variable.
             uint nameOffset = InternIdentifier(context.identifier().GetText());
             var blockResult = VisitBlock(context.block());
             int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
             return Add((byte)PascalAstNodeKind.MethodDeclaration, 0, nameOffset, context.Start, blockIdx);
+        }
+
+        public override object VisitFunctionDeclaration(PascalParser.FunctionDeclarationContext context)
+        {
+            // functionDeclaration: FUNCTION identifier (formalParameterList)?
+            // COLON resultType SEMI block (the formalParameterList case is
+            // filtered out by VisitBlock). Same MethodDeclaration shape as a
+            // procedure — payload = name pool offset, single child = the
+            // declaration's Block — so the HLIR transformer lowers it
+            // through the same ProcessFunction path with an implicit Return.
+            // The return type is not carried: caller-side return capture is
+            // a separate slice, and until then the return value stays in the
+            // function-name slot. The node carries the Function flag so the
+            // analyzer can tell it from a procedure: only a function name is
+            // assignable inside its own body.
+            uint nameOffset = InternIdentifier(context.identifier().GetText());
+            var blockResult = VisitBlock(context.block());
+            int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
+            return Add((byte)PascalAstNodeKind.MethodDeclaration, (ushort)PascalAstNodeMarkers.Function, nameOffset, context.Start, blockIdx);
         }
 
         public override object VisitVariableDeclaration(PascalParser.VariableDeclarationContext context)
@@ -205,6 +240,8 @@ namespace GameVM.Compiler.Pascal.Transformers
                         var conditional = structured.conditionalStatement();
                         if (conditional.ifStatement() != null)
                             return VisitIfStatement(conditional.ifStatement());
+                        if (conditional.caseStatement() != null)
+                            return VisitCaseStatement(conditional.caseStatement());
                     }
 
                     if (structured.repetetiveStatement() != null)
@@ -274,6 +311,75 @@ namespace GameVM.Compiler.Pascal.Transformers
             int bodyIdx = Visit(context.statement()) is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.statement()?.Start ?? context.Start);
 
             return Add((byte)PascalAstNodeKind.WhileStatement, 0, 0, context.Start, conditionIdx, bodyIdx);
+        }
+
+        public override object VisitCaseStatement(PascalParser.CaseStatementContext context)
+        {
+            // Case node children: [selector, CaseBranch, CaseBranch, ..., (else Block)].
+            // Each CaseBranch carries its constant labels then its statement; the
+            // else part (when present) is a Block of its statements.
+            int selectorIdx = Visit(context.expression()) is int s ? s : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.expression()?.Start ?? context.Start);
+
+            var childIndices = new List<int> { selectorIdx };
+            foreach (var element in context.caseListElement())
+            {
+                var branchIndices = new List<int>();
+                foreach (var constant in element.constList().constant())
+                    branchIndices.Add(VisitCaseLabel(constant));
+                int armIdx = Visit(element.statement()) is int a ? a : Add((byte)PascalAstNodeKind.Nop, 0, 0, element.statement()?.Start ?? context.Start);
+                branchIndices.Add(armIdx);
+                childIndices.Add(Add((byte)PascalAstNodeKind.CaseBranch, 0, 0, element.Start, branchIndices.ToArray()));
+            }
+
+            var elseStatements = context.statements();
+            if (elseStatements != null)
+            {
+                var elseIndices = new List<int>();
+                foreach (var stmt in elseStatements.statement().Where(s => s != null))
+                {
+                    if (Visit(stmt) is int si) elseIndices.Add(si);
+                }
+                childIndices.Add(Add((byte)PascalAstNodeKind.Block, 0, 0, elseStatements.Start, elseIndices.ToArray()));
+            }
+
+            return Add((byte)PascalAstNodeKind.Case, 0, 0, context.Start, childIndices.ToArray());
+        }
+
+        private int VisitCaseLabel(PascalParser.ConstantContext context)
+        {
+            // A label constant lowers to the same node the expression visitor
+            // would produce for it: an unsigned number becomes a LiteralInt,
+            // a string or chr() a LiteralString. Two forms need handling the
+            // generic constant visit cannot supply: a named constant becomes
+            // an Identifier node (the base visitor has no VisitIdentifier
+            // override, so the name would vanish), and a signed constant
+            // keeps its sign as a UnaryOp, the shape the expression visitor
+            // emits for unary minus.
+            int innerIdx;
+            if (context.identifier() != null)
+            {
+                // Intern the name as written, exactly as
+                // VisitConstantDefinition interns the declaration and
+                // VisitVariable interns an expression reference: the
+                // label's pool offset must equal the declaration's, or
+                // the label can never resolve to the constant (the
+                // lowercasing InternIdentifier is for procedure names,
+                // whose declaration and call sites both use it).
+                innerIdx = Add((byte)PascalAstNodeKind.Identifier, 0, _strings.Intern(context.identifier().GetText()), context.identifier().Start);
+            }
+            else if (Visit(context) is int visited)
+            {
+                innerIdx = visited;
+            }
+            else
+            {
+                innerIdx = Add((byte)PascalAstNodeKind.Nop, 0, 0, context.Start);
+            }
+
+            if (context.sign()?.MINUS() != null)
+                return Add((byte)PascalAstNodeKind.UnaryOp, 0, (uint)'-', context.Start, innerIdx);
+
+            return innerIdx;
         }
 
         public override object VisitForStatement(PascalParser.ForStatementContext context)
