@@ -166,16 +166,44 @@ public class HlirTreeToMlirTransformerTests
     [Test]
     public void Transform_Jump_ProducesBranchToTarget()
     {
+        // A Jump lowers to a Branch targeting the block its label opens,
+        // by Block ID. The jump's label must be present in the stream: a
+        // branch naming a label with no Label instruction is malformed
+        // MLIR and fails loudly.
+        uint labelOffset = _pool.Intern("L1");
+        var builder = new HlirBuilder();
+        int jump = builder.Add((byte)HlirNodeKind.Jump, 0, labelOffset, HlirPayloadKind.PoolOffset);
+        int label = builder.Add((byte)HlirNodeKind.Label, 0, labelOffset, HlirPayloadKind.PoolOffset);
+        builder.Add((byte)HlirNodeKind.Block, 0, 0, HlirPayloadKind.None, jump, label);
+        var tree = builder.Build();
+
+        var result = _transformer.Transform(tree);
+
+        Assert.That(result.Count, Is.EqualTo(2));
+        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Branch));
+        Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Label));
+        Assert.That(result.GetOperand(0, 0), Is.EqualTo(result.GetBlockId(1)),
+            "the Branch must target the block opened by its label, by Block ID");
+    }
+
+    [Test]
+    public void Transform_JumpToMissingLabel_ThrowsGameVmException()
+    {
+        // A jump to a label with no Label instruction in the stream is
+        // malformed MLIR: the CFG step must fail loudly, never emit a
+        // branch to a target that does not exist.
         uint labelOffset = _pool.Intern("L1");
         var builder = new HlirBuilder();
         builder.Add((byte)HlirNodeKind.Jump, 0, labelOffset, HlirPayloadKind.PoolOffset);
         var tree = builder.Build();
 
-        var result = _transformer.Transform(tree);
-
-        Assert.That(result.Count, Is.EqualTo(1));
-        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Branch));
-        Assert.That(result.GetOperand(0, 0), Is.EqualTo(labelOffset));
+        var ex = Assert.Throws<GameVmException>(() => _transformer.Transform(tree));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex.Message, Does.Contain("no Label instruction"));
+            Assert.That(ex.Context["SlabIndex"], Is.Zero);
+        }
     }
 
     [Test]
@@ -544,30 +572,32 @@ public class HlirTreeToMlirTransformerTests
 
         // Branch wiring: each skip branch lands on the label starting the
         // next test (or the else arm for the last label); every arm's jump
-        // lands on the shared end label; all four labels differ.
-        uint next1Label = result.GetOperands(4)[0];
-        uint next2Label = result.GetOperands(9)[0];
-        uint elseLabel = result.GetOperands(14)[0];
-        uint endLabel = result.GetOperands(16)[0];
+        // lands on the shared end label; all four labels differ. Branches
+        // carry Block IDs, so the targets are the Block IDs of the blocks
+        // those labels open.
+        uint next1Block = (uint)result.GetBlockId(4);
+        uint next2Block = (uint)result.GetBlockId(9);
+        uint elseBlock = (uint)result.GetBlockId(14);
+        uint endBlock = (uint)result.GetBlockId(16);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(next1Label, Is.Not.EqualTo(next2Label));
-            Assert.That(next1Label, Is.Not.EqualTo(elseLabel));
-            Assert.That(next1Label, Is.Not.EqualTo(endLabel));
-            Assert.That(next2Label, Is.Not.EqualTo(elseLabel));
-            Assert.That(next2Label, Is.Not.EqualTo(endLabel));
-            Assert.That(elseLabel, Is.Not.EqualTo(endLabel));
-            Assert.That(result.GetOperands(1)[0], Is.EqualTo(next1Label),
+            Assert.That(next1Block, Is.Not.EqualTo(next2Block));
+            Assert.That(next1Block, Is.Not.EqualTo(elseBlock));
+            Assert.That(next1Block, Is.Not.EqualTo(endBlock));
+            Assert.That(next2Block, Is.Not.EqualTo(elseBlock));
+            Assert.That(next2Block, Is.Not.EqualTo(endBlock));
+            Assert.That(elseBlock, Is.Not.EqualTo(endBlock));
+            Assert.That(result.GetOperands(1)[0], Is.EqualTo(next1Block),
                 "skipping arm 1 must land on the label starting test 2");
-            Assert.That(result.GetOperands(6)[0], Is.EqualTo(next2Label),
+            Assert.That(result.GetOperands(6)[0], Is.EqualTo(next2Block),
                 "skipping arm 2 must land on the label starting test 3");
-            Assert.That(result.GetOperands(11)[0], Is.EqualTo(elseLabel),
+            Assert.That(result.GetOperands(11)[0], Is.EqualTo(elseBlock),
                 "skipping arm 3 must land on the else arm");
-            Assert.That(result.GetOperands(3)[0], Is.EqualTo(endLabel),
+            Assert.That(result.GetOperands(3)[0], Is.EqualTo(endBlock),
                 "arm 1 must jump to the shared end label");
-            Assert.That(result.GetOperands(8)[0], Is.EqualTo(endLabel),
+            Assert.That(result.GetOperands(8)[0], Is.EqualTo(endBlock),
                 "arm 2 must jump to the shared end label");
-            Assert.That(result.GetOperands(13)[0], Is.EqualTo(endLabel),
+            Assert.That(result.GetOperands(13)[0], Is.EqualTo(endBlock),
                 "arm 3 must jump to the shared end label");
         }
     }
@@ -737,8 +767,8 @@ public class HlirTreeToMlirTransformerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(loopLabel, Is.Not.EqualTo(exitLabel), "loop and exit labels must differ");
-            Assert.That(result.GetOperands(4)[0], Is.EqualTo(loopLabel),
-                "the conditional branch must jump back to the loop header");
+            Assert.That(result.GetOperands(4)[0], Is.EqualTo(result.GetBlockId(0)),
+                "the conditional branch must jump back to the loop header block by Block ID");
         }
     }
 
@@ -789,13 +819,12 @@ public class HlirTreeToMlirTransformerTests
         }
 
         var cmpOps = result.GetOperands(2);
-        uint loopLabel = result.GetOperands(0)[0];
         using (Assert.EnterMultipleScope())
         {
             Assert.That(cmpOps[0], Is.EqualTo(doneOffset), "Cmp left operand = done");
             Assert.That(cmpOps[1], Is.Zero, "Cmp right operand = 0");
-            Assert.That(result.GetOperands(4)[0], Is.EqualTo(loopLabel),
-                "the conditional branch must jump back to the loop header");
+            Assert.That(result.GetOperands(4)[0], Is.EqualTo(result.GetBlockId(0)),
+                "the conditional branch must jump back to the loop header block by Block ID");
         }
     }
 
@@ -951,8 +980,8 @@ public class HlirTreeToMlirTransformerTests
         Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Return));
         Assert.That((InstructionFlag)result.GetFlags(3), Is.EqualTo(InstructionFlag.CalleeReturn));
         Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Label));
-        Assert.That(result.GetOperands(1)[0], Is.EqualTo(result.GetOperands(4)[0]),
-            "The skip Branch must target the label placed after the function body");
+        Assert.That(result.GetOperands(1)[0], Is.EqualTo(result.GetBlockId(4)),
+            "The skip Branch must target the block opened by the label placed after the function body");
         Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Return));
         Assert.That((InstructionFlag)result.GetFlags(5), Is.EqualTo(InstructionFlag.None));
     }
@@ -984,8 +1013,8 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(falseBranch, Is.GreaterThanOrEqualTo(0),
                 "if false must emit a branch skipping the then-arm");
             Assert.That(falseEndLabel, Is.GreaterThanOrEqualTo(0), "the if must end in a label");
-            Assert.That(falseMlir.GetOperands(falseBranch)[0], Is.EqualTo(falseMlir.GetOperands(falseEndLabel)[0]),
-                "the skip branch must target the label placed after the then-arm");
+            Assert.That(falseMlir.GetOperands(falseBranch)[0], Is.EqualTo(falseMlir.GetBlockId(falseEndLabel)),
+                "the skip branch must target the block opened by the label placed after the then-arm");
         }
 
         var trueMlir = ToMlir(trueProgram, out uint trueX, out uint trueOne);
@@ -1021,8 +1050,8 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(falseBranch, Is.GreaterThanOrEqualTo(0),
                 "if false must emit a branch to the else-arm before the then-arm");
             Assert.That(falseElseLabel, Is.GreaterThanOrEqualTo(0), "the else-arm must be labelled");
-            Assert.That(falseMlir.GetOperands(falseBranch)[0], Is.EqualTo(falseMlir.GetOperands(falseElseLabel)[0]),
-                "the branch must target the label placed after the then-arm");
+            Assert.That(falseMlir.GetOperands(falseBranch)[0], Is.EqualTo(falseMlir.GetBlockId(falseElseLabel)),
+                "the branch must target the block opened by the label placed after the then-arm");
         }
 
         var trueMlir = ToMlir(trueProgram, out uint trueX, out uint trueOne);
@@ -1176,18 +1205,26 @@ public class HlirTreeToMlirTransformerTests
     public void EqualityInValuePosition_KeepsComparisonPath()
     {
         // Guard: wiring `and`/`or` to bitwise ops must not disturb the
-        // comparison path — `x := y = z` still lowers to Cmp + Assign(tmp, 1)
-        // + Assign(x, tmp), exactly as today.
+        // comparison path — `x := y = z` still lowers through a Cmp, but
+        // the result is materialized as 0/1 now (CodeRabbit fix round 2,
+        // PR #85): Cmp + Transition + Branch to the true arm, each arm
+        // loading its literal and declaring the result temp, then the
+        // store into x. The old shape (Cmp + Assign(tmp, 1)) stored the
+        // left operand, not the outcome.
         uint xOffset = _pool.Intern("x");
         uint yOffset = _pool.Intern("y");
         uint zOffset = _pool.Intern("z");
         uint tmpOffset = _pool.Intern("__tmp_0");
+        uint trueLabelOffset = _pool.Intern("L_cmp_true_0");
+        uint endLabelOffset = _pool.Intern("L_cmp_end_1");
+        uint zeroOffset = _pool.Intern("0");
+        uint oneOffset = _pool.Intern("1");
         var result = LowerAssignWithBinaryOp('=');
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.Count, Is.EqualTo(3),
-                "x := y = z should lower to Cmp; Assign(tmp,1); Assign(x,tmp)");
+            Assert.That(result.Count, Is.EqualTo(11),
+                "x := y = z should lower to Cmp; Transition; Branch; Load 0; Assign(tmp,0); Branch; Label; Load 1; Assign(tmp,0); Label; Assign(x,tmp)");
 
             Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Cmp));
             var cmpOps = result.GetOperands(0);
@@ -1195,15 +1232,158 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(cmpOps[0], Is.EqualTo(yOffset), "Cmp left operand = y");
             Assert.That(cmpOps[1], Is.EqualTo(zOffset), "Cmp right operand = z");
 
-            Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Assign));
-            var tmpOps = result.GetOperands(1);
-            Assert.That(tmpOps[0], Is.EqualTo(tmpOffset), "Temp target = __tmp_0");
-            Assert.That(tmpOps[1], Is.EqualTo(1u), "Temp declaration value = 1 (comparison result)");
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Transition),
+                "'=' branches on equality (BEQ)");
 
-            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Assign));
-            var storeOps = result.GetOperands(2);
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            var branchOps = result.GetOperands(2);
+            Assert.That(branchOps.Length, Is.EqualTo(1));
+            Assert.That(branchOps[0], Is.EqualTo(result.GetBlockId(6)), "Branch target = true arm block");
+
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Load));
+            var fallthroughOps = result.GetOperands(3);
+            Assert.That(fallthroughOps.Length, Is.EqualTo(1));
+            Assert.That(fallthroughOps[0], Is.EqualTo(zeroOffset), "Fall-through arm loads 0");
+
+            Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            var fallthroughTmpOps = result.GetOperands(4);
+            Assert.That(fallthroughTmpOps[0], Is.EqualTo(tmpOffset), "Fall-through arm declares the temp");
+            Assert.That(fallthroughTmpOps[1], Is.Zero, "Temp declaration value = 0");
+
+            Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(result.GetOperands(5)[0], Is.EqualTo(result.GetBlockId(9)), "Fall-through jumps over the true arm block");
+
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(result.GetOperands(6)[0], Is.EqualTo(trueLabelOffset), "True arm label");
+
+            Assert.That(result.GetKind(7), Is.EqualTo((byte)LlirInstructionKind.Load));
+            var trueOps = result.GetOperands(7);
+            Assert.That(trueOps.Length, Is.EqualTo(1));
+            Assert.That(trueOps[0], Is.EqualTo(oneOffset), "True arm loads 1");
+
+            Assert.That(result.GetKind(8), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            var tmpOps = result.GetOperands(8);
+            Assert.That(tmpOps[0], Is.EqualTo(tmpOffset), "Temp target = __tmp_0");
+            Assert.That(tmpOps[1], Is.Zero, "Temp declaration value = 0");
+
+            Assert.That(result.GetKind(9), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(result.GetOperands(9)[0], Is.EqualTo(endLabelOffset), "End label");
+
+            Assert.That(result.GetKind(10), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            var storeOps = result.GetOperands(10);
             Assert.That(storeOps[0], Is.EqualTo(xOffset), "Final Assign target = x");
             Assert.That(storeOps[1], Is.EqualTo(tmpOffset), "Final Assign value = __tmp_0");
+        }
+    }
+
+    // (op, marker kind or 0, branch fires when true, Cmp operands swapped)
+    // '=' branches on equality (BEQ); '<>' on inequality (BNE); '<', '>',
+    // '<=', '>=' on carry set (BCS). '>' and '<=' compare swapped operands
+    // so the single BCS expresses them: `left > right` is false exactly
+    // when `right >= left`, `left <= right` is true exactly when
+    // `right >= left`.
+    [TestCase('=', (byte)LlirInstructionKind.Transition, true, false)]
+    [TestCase('!', (byte)0, true, false)]
+    [TestCase('<', (byte)LlirInstructionKind.Bcs, false, false)]
+    [TestCase('>', (byte)LlirInstructionKind.Bcs, false, true)]
+    [TestCase('L', (byte)LlirInstructionKind.Bcs, true, true)]
+    [TestCase('G', (byte)LlirInstructionKind.Bcs, true, false)]
+    public void ComparisonInValuePositionMaterializesZeroOrOne(
+        char op, byte markerKind, bool branchOnTrue, bool swapOperands)
+    {
+        // Every comparison in value position lowers to the same shape:
+        // Cmp, an optional polarity marker, a conditional Branch to one
+        // arm, each arm loading its literal and declaring the result
+        // temp, an unconditional Branch over the target arm, the end
+        // label, and the store into x. The branch must sit immediately
+        // after the Cmp (and marker), or the MLIR-to-LLIR lowering reads
+        // it as an unconditional jump.
+        uint xOffset = _pool.Intern("x");
+        uint yOffset = _pool.Intern("y");
+        uint zOffset = _pool.Intern("z");
+        uint tmpOffset = _pool.Intern("__tmp_0");
+        uint armLabelOffset = _pool.Intern(branchOnTrue ? "L_cmp_true_0" : "L_cmp_false_0");
+        uint endLabelOffset = _pool.Intern("L_cmp_end_1");
+        uint zeroOffset = _pool.Intern("0");
+        uint oneOffset = _pool.Intern("1");
+        var result = LowerAssignWithBinaryOp(op);
+
+        int i = 0;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Cmp),
+                $"'{op}' must start with a compare");
+            var cmpOps = result.GetOperands(i);
+            Assert.That(cmpOps.Length, Is.EqualTo(2));
+            Assert.That(cmpOps[0], Is.EqualTo(swapOperands ? zOffset : yOffset),
+                $"'{op}' Cmp left operand");
+            Assert.That(cmpOps[1], Is.EqualTo(swapOperands ? yOffset : zOffset),
+                $"'{op}' Cmp right operand");
+            i++;
+
+            if (markerKind != 0)
+            {
+                Assert.That(result.GetKind(i), Is.EqualTo(markerKind),
+                    $"'{op}' must carry its polarity marker immediately after the Cmp");
+                i++;
+            }
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Branch),
+                $"'{op}' must branch immediately after the Cmp (and marker)");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(result.GetBlockId(i + 4)),
+                $"'{op}' branch target = {(branchOnTrue ? "true" : "false")} arm");
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Load),
+                $"'{op}' fall-through arm must load a literal");
+            Assert.That(result.GetOperands(i)[0],
+                Is.EqualTo(branchOnTrue ? zeroOffset : oneOffset),
+                $"'{op}' fall-through arm loads {(branchOnTrue ? "0" : "1")}");
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign),
+                $"'{op}' fall-through arm must declare the temp");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(tmpOffset));
+            Assert.That(result.GetOperands(i)[1], Is.Zero);
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Branch),
+                $"'{op}' fall-through arm must jump over the target arm");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(result.GetBlockId(i + 4)),
+                $"'{op}' fall-through jump target = end label");
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Label),
+                $"'{op}' target arm label");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(armLabelOffset));
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Load),
+                $"'{op}' target arm must load a literal");
+            Assert.That(result.GetOperands(i)[0],
+                Is.EqualTo(branchOnTrue ? oneOffset : zeroOffset),
+                $"'{op}' target arm loads {(branchOnTrue ? "1" : "0")}");
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign),
+                $"'{op}' target arm must declare the temp");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(tmpOffset));
+            Assert.That(result.GetOperands(i)[1], Is.Zero);
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Label),
+                $"'{op}' end label");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(endLabelOffset));
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign),
+                $"'{op}' final store");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(xOffset));
+            Assert.That(result.GetOperands(i)[1], Is.EqualTo(tmpOffset));
+            i++;
+
+            Assert.That(result.Count, Is.EqualTo(i),
+                $"'{op}' must lower to exactly the materialization shape ({i} instructions)");
         }
     }
 
@@ -1431,6 +1611,71 @@ public class HlirTreeToMlirTransformerTests
             }
         }
     }
+
+    [Test]
+    public void BranchTargetsBlockIdNotStringPoolOffset()
+    {
+        // A branch in the MLIR must target the block it jumps to by
+        // stable Block ID, not by the StringPool offset of its label.
+        // Today the transformer emits the label's pool offset as the
+        // branch operand and assigns no Block IDs at all, so both the
+        // BlockId assertions and the operand assertions fail.
+        var pool = new StringPool();
+        var builder = new HlirBuilder();
+        uint xOffset = pool.Intern("x");
+
+        // Body of while: x := 0
+        int identBody = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int litBody = builder.Add((byte)HlirNodeKind.LiteralInt, 0, (uint)0, HlirPayloadKind.Immediate);
+        int assign = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, identBody, litBody);
+
+        // Condition: x <> 0
+        int identCond = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int litCond = builder.Add((byte)HlirNodeKind.LiteralInt, 0, (uint)0, HlirPayloadKind.Immediate);
+        int binOpNe = builder.Add((byte)HlirNodeKind.BinaryOp, 0, (uint)'!', HlirPayloadKind.Immediate, identCond, litCond);
+
+        // While node: 2 children — condition + body
+        builder.Add((byte)HlirNodeKind.While, 0, 0, HlirPayloadKind.None, binOpNe, assign);
+
+        var tree = builder.Build();
+        var result = new HlirTreeToMlirTransformer(pool).Transform(tree);
+
+        // Baseline shape: Label, Cmp, Transition, Branch, Assign, Branch, Label.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(7));
+            Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp));
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition));
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
+        }
+
+        // Every instruction is assigned to a block (0 = Unassigned).
+        for (int i = 0; i < result.Count; i++)
+            Assert.That(result.GetBlockId(i), Is.Not.Zero,
+                $"instruction {i} must be assigned to a block");
+
+        // The branch operands must be Block IDs, not label pool offsets:
+        // the back-edge targets the loop-header block (first instruction),
+        // the exit branch targets the exit block (last instruction).
+        uint loopLabelOffset = result.GetOperand(0, 0);
+        uint endLabelOffset = result.GetOperand(6, 0);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int)result.GetOperand(5, 0), Is.Not.EqualTo((int)loopLabelOffset),
+                "the back-edge branch must not carry the loop label's StringPool offset");
+            Assert.That((int)result.GetOperand(5, 0), Is.EqualTo(result.GetBlockId(0)),
+                "the back-edge branch must target the loop-header block by Block ID");
+            Assert.That((int)result.GetOperand(3, 0), Is.Not.EqualTo((int)endLabelOffset),
+                "the exit branch must not carry the end label's StringPool offset");
+            Assert.That((int)result.GetOperand(3, 0), Is.EqualTo(result.GetBlockId(6)),
+                "the exit branch must target the exit block by Block ID");
+        }
+    }
+
     [Test]
     public void OrUsedAsConditionIsEvaluatedNotCompared()
     {
@@ -1621,6 +1866,23 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void ModUsedAsValueFailsLoudly()
+    {
+        // Same defect as a mod condition, in value position: '%' has no
+        // lowering, so `x := a mod b` must fail loudly rather than
+        // evaluate as the comparison path's constant (or the left
+        // operand, which is what the old Cmp + Assign(tmp, 1) actually
+        // stored).
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram("x := a mod b;"), out _));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex!.Message, Does.Contain("value position"));
+        }
+    }
+
+    [Test]
     public void DivUsedAsCaseSelectorFailsLoudly()
     {
         // `case a div b of 1: ...` has no correct lowering either:
@@ -1657,14 +1919,12 @@ public class HlirTreeToMlirTransformerTests
     [Test]
     public void ComparisonUsedAsCaseSelectorFailsLoudly()
     {
-        // `case (a = b) of 1: ...` has no correct lowering: a
-        // comparison's result is not materialized as a 0/1 value, so
-        // EvaluateExpression emits Cmp and assigns the constant 1 to
-        // the selector temp — with a=0, b=1 the comparison is false,
-        // yet the `1` arm is selected. Materializing comparisons used
-        // as values is the comparisons-as-values slice's work; until
-        // it lands, a comparison anywhere in a case selector must
-        // fail loudly, the way div/mod in a selector already do.
+        // A comparison in a case selector is still rejected even though
+        // EvaluateExpression now materializes comparisons as 0/1 values:
+        // the dispatch path has not been verified end to end with a
+        // comparison selector, so the rejection stays until the
+        // comparisons-as-values slice lifts it deliberately — the way
+        // div/mod in a selector already fail loudly.
         var ex = Assert.Throws<GameVmException>(() =>
             CompilePascal(ConditionProgram("case (a = b) of 1: x := 10; else x := 20 end;"), out _));
         using (Assert.EnterMultipleScope())
@@ -1679,8 +1939,9 @@ public class HlirTreeToMlirTransformerTests
     {
         // The rejection covers a comparison anywhere inside a
         // selector, not only at its root: here the root is an
-        // addition whose left operand is a comparison, which would
-        // otherwise be assigned the constant 1 before being added.
+        // addition whose left operand is a comparison, which the
+        // rejection must still catch even though the operand would
+        // now materialize as a 0/1 value on its own.
         var ex = Assert.Throws<GameVmException>(() =>
             CompilePascal(ConditionProgram("case ((a = b) + 1) of 1: x := 10; else x := 20 end;"), out _));
         using (Assert.EnterMultipleScope())
@@ -1706,12 +1967,11 @@ public class HlirTreeToMlirTransformerTests
     public void NestedComparisonUsedAsConditionOperandFailsLoudly()
     {
         // `(a = b) and c` with a=0, b=0, c=1 must be true, but a nested
-        // comparison's result is not materialized as a 0/1 value: the
-        // evaluated temp ends up holding a's value, so the condition
-        // reads false. Materializing comparisons used as values is the
-        // comparisons-as-values slice's work; until it lands, the
-        // condition fails loudly instead of branching on the wrong
-        // operand.
+        // comparison is still rejected as a condition operand even though
+        // comparisons now materialize as 0/1 values: the
+        // compound-condition path has not been verified end to end with
+        // a materialized operand, so the rejection stays until the
+        // comparisons-as-values slice lifts it deliberately.
         var ex = Assert.Throws<GameVmException>(() =>
             CompilePascal(ConditionProgram("if ((a = b) and c) then x := 1;"), out _));
         Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
@@ -1918,8 +2178,8 @@ public class HlirTreeToMlirTransformerTests
                 int endLabel = FindLabelAfter(mlir, assignIdx);
                 Assert.That(endLabel, Is.GreaterThanOrEqualTo(0), "the if must end in a label");
                 if (endLabel >= 0)
-                    Assert.That(mlir.GetOperands(branchIdx)[0], Is.EqualTo(mlir.GetOperands(endLabel)[0]),
-                        "the skip branch must target the label placed after the then-arm");
+                    Assert.That(mlir.GetOperands(branchIdx)[0], Is.EqualTo(mlir.GetBlockId(endLabel)),
+                        "the skip branch must target the block opened by the label placed after the then-arm");
             }
         }
     }

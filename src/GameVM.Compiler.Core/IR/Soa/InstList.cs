@@ -82,6 +82,16 @@ public readonly struct InstList
         return _flags[instIndex];
     }
 
+    /// <summary>
+    /// Sets the instruction flags at the specified index. Used when a later
+    /// pipeline stage marks an instruction (e.g. a branch as a block terminator).
+    /// </summary>
+    public void SetFlags(int instIndex, ushort flags)
+    {
+        CheckIndex(instIndex);
+        _flags[instIndex] = flags;
+    }
+
     /// <summary>Gets the operand count at the specified index.</summary>
     public ushort GetArgCount(int instIndex)
     {
@@ -94,14 +104,6 @@ public readonly struct InstList
     {
         CheckIndex(instIndex);
         return _blockIds[instIndex];
-    }
-
-    /// <summary>Sets the CFG block ID at the specified index. Accepts a BlockId handle value
-    /// (0 = unassigned via BlockId.Unassigned, 1+ = assigned).</summary>
-    public void SetBlockId(int instIndex, int blockId)
-    {
-        CheckIndex(instIndex);
-        _blockIds[instIndex] = blockId;
     }
 
     /// <summary>
@@ -202,30 +204,6 @@ public readonly struct InstList
             _blockIds,
             _count,
             cursor);
-    }
-
-    /// <summary>
-    /// Returns a new <see cref="InstList"/> with updated block IDs.
-    /// Used by CFG construction to assign block IDs after building the slab.
-    /// </summary>
-    public InstList WithBlockIds(ReadOnlySpan<int> blockIds)
-    {
-        if (blockIds.Length != _count)
-            throw new ArgumentException("Block IDs length must match instruction count", nameof(blockIds));
-
-        var newBlockIds = new int[_count];
-        blockIds.CopyTo(newBlockIds);
-
-        return new InstList(
-            _tags,
-            _flags,
-            _argCounts,
-            _fixedOps,
-            _extra,
-            _extraOffsets,
-            newBlockIds,
-            _count,
-            _extraUsed);
     }
 
     /// <summary>

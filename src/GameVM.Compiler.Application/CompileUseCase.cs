@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using GameVM.Compiler.Core.Exceptions;
+using GameVM.Compiler.Core.IR;
 using GameVM.Compiler.Core.IR.Soa;
 using GameVM.Compiler.Core.IR.Interfaces;
 using GameVM.Compiler.Core.Interfaces;
@@ -86,6 +87,12 @@ namespace GameVM.Compiler.Application
                 {
                     return FailResult(extension, options, "Failed to lower HLIR tree to MLIR");
                 }
+
+                // The MLIR is a CFG by construction: the transformer assigns
+                // Block IDs at emit time and fails loudly on a branch naming
+                // a block no Label opens, so no second derivation is needed
+                // here. The branch encoding is validated on every
+                // compilation by the transformer itself.
 
                 // Validate Capability Profile
                 if (options.Enforcement == EnforcementLevel.Strict)

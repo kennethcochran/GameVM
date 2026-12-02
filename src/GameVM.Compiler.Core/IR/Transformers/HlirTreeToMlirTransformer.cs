@@ -35,6 +35,16 @@ public sealed class HlirTreeToMlirTransformer
     private const string TreeIndexKey = "TreeIndex";
     private const string HlirKindKey = "HlirKind";
 
+    // CFG state, assigned at emit time. Block IDs are pre-allocated when
+    // a label is created (first-mention order) and every instruction is
+    // stamped with its block as it is emitted, so the MLIR stream is a
+    // CFG the moment the transformer finishes it. There is no post-pass:
+    // no CfgConstructionPass, no CfgTable, no second derivation.
+    private readonly Dictionary<uint, int> _blockIdByLabelOffset = new();
+    private int _nextBlockId;
+    private int _currentBlockId;
+    private bool _pendingNewBlock;
+
 
 
     public HlirTreeToMlirTransformer(StringPool stringPool)
@@ -51,11 +61,130 @@ public sealed class HlirTreeToMlirTransformer
         var builder = new InstListBuilder();
         _labelCounter = 0;
         _tempCounter = 0;
+        _nextBlockId = 1;
+        _blockIdByLabelOffset.Clear();
+        _currentBlockId = 0;
+        _pendingNewBlock = true;
         int rootIdx = tree.Count - 1;
 
         ProcessNode(tree, rootIdx, builder);
 
-        return builder.Build();
+        InstList list = builder.Build();
+        ValidateBranchTargets(list);
+        return list;
+    }
+
+    // Allocates the Block ID for a label the first time it is mentioned
+    // (created, branched to, or emitted), so a forward reference
+    // resolves to a stable ID before the Label instruction exists.
+    // IDs are handed out in first-mention order.
+    private int BlockIdForLabel(uint labelOffset)
+    {
+        if (_blockIdByLabelOffset.TryGetValue(labelOffset, out int blockId))
+            return blockId;
+        blockId = _nextBlockId++;
+        _blockIdByLabelOffset[labelOffset] = blockId;
+        return blockId;
+    }
+
+    // Creates a generated label: interns the name and pre-allocates its
+    // Block ID now, so the ID exists before any branch to it is emitted.
+    private uint CreateLabel(string prefix)
+    {
+        string name = $"{prefix}_{_labelCounter++}";
+        uint offset = _pool.Intern(name);
+        BlockIdForLabel(offset);
+        return offset;
+    }
+
+    // Emits one instruction, stamping it with its block. A Label opens
+    // its pre-allocated block; any other instruction goes into the block
+    // currently open, opening a fresh one first when the previous
+    // instruction was a Branch or Return (textbook leader rule). A Branch
+    // is a terminator, so it carries the Terminator flag and closes its
+    // block; a Return closes its block without the flag, as before.
+    private void Emit(InstListBuilder builder, byte kind, InstructionFlag flags, ReadOnlySpan<uint> operands)
+    {
+        int blockId;
+        if (kind == (byte)MlirInstructionKind.Label)
+        {
+            blockId = BlockIdForLabel(operands[0]);
+            _currentBlockId = blockId;
+            _pendingNewBlock = false;
+        }
+        else
+        {
+            if (_pendingNewBlock)
+            {
+                _currentBlockId = _nextBlockId++;
+                _pendingNewBlock = false;
+            }
+            blockId = _currentBlockId;
+        }
+        if (kind == (byte)MlirInstructionKind.Branch)
+            flags |= InstructionFlag.Terminator;
+        builder.Add(kind, flags, blockId, operands);
+        if (kind == (byte)MlirInstructionKind.Branch || kind == (byte)MlirInstructionKind.Return)
+            _pendingNewBlock = true;
+    }
+
+    private void Emit(InstListBuilder builder, byte kind, InstructionFlag flags)
+        => Emit(builder, kind, flags, ReadOnlySpan<uint>.Empty);
+
+    private void Emit(InstListBuilder builder, byte kind, InstructionFlag flags, uint operand0)
+    {
+        Span<uint> ops = stackalloc uint[1];
+        ops[0] = operand0;
+        Emit(builder, kind, flags, ops);
+    }
+
+    private void Emit(InstListBuilder builder, byte kind, InstructionFlag flags, uint operand0, uint operand1)
+    {
+        Span<uint> ops = stackalloc uint[2];
+        ops[0] = operand0;
+        ops[1] = operand1;
+        Emit(builder, kind, flags, ops);
+    }
+
+    // A branch naming a block no Label opens is malformed MLIR: fail
+    // loudly rather than emit a branch to nowhere. Every branch operand
+    // is a Block ID, so the target block must contain a Label.
+    private static void ValidateBranchTargets(InstList list)
+    {
+        var labelBlockIds = new HashSet<int>();
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list.GetKind(i) == (byte)MlirInstructionKind.Label)
+                labelBlockIds.Add(list.GetBlockId(i));
+        }
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list.GetKind(i) != (byte)MlirInstructionKind.Branch)
+                continue;
+            if (list.GetArgCount(i) < 1)
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    "HlirTreeToMlirTransformer found a Branch with no target operand at MLIR index " +
+                    $"{i}.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        ["SlabIndex"] = i,
+                    });
+            int targetBlockId = (int)list.GetOperand(i, 0);
+            if (!labelBlockIds.Contains(targetBlockId))
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    "HlirTreeToMlirTransformer found a Branch at MLIR index " +
+                    $"{i} targeting block {targetBlockId}, which has no " +
+                    "Label instruction in this stream.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        ["SlabIndex"] = i,
+                        ["BlockId"] = targetBlockId,
+                    });
+        }
     }
 
     private void ProcessNode(HlirTree tree, int idx, InstListBuilder builder)
@@ -84,13 +213,13 @@ public sealed class HlirTreeToMlirTransformer
                 // into the body and hit its CalleeReturn (an RTS) with no
                 // return address on the stack. The outermost declaration
                 // is the entry itself and is never skipped.
-                string? afterFnLabel = null;
+                uint? afterFnLabel = null;
                 if (_functionDepth > 0)
                 {
-                    afterFnLabel = $"L_after_fn_{_labelCounter++}";
-                    builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(afterFnLabel));
+                    afterFnLabel = CreateLabel("L_after_fn");
+                    Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(afterFnLabel.Value));
                 }
-                builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, node.Payload);
+                Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, node.Payload);
                 var bodyChildren = tree.Children(idx);
                 if (bodyChildren.Length > 0)
                 {
@@ -105,7 +234,7 @@ public sealed class HlirTreeToMlirTransformer
                     }
                 }
                 if (afterFnLabel != null)
-                    builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(afterFnLabel));
+                    Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, afterFnLabel.Value);
                 break;
 
             case HlirNodeKind.Assign:
@@ -136,11 +265,11 @@ public sealed class HlirTreeToMlirTransformer
                 ProcessReturn(tree, idx, builder);
                 break;
             case HlirNodeKind.Label:
-                builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, node.Payload);
+                Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, node.Payload);
                 break;
 
             case HlirNodeKind.Jump:
-                builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, node.Payload);
+                Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(node.Payload));
                 break;
 
             case HlirNodeKind.Call:
@@ -158,11 +287,11 @@ public sealed class HlirTreeToMlirTransformer
                 // output must stay distinguishable downstream, because a
                 // target without a console has to reject output loudly while
                 // a Nop is simply skipped.
-                builder.Add((byte)MlirInstructionKind.Output, InstructionFlag.None, 0, node.Payload);
+                Emit(builder, (byte)MlirInstructionKind.Output, InstructionFlag.None, node.Payload);
                 break;
 
             case HlirNodeKind.Nop:
-                builder.Add((byte)MlirInstructionKind.Nop, InstructionFlag.None, 0);
+                Emit(builder, (byte)MlirInstructionKind.Nop, InstructionFlag.None);
                 break;
 
             case HlirNodeKind.VariableDeclaration:
@@ -221,12 +350,12 @@ public sealed class HlirTreeToMlirTransformer
 
         if (valueIdx < 0)
         {
-            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, targetOffset, 0);
+            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, targetOffset, 0);
             return;
         }
 
         uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);
-        builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, targetOffset, valueSlot);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, targetOffset, valueSlot);
     }
     private uint EvaluateExpression(HlirTree tree, int idx, InstListBuilder builder, out bool isImmediate)
     {
@@ -254,7 +383,7 @@ public sealed class HlirTreeToMlirTransformer
                     string temp = NewTemp();
                     uint tempOffset = _pool.Intern(temp);
                     ProcessCallStatement(tree, idx, builder);
-                    builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 0);
+                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
                     isImmediate = false;
                     return tempOffset;
                 }
@@ -279,13 +408,33 @@ public sealed class HlirTreeToMlirTransformer
                     byte kind = ArithToMlirKind(op);
                     if (kind != (byte)MlirInstructionKind.Nop)
                     {
-                        builder.Add(kind, InstructionFlag.None, 0, leftSlot, rightSlot);
-                        builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 0);
+                        Emit(builder, kind, InstructionFlag.None, leftSlot, rightSlot);
+                        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+                    }
+                    else if (IsComparisonOp(op))
+                    {
+                        // A comparison in value position materializes
+                        // its 0/1 result (see EmitComparisonValue). The
+                        // old path emitted Cmp and then Assign(temp, 1):
+                        // the constant 1 whatever the outcome — and the
+                        // temp Assign was a no-op declaration, so the
+                        // consumer stored the accumulator, which still
+                        // held the left operand.
+                        EmitComparisonValue(leftSlot, rightSlot, op, tempOffset, builder);
                     }
                     else
                     {
-                        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, leftSlot, rightSlot);
-                        builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 1);
+                        // '%' has no lowering: it used to fall through
+                        // to the comparison path and silently evaluate
+                        // as a constant. Fail loudly instead, the way
+                        // div/mod in conditions and selectors already do.
+                        throw new GameVmException(
+                            ErrorCode.UnhandledInstruction,
+                            $"HlirTreeToMlirTransformer has no MLIR lowering for mod in a value position " +
+                            $"at tree index {idx}: operator '{op}' would silently evaluate as a different operation " +
+                            $"and the assignment would store the wrong value.",
+                            ErrorSeverity.Error,
+                            ConditionOperatorContext(idx, op));
                     }
 
                     isImmediate = false;
@@ -322,7 +471,10 @@ public sealed class HlirTreeToMlirTransformer
                     uint tempOffset = _pool.Intern(temp);
                     if ((char)node.Payload == '!')
                     {
-                        builder.Add((byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, 0, operandSlot);
+#pragma warning disable S1135
+                        // TODO (MLIR-own-types): this BitwiseNot is an LLIR kind borrowed into MLIR; give MLIR its own kind with language-level semantics instead of borrowing the LLIR value.
+#pragma warning restore S1135
+                        Emit(builder, (byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, operandSlot);
                     }
                     else
                     {
@@ -335,9 +487,12 @@ public sealed class HlirTreeToMlirTransformer
                         // Sub, producing 251 for y = 5. A source-written
                         // binary Sub never carries the flag.
                         uint zeroSlot = _pool.Intern("0");
-                        builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.WideResult, 0, zeroSlot, operandSlot);
+#pragma warning disable S1135
+                        // TODO (MLIR-own-types): this Sub is an LLIR kind borrowed into MLIR; give MLIR its own kind with language-level semantics instead of borrowing the LLIR value.
+#pragma warning restore S1135
+                        Emit(builder, (byte)LlirInstructionKind.Sub, InstructionFlag.WideResult, zeroSlot, operandSlot);
                     }
-                    builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tempOffset, 0);
+                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
 
                     isImmediate = false;
                     return tempOffset;
@@ -349,6 +504,80 @@ public sealed class HlirTreeToMlirTransformer
         }
     }
 
+    /// <summary>Materializes a comparison as a 0/1 value in
+    /// <paramref name="tempOffset"/>: Cmp, then a conditional branch —
+    /// immediately after the Cmp, so the MLIR-to-LLIR lowering still
+    /// reads it as conditional — to the arm holding the literal the
+    /// comparison selects, with the other literal loaded on the
+    /// fall-through path and an unconditional branch over it. Each arm
+    /// loads its literal into the accumulator and then declares the
+    /// result temp (Assign(temp, 0)): the declaration is what makes the
+    /// branch over the target arm unconditional — the lowering reads a
+    /// Branch after a Load as a conditional BNE, which would not fire
+    /// after loading 0 — and it is also what stores the accumulator to
+    /// the temp's slot when a later operation reads the temp, exactly as
+    /// the arithmetic path does. A temp Assign on its own cannot load
+    /// the literal: it is a no-op declaration naming the accumulator's
+    /// current value. The branch fires on exactly one flag condition per
+    /// op (6502 CMP: Z set iff equal, C set iff left &gt;= right), which
+    /// is why `&gt;` and `&lt;=` compare swapped operands — `left &gt;
+    /// right` is false exactly when `right &gt;= left`, and `left &lt;=
+    /// right` is true exactly when `right &gt;= left` — so every op
+    /// needs only the one branch the marker set provides (BEQ, BNE, or
+    /// BCS; there is no BCC). The Cmp, marker, and Branch stay adjacent
+    /// so the backend's wide-compare path still recognizes the group and
+    /// decides on both bytes for 16-bit operands.</summary>
+    private void EmitComparisonValue(uint leftSlot, uint rightSlot, char op, uint tempOffset, InstListBuilder builder)
+    {
+        // `&gt;` and `&lt;=` compare swapped operands (see above).
+        bool swapOperands = op is '>' or 'L';
+        uint cmpLeft = swapOperands ? rightSlot : leftSlot;
+        uint cmpRight = swapOperands ? leftSlot : rightSlot;
+
+        // Whether the conditional branch fires when the comparison is
+        // true (target arm loads 1) or false (target arm loads 0).
+        bool branchOnTrue = op is '=' or '!' or 'L' or 'G';
+
+        // The marker selecting the branch opcode: Transition renders
+        // BEQ, Bcs renders BCS, no marker renders BNE.
+        byte marker = op switch
+        {
+            '=' => (byte)LlirInstructionKind.Transition,
+            '<' or '>' or 'L' or 'G' => (byte)LlirInstructionKind.Bcs,
+            _ => 0,
+        };
+
+        // Labels are created through CreateLabel so their Block IDs are
+        // pre-allocated, and branches target those IDs (see
+        // BlockIdForLabel): a raw string-pool offset is not a block.
+        uint armLabel = CreateLabel(branchOnTrue ? "L_cmp_true" : "L_cmp_false");
+        uint endLabel = CreateLabel("L_cmp_end");
+
+        // One arm: load the literal, then declare the result temp.
+        void EmitArm(string literal)
+        {
+            Emit(builder, (byte)LlirInstructionKind.Load, InstructionFlag.None, _pool.Intern(literal));
+            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+        }
+
+        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, cmpLeft, cmpRight);
+        if (marker != 0)
+            Emit(builder, marker, InstructionFlag.None);
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(armLabel));
+        EmitArm(branchOnTrue ? "0" : "1");
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(endLabel));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, armLabel);
+        EmitArm(branchOnTrue ? "1" : "0");
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
+    }
+
+    // Maps an arithmetic operator to the MLIR kind emitted for it. '/' has
+    // no lowering and maps to Sub; ValidateBranchCondition and
+    // ValidateCaseSelector reject div/mod rather than letting that
+    // substitution silently evaluate a different operation.
+#pragma warning disable S1135
+    // TODO (MLIR-own-types): Add, Sub, Multiply, BitwiseAnd and BitwiseOr are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
+#pragma warning restore S1135
     private static byte ArithToMlirKind(char op)
     {
         return op switch
@@ -384,10 +613,10 @@ public sealed class HlirTreeToMlirTransformer
         for (int i = 0; i < argSlots.Count; i++)
             ops[i + 1] = argSlots[i];
 
-        builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 0, ops);
+        Emit(builder, (byte)MlirInstructionKind.Call, InstructionFlag.None, ops);
     }
 
-    private static void ProcessVariableDeclaration(HlirTree tree, int idx, InstListBuilder builder)
+    private void ProcessVariableDeclaration(HlirTree tree, int idx, InstListBuilder builder)
     {
         var children = tree.Children(idx);
         if (children.Length < 1) return;
@@ -396,7 +625,7 @@ public sealed class HlirTreeToMlirTransformer
         var nameNode = tree[nameIdx];
         uint nameOffset = nameNode.Payload;
 
-        builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, nameOffset, 0);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, nameOffset, 0);
     }
 
     private void ProcessReturn(HlirTree tree, int idx, InstListBuilder builder)
@@ -409,13 +638,13 @@ public sealed class HlirTreeToMlirTransformer
         var children = tree.Children(idx);
         if (children.Length == 0)
         {
-            builder.Add((byte)MlirInstructionKind.Return, flags, 0);
+            Emit(builder, (byte)MlirInstructionKind.Return, flags);
             return;
         }
 
         int valueIdx = ChildIndex(tree, idx, 0);
         uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);
-        builder.Add((byte)MlirInstructionKind.Return, flags, 0, valueSlot);
+        Emit(builder, (byte)MlirInstructionKind.Return, flags, valueSlot);
     }
 
     private void ProcessIf(HlirTree tree, int idx, InstListBuilder builder)
@@ -427,23 +656,23 @@ public sealed class HlirTreeToMlirTransformer
         int thenIdx = ChildIndex(tree, idx, 1);
         int elseIdx = children.Length > 2 ? ChildIndex(tree, idx, 2) : -1;
 
-        string endLabel = $"L_if_end_{_labelCounter++}";
+        uint endLabel = CreateLabel("L_if_end");
 
         if (elseIdx < 0)
         {
             EmitConditionalBranch(tree, condIdx, builder, endLabel, invert: true);
             ProcessNode(tree, thenIdx, builder);
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
         }
         else
         {
-            string elseLabel = $"L_else_{_labelCounter++}";
+            uint elseLabel = CreateLabel("L_else");
             EmitConditionalBranch(tree, condIdx, builder, elseLabel, invert: false);
             ProcessNode(tree, thenIdx, builder);
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(endLabel));
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(elseLabel));
+            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(endLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, elseLabel);
             ProcessNode(tree, elseIdx, builder);
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
         }
     }
 
@@ -455,14 +684,14 @@ public sealed class HlirTreeToMlirTransformer
         int condIdx = ChildIndex(tree, idx, 0);
         int bodyIdx = ChildIndex(tree, idx, 1);
 
-        string loopLabel = $"L_while_{_labelCounter++}";
-        string endLabel = $"L_while_end_{_labelCounter++}";
+        uint loopLabelOffset = CreateLabel("L_while");
+        uint endLabelOffset = CreateLabel("L_while_end");
 
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(loopLabel));
-        EmitConditionalBranch(tree, condIdx, builder, endLabel, invert: true);
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
+        EmitConditionalBranch(tree, condIdx, builder, endLabelOffset, invert: true);
         ProcessNode(tree, bodyIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(loopLabel));
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(loopLabelOffset));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
     private void ProcessCase(HlirTree tree, int idx, InstListBuilder builder)
@@ -505,8 +734,8 @@ public sealed class HlirTreeToMlirTransformer
 
         int pairCount = (children.Length - 1) / 2;
         bool hasElse = (children.Length - 1) % 2 == 1;
-        string endLabel = $"L_case_end_{_labelCounter++}";
-        string elseLabel = hasElse ? $"L_case_else_{_labelCounter++}" : endLabel;
+        uint endLabel = CreateLabel("L_case_end");
+        uint elseLabel = hasElse ? CreateLabel("L_case_else") : endLabel;
 
         int pairIdx = 0;
         while (pairIdx < pairCount)
@@ -522,9 +751,9 @@ public sealed class HlirTreeToMlirTransformer
             // Where control lands when no label of this group matches:
             // the next group's first test, or the else/end fall-through
             // for the last group.
-            string afterGroupLabel = groupEnd == pairCount - 1
+            uint afterGroupLabel = groupEnd == pairCount - 1
                 ? elseLabel
-                : $"L_case_next_{_labelCounter++}";
+                : CreateLabel("L_case_next");
 
             if (groupEnd == pairIdx)
             {
@@ -537,7 +766,7 @@ public sealed class HlirTreeToMlirTransformer
                     builder);
             }
 
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(afterGroupLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, afterGroupLabel);
             pairIdx = groupEnd + 1;
         }
 
@@ -545,14 +774,14 @@ public sealed class HlirTreeToMlirTransformer
         {
             int elseIdx = ChildIndex(tree, idx, children.Length - 1);
             ProcessNode(tree, elseIdx, builder);
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
         }
     }
 
     /// <summary>Emits one label test: Cmp(selector, label) + a Branch to
-    /// <paramref name="skipLabel"/> taken when the selector differs.</summary>
+    /// <paramref name="skipLabelOffset"/> taken when the selector differs.</summary>
     private void EmitCaseLabelTest(HlirTree tree, int idx, int pairIdx, uint selectorSlot,
-        string skipLabel, InstListBuilder builder)
+        uint skipLabelOffset, InstListBuilder builder)
     {
         int labelIdx = ChildIndex(tree, idx, 1 + 2 * pairIdx);
         var labelNode = tree[labelIdx];
@@ -571,20 +800,23 @@ public sealed class HlirTreeToMlirTransformer
         }
 
         uint labelSlot = EvaluateExpression(tree, labelIdx, builder, out _);
-        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, selectorSlot, labelSlot);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(skipLabel));
+#pragma warning disable S1135
+        // TODO (MLIR-own-types): this Cmp is an LLIR kind borrowed into MLIR; give MLIR its own comparison kind with language-level semantics instead of borrowing the LLIR value.
+#pragma warning restore S1135
+        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, selectorSlot, labelSlot);
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(skipLabelOffset));
     }
 
     /// <summary>Emits a single-pair group: the label test, the arm, and
     /// the arm's jump to the shared end label. The caller emits the
-    /// <paramref name="nextLabel"/> Label the test skips to.</summary>
+    /// <paramref name="nextLabelOffset"/> Label the test skips to.</summary>
     private void EmitCasePair(HlirTree tree, int idx, int pairIdx, uint selectorSlot,
-        string nextLabel, string endLabel, InstListBuilder builder)
+        uint nextLabelOffset, uint endLabelOffset, InstListBuilder builder)
     {
         int armIdx = ChildIndex(tree, idx, 2 + 2 * pairIdx);
-        EmitCaseLabelTest(tree, idx, pairIdx, selectorSlot, nextLabel, builder);
+        EmitCaseLabelTest(tree, idx, pairIdx, selectorSlot, nextLabelOffset, builder);
         ProcessNode(tree, armIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(endLabel));
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(endLabelOffset));
     }
 
     /// <summary>The per-group inputs to <see cref="EmitCaseGroup"/>,
@@ -594,7 +826,7 @@ public sealed class HlirTreeToMlirTransformer
     private readonly struct CaseGroupEmission
     {
         public CaseGroupEmission(int firstPair, int lastPair, uint selectorSlot,
-            string afterGroupLabel, string endLabel)
+            uint afterGroupLabel, uint endLabel)
         {
             FirstPair = firstPair;
             LastPair = lastPair;
@@ -606,8 +838,8 @@ public sealed class HlirTreeToMlirTransformer
         public int FirstPair { get; }
         public int LastPair { get; }
         public uint SelectorSlot { get; }
-        public string AfterGroupLabel { get; }
-        public string EndLabel { get; }
+        public uint AfterGroupLabel { get; }
+        public uint EndLabel { get; }
     }
 
     /// <summary>Emits a multi-label group (pairs
@@ -621,22 +853,22 @@ public sealed class HlirTreeToMlirTransformer
     private void EmitCaseGroup(HlirTree tree, int idx, CaseGroupEmission group, InstListBuilder builder)
     {
         int armIdx = ChildIndex(tree, idx, 2 + 2 * group.FirstPair);
-        string armLabel = $"L_case_arm_{_labelCounter++}";
+        uint armLabel = CreateLabel("L_case_arm");
 
-        string nextTestLabel = $"L_case_test_{_labelCounter++}";
+        uint nextTestLabel = CreateLabel("L_case_test");
         EmitCaseLabelTest(tree, idx, group.FirstPair, group.SelectorSlot, nextTestLabel, builder);
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(armLabel));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, armLabel);
         ProcessNode(tree, armIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(group.EndLabel));
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(group.EndLabel));
 
         for (int pairIdx = group.FirstPair + 1; pairIdx <= group.LastPair; pairIdx++)
         {
-            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(nextTestLabel));
-            string skipLabel = pairIdx == group.LastPair
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, nextTestLabel);
+            uint skipLabel = pairIdx == group.LastPair
                 ? group.AfterGroupLabel
-                : $"L_case_test_{_labelCounter++}";
+                : CreateLabel("L_case_test");
             EmitCaseLabelTest(tree, idx, pairIdx, group.SelectorSlot, skipLabel, builder);
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(armLabel));
+            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(armLabel));
             nextTestLabel = skipLabel;
         }
     }
@@ -649,17 +881,17 @@ public sealed class HlirTreeToMlirTransformer
         int bodyIdx = ChildIndex(tree, idx, 0);
         int condIdx = ChildIndex(tree, idx, 1);
 
-        string loopLabel = $"L_repeat_{_labelCounter++}";
-        string endLabel = $"L_repeat_end_{_labelCounter++}";
+        uint loopLabelOffset = CreateLabel("L_repeat");
+        uint endLabelOffset = CreateLabel("L_repeat_end");
 
         // The body runs before the first condition test — that ordering is
         // what distinguishes repeat from while. The back-edge fires while
         // the exit condition is false (invert: true selects that polarity
         // in EmitConditionalBranch), so the loop exits when it holds.
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(loopLabel));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
         ProcessNode(tree, bodyIdx, builder);
-        EmitConditionalBranch(tree, condIdx, builder, loopLabel, invert: true);
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+        EmitConditionalBranch(tree, condIdx, builder, loopLabelOffset, invert: true);
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
     private void ProcessFor(HlirTree tree, int idx, InstListBuilder builder)
@@ -671,15 +903,15 @@ public sealed class HlirTreeToMlirTransformer
         int condIdx = ChildIndex(tree, idx, 1);
         int bodyIdx = ChildIndex(tree, idx, 2);
 
-        string loopLabel = $"L_for_{_labelCounter++}";
-        string endLabel = $"L_for_end_{_labelCounter++}";
+        uint loopLabelOffset = CreateLabel("L_for");
+        uint endLabelOffset = CreateLabel("L_for_end");
 
         ProcessNode(tree, initIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(loopLabel));
-        EmitConditionalBranch(tree, condIdx, builder, endLabel, invert: true);
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
+        EmitConditionalBranch(tree, condIdx, builder, endLabelOffset, invert: true);
         ProcessNode(tree, bodyIdx, builder);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, _pool.Intern(loopLabel));
-        builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, _pool.Intern(endLabel));
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(loopLabelOffset));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
     // The relational operators, by the payload char the frontend assigns
@@ -689,11 +921,11 @@ public sealed class HlirTreeToMlirTransformer
     private static bool IsComparisonOp(char op) =>
         op is '=' or '!' or '<' or '>' or 'L' or 'G';
 
-    private void EmitConditionalBranch(HlirTree tree, int condIdx, InstListBuilder builder, string targetLabel, bool invert)
+    private void EmitConditionalBranch(HlirTree tree, int condIdx, InstListBuilder builder, uint targetLabelOffset, bool invert)
     {
         ValidateBranchCondition(tree, condIdx);
 
-        uint labelOffset = _pool.Intern(targetLabel);
+        uint labelOffset = targetLabelOffset;
 
         var condNode = tree[condIdx];
         switch ((HlirNodeKind)condNode.Kind)
@@ -709,7 +941,10 @@ public sealed class HlirTreeToMlirTransformer
                         uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
 
                         // Emit Cmp(left, right) — sets Z flag for zero-test
-                        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, leftSlot, rightSlot);
+#pragma warning disable S1135
+                        // TODO (MLIR-own-types): this Cmp, and the Transition and Bcs markers below, are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
+#pragma warning restore S1135
+                        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, leftSlot, rightSlot);
 
                         // Polarity: emit Transition (→ BEQ) when the exit branch should
                         // fire on Z=1 (x==0). `<>` → emit Transition (BEQ); `=` → no
@@ -723,10 +958,10 @@ public sealed class HlirTreeToMlirTransformer
                         bool emitTransition = !isLessThan && opIsNotEqual == invert;
 
                         if (emitTransition)
-                            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 0);
+                            Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
                         if (isLessThan)
-                            builder.Add((byte)LlirInstructionKind.Bcs, InstructionFlag.None, 0);
-                        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, labelOffset);
+                            Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
+                        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
                     }
                 }
                 break;
@@ -764,11 +999,11 @@ public sealed class HlirTreeToMlirTransformer
                     // applies — unlike a comparison, there is no Cmp/BEQ/BNE
                     // to flip.
                     if (condNode.Payload == 0)
-                        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, labelOffset);
+                        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
                 }
                 break;
             default:
-                builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, labelOffset);
+                Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
                 break;
         }
     }
@@ -777,21 +1012,26 @@ public sealed class HlirTreeToMlirTransformer
     // loudly rather than miscompile. Div/mod anywhere in a condition:
     // division has no lowering (ArithToMlirKind maps '/' to Sub), so the
     // branch would silently test a subtraction result. A comparison
-    // nested inside a compound condition: its result is not materialized
-    // as a 0/1 value, so the enclosing operator would consume the wrong
-    // operand. A comparison is supported as the condition's root, where
-    // EmitConditionalBranch gives it its comparison encoding.
+    // nested inside a compound condition is still rejected even though
+    // EvaluateExpression now materializes comparisons as 0/1 values:
+    // the compound-condition path has not been verified end to end with
+    // a materialized operand, so the rejection stays until the
+    // comparisons-as-values slice lifts it deliberately. A comparison is
+    // supported as the condition's root, where EmitConditionalBranch
+    // gives it its comparison encoding.
     // A case selector has no correct lowering for div/mod either:
     // division has no lowering (ArithToMlirKind maps '/' to Sub), so
     // the dispatch would silently test a subtraction result. The check
     // mirrors ValidateBranchCondition but names the case selector, so
     // the diagnostic points at the construct that must change.
-    // A comparison in a selector is likewise not materialized as a
-    // 0/1 value: EvaluateExpression emits Cmp and assigns the constant
-    // 1 to the result temp, so the dispatch would test 1 whatever the
-    // operands are. Unlike a branch condition, a selector has no root
-    // position where a comparison keeps its comparison encoding, so
-    // comparisons are rejected at any depth.
+    // A comparison in a selector is likewise still rejected even though
+    // EvaluateExpression now materializes comparisons as 0/1 values:
+    // the dispatch path has not been verified end to end with a
+    // comparison selector, so the rejection stays until the
+    // comparisons-as-values slice lifts it deliberately. Unlike a branch
+    // condition, a selector has no root position where a comparison
+    // keeps its comparison encoding, so comparisons are rejected at any
+    // depth.
     private static void ValidateCaseSelector(HlirTree tree, int idx)
     {
         var node = tree[idx];
@@ -814,8 +1054,9 @@ public sealed class HlirTreeToMlirTransformer
                 throw new GameVmException(
                     ErrorCode.UnhandledInstruction,
                     $"HlirTreeToMlirTransformer has no MLIR lowering for a comparison in a case selector " +
-                    $"at tree index {idx}: operator '{op}' would silently evaluate as the constant 1 " +
-                    $"and the dispatch would test the wrong value.",
+                    $"at tree index {idx}: operator '{op}' is not supported as a selector yet, even though " +
+                    $"comparisons now materialize as 0/1 values — the dispatch path has not been verified " +
+                    $"end to end with a comparison selector.",
                     ErrorSeverity.Error,
                     ConditionOperatorContext(idx, op));
             }
@@ -851,9 +1092,10 @@ public sealed class HlirTreeToMlirTransformer
                 throw new GameVmException(
                     ErrorCode.UnhandledInstruction,
                     $"HlirTreeToMlirTransformer cannot use comparison '{op}' as an operand inside a branch " +
-                    $"condition at tree index {idx}: a nested comparison's result is not materialized as a " +
-                    $"0/1 value, so the enclosing operator would consume the wrong operand. A comparison is " +
-                    $"supported as the whole condition only.",
+                    $"condition at tree index {idx}: a nested comparison is not supported as a condition " +
+                    $"operand yet, even though comparisons now materialize as 0/1 values — the compound-" +
+                    $"condition path has not been verified end to end with a materialized operand. A " +
+                    $"comparison is supported as the whole condition only.",
                     ErrorSeverity.Error,
                     ConditionOperatorContext(idx, op));
             }
@@ -877,11 +1119,14 @@ public sealed class HlirTreeToMlirTransformer
     // so the backend renders the branch as BEQ (fire on Z set). The target
     // is the skip/exit/else label in every caller, so this polarity does
     // not depend on the caller's invert flag the way a comparison's does.
-    private static void EmitBranchOnZero(InstListBuilder builder, uint slot, uint labelOffset)
+    private void EmitBranchOnZero(InstListBuilder builder, uint slot, uint labelOffset)
     {
-        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, slot, 0);
-        builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 0);
-        builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, labelOffset);
+#pragma warning disable S1135
+        // TODO (MLIR-own-types): this Cmp and the Transition marker below are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
+#pragma warning restore S1135
+        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, slot, 0);
+        Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
     }
 
 }

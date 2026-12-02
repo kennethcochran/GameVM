@@ -2,10 +2,11 @@ using System;
 using NUnit.Framework;
 using GameVM.Compiler.Application;
 using GameVM.Compiler.Application.Services;
+using GameVM.Compiler.Core.Enums;
+using GameVM.Compiler.Core.Exceptions;
+using GameVM.Compiler.Core.IR;
 using GameVM.Compiler.Core.IR.Interfaces;
 using GameVM.Compiler.Core.Interfaces;
-using GameVM.Compiler.Core.Enums;
-using System.Collections.Generic;
 using GameVM.Compiler.Core.IR.Hlir;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Soa;
@@ -198,6 +199,59 @@ namespace UnitTests.Application
             }
             public IReadOnlyList<string>? LastParseErrors => null;
             public StringPool? StringPool => null;
+            public IReadOnlyList<SemanticError>? SemanticErrors => null;
+        }
+
+        [Test]
+        public void Execute_WhileLoop_Succeeds()
+        {
+            // A while-loop program compiles successfully. The control-flow
+            // graph is the MLIR itself now: there is no separate table built
+            // per compilation and nothing to expose on the result.
+            var useCase = new CompileUseCase(
+                new MockFrontendWhileLoop(),
+                new MockMidLevelOptimizer(),
+                new MockLowLevelOptimizer(),
+                new MockMlirToLlir(),
+                new MockCodeGenerator(),
+                new MockCapabilityProvider(),
+                new MockCapabilityValidator());
+
+            var result = useCase.Execute("program test; begin end.", ".pas",
+                new CompilationOptions { Target = Architecture.Atari2600 });
+
+            Assert.That(result.Success, Is.True, result.ErrorMessage);
+        }
+
+        private class MockFrontendWhileLoop : ILanguageFrontend
+        {
+            // One pool for the tree and the frontend: the identifier
+            // offsets in the tree must resolve in the pool the
+            // transformer reads.
+            private readonly StringPool _pool = new();
+
+            public ParseResult ParseToHlir(string sourceCode)
+            {
+                var builder = new HlirBuilder();
+                uint xOffset = _pool.Intern("x");
+
+                // Body of while: x := 0
+                int identBody = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+                int litBody = builder.Add((byte)HlirNodeKind.LiteralInt, 0, (uint)0, HlirPayloadKind.Immediate);
+                int assign = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, identBody, litBody);
+
+                // Condition: x <> 0
+                int identCond = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+                int litCond = builder.Add((byte)HlirNodeKind.LiteralInt, 0, (uint)0, HlirPayloadKind.Immediate);
+                int binOpNe = builder.Add((byte)HlirNodeKind.BinaryOp, 0, (uint)'!', HlirPayloadKind.Immediate, identCond, litCond);
+
+                // While node: 2 children — condition + body
+                builder.Add((byte)HlirNodeKind.While, 0, 0, HlirPayloadKind.None, binOpNe, assign);
+
+                return new ParseResult(builder.Build(), new SymbolTable());
+            }
+            public IReadOnlyList<string>? LastParseErrors => null;
+            public StringPool? StringPool => _pool;
             public IReadOnlyList<SemanticError>? SemanticErrors => null;
         }
     }
