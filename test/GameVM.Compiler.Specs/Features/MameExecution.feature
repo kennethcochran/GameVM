@@ -210,12 +210,13 @@ Feature: MAME Execution Validation
       """
     When I compile the program
     And I run the program in MAME
-    # a, b, x, y, and z allocate to $80 through $84. The arithmetic leaves
-    # x at 80 ($50), the bitwise operations leave y at 5, and the less-than
-    # and case decisions leave z at 3. This is the observable-behavior guard
-    # for giving MLIR its own instruction kinds: the internal kind encoding
+    # a, b, and x allocate to $80 through $82; multiplication scratch takes
+    # $83, then y and z allocate to $84 and $85. The arithmetic leaves x at
+    # 80 ($50), the bitwise operations leave y at 5, and the less-than and
+    # case decisions leave z at 3. This is the observable-behavior guard for
+    # giving MLIR its own instruction kinds: the internal kind encoding
     # changes, but the program the programmer wrote must not.
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$82: 50"
-    And MAME execution output should contain "$83: 05"
-    And MAME execution output should contain "$84: 03"
+    And MAME execution output should contain "$84: 05"
+    And MAME execution output should contain "$85: 03"
