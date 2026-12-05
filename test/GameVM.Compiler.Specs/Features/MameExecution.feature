@@ -201,9 +201,10 @@ Feature: MAME Execution Validation
           else
               z := 2;
           case z of
-              1: z := 3
+              1: z := 3;
+              2: z := 4;
           else
-              z := 4
+              z := 5
           end;
       end.
       """
