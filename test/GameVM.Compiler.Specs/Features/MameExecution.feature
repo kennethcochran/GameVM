@@ -182,3 +182,39 @@ Feature: MAME Execution Validation
     # reached its JMP * halt loop (termination); no hardcoded PC address needed.
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 03"
+
+  Scenario: Arithmetic Bitwise Comparison And Case Keep Their Meaning
+    Given the following Pascal program:
+      """
+      program MlirOwnTypesGuard;
+      var a, b, x, y, z: integer;
+      begin
+          a := 12;
+          b := 5;
+          x := a + b;
+          x := x * b;
+          x := x - b;
+          y := a and b;
+          y := y or b;
+          if x < 100 then
+              z := 1
+          else
+              z := 2;
+          case z of
+              1: z := 3
+          else
+              z := 4
+          end;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # a, b, x, y, and z allocate to $80 through $84. The arithmetic leaves
+    # x at 80 ($50), the bitwise operations leave y at 5, and the less-than
+    # and case decisions leave z at 3. This is the observable-behavior guard
+    # for giving MLIR its own instruction kinds: the internal kind encoding
+    # changes, but the program the programmer wrote must not.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$82: 50"
+    And MAME execution output should contain "$83: 05"
+    And MAME execution output should contain "$84: 03"
