@@ -35,12 +35,18 @@ jobs:
       # under it, so a bare `apt-get install` 404s on the .deb and the
       # whole Ubuntu leg dies before any test runs. Refresh the index
       # first, and retry the update+install as one unit so a transient
-      # mirror failure cannot kill the run either.
+      # mirror failure cannot kill the run either. The update itself is
+      # time-boxed: a hung mirror used to stall the whole job without
+      # failing, so the retry never engaged. Five minutes is far above
+      # the ~30s a healthy update takes and far below a stall; a killed
+      # update exits 124, which the loop treats as a failed attempt.
+      # The install is left unbounded: it downloads a fixed set of
+      # packages, and apt resumes partial downloads across attempts.
       - name: Install MAME (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
           for attempt in 1 2 3; do
-            if sudo apt-get update -qq && sudo apt-get install -y mame; then
+            if sudo timeout --kill-after=30s 300 apt-get update -qq && sudo apt-get install -y mame; then
               break
             fi
             echo "MAME install attempt $attempt failed; retrying in 30s..."
