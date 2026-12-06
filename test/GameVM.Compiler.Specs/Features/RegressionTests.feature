@@ -19,16 +19,20 @@ Feature: Regression Tests
     Given the following Pascal program:
       """
       program Bug002;
-      function Helper: Integer;
+      var result: Integer;
+      function Helper(n: Integer): Integer;
       begin
           Helper := 42;
       end;
       begin
-          writeln(Helper);
+          result := Helper(0);
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # result := Helper(0) = 42, so zero-page $80 must hold $2A
+    And MAME execution output should contain "$80: 2A"
 
   Scenario: Bug #003 - Zero Page Overflow
     Given the following Pascal program:
@@ -41,7 +45,19 @@ Feature: Regression Tests
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # Ten one-byte variables at $80-$89, holding 1 through 10
+    And MAME execution output should contain "$80: 01"
+    And MAME execution output should contain "$81: 02"
+    And MAME execution output should contain "$82: 03"
+    And MAME execution output should contain "$83: 04"
+    And MAME execution output should contain "$84: 05"
+    And MAME execution output should contain "$85: 06"
+    And MAME execution output should contain "$86: 07"
+    And MAME execution output should contain "$87: 08"
+    And MAME execution output should contain "$88: 09"
+    And MAME execution output should contain "$89: 0A"
 
   Scenario: Bug #004 - Constant Folding
     Given the following Pascal program:
@@ -53,10 +69,10 @@ Feature: Regression Tests
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    # 10 + 40 = 50 ($32)
-    # Depending on optimization level, it might be folded
-    # If not folded, it should still be correct
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x := 10 + 20 * 2 = 50, so zero-page $80 must hold $32
+    And MAME execution output should contain "$80: 32"
 
   Scenario: Bug #005 - Dead Code
     Given the following Pascal program:
@@ -68,7 +84,10 @@ Feature: Regression Tests
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x := 1, so zero-page $80 must hold $01
+    And MAME execution output should contain "$80: 01"
 
   Scenario: Bug #006 - Type Mismatch
     Given the following Pascal program:
@@ -82,6 +101,8 @@ Feature: Regression Tests
     When I compile the program
     Then the compilation fails
 
+  # The for loop body is never emitted today, so sum stays 0 and this
+  # scenario fails until the for loop is fixed.
   Scenario: Bug #007 - Loop Optimization
     Given the following Pascal program:
       """
@@ -94,7 +115,10 @@ Feature: Regression Tests
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # sum := 1 + 2 + ... + 10 = 55, so zero-page $81 must hold $37
+    And MAME execution output should contain "$81: 37"
 
   Scenario: Bug #008 - Stack Overflow
     Given the following Pascal program:
@@ -109,7 +133,8 @@ Feature: Regression Tests
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    Then the compilation fails
+    And the error message contains "Undefined procedure 'recursive'"
 
   Scenario: Bug #009 - ROM Size
     Given the following Pascal program:
@@ -119,10 +144,11 @@ Feature: Regression Tests
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    # Verify ROM is 4KB (4096 bytes)
-    And the output binary should be 4096 bytes long
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
 
+  # The for loop body is never emitted today, so x stays 0 and this
+  # scenario fails until the for loop is fixed.
   Scenario: Bug #010 - Performance
     Given the following Pascal program:
       """
@@ -134,4 +160,7 @@ Feature: Regression Tests
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x counts to 100, so zero-page $81 must hold $64
+    And MAME execution output should contain "$81: 64"

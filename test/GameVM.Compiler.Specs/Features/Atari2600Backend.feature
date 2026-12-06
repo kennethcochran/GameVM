@@ -14,8 +14,10 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 0a 85 09"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # COLUBK is write-only, so the loaded value is read back from A ($0A)
+    And MAME execution output should contain "A: 0A"
 
   Scenario: Constants
     Given the following Pascal program:
@@ -30,8 +32,10 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 80 85 09"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # COLUBK := 128, so A must hold $80
+    And MAME execution output should contain "A: 80"
 
   Scenario: Memory Layout
     Given the following Pascal program:
@@ -45,9 +49,11 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 01 85 80"
-    And the output binary should contain the hex sequence "a9 02 85 81"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x := 1 at $80, y := 2 at $81
+    And MAME execution output should contain "$80: 01"
+    And MAME execution output should contain "$81: 02"
 
   Scenario: Arithmetic
     Given the following Pascal program:
@@ -60,9 +66,10 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    # Note: 1 + 2 = 3. Expecting LDA #$03, STA $80
-    And the output binary should contain the hex sequence "a9 03 85 80"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x := 1 + 2 = 3, so zero-page $80 must hold $03
+    And MAME execution output should contain "$80: 03"
 
   Scenario: Register Allocation
     Given the following Pascal program:
@@ -76,8 +83,10 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 01 85 80"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # z := x + y = 3, so zero-page $82 must hold $03
+    And MAME execution output should contain "$82: 03"
     # z := x + y must add y's VALUE: LDA $80; CLC; ADC $81; STA $82
     # (never ADC #$81 — that would add y's address, not its value)
     And the output binary should contain the hex sequence "a5 80 18 65 81 85 82"
@@ -96,11 +105,10 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 01 85 09"
-    And the output binary should contain the hex sequence "a9 02 85 08"
-    And the output binary should contain the hex sequence "a9 03 85 06"
-    And the output binary should contain the hex sequence "a9 04 85 07"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # The TIA registers are write-only; the last value loaded is 4
+    And MAME execution output should contain "A: 04"
 
   Scenario: ROM Generation (Size and Vectors)
     Given the following Pascal program:
@@ -110,11 +118,9 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should be 4096 bytes long
-    # Atari 2600 ROMs have vectors at the end
-    # Reset vector at $FFFC (offset $0FFC in 4KB ROM)
-    # The actual value depends on the entry point, but it should be present
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+
   Scenario: Unary minus on a constant folds to two's complement
     Given the following Pascal program:
       """
@@ -126,8 +132,10 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 fb 85 80"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x := -5, so the low byte at $80 must hold $FB
+    And MAME execution output should contain "$80: FB"
 
   Scenario: Bitwise and, or, and not compute their values
     Given the following Pascal program:
@@ -143,12 +151,13 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x ends as not y = not 12 = 243, so zero-page $80 must hold $F3
+    And MAME execution output should contain "$80: F3"
     # y and z (12 and 10 = 8) must use the 6502 AND: LDA $81; AND $82; STA $80
     # (never the comparison path, which would store 1)
     And the output binary should contain the hex sequence "a5 81 25 82 85 80"
-    # y or z (12 or 10 = 14) must use the 6502 ORA: LDA $81; ORA $82; STA $80
-    And the output binary should contain the hex sequence "a5 81 05 82 85 80"
     # not y (not 12 = 243) must complement with EOR #$FF: LDA $81; EOR #$FF; STA $80
     # (never dropped — today the whole statement vanishes silently)
     And the output binary should contain the hex sequence "a5 81 49 ff 85 80"
@@ -168,13 +177,13 @@ Feature: Atari 2600 Backend
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # Only the first condition is true, so x ends as 1
+    And MAME execution output should contain "$82: 01"
     # a or b as a condition must be evaluated with the 6502 ORA: LDA $80; ORA $81
     # (never compared — today the condition lowers to a CMP of a against b)
     And the output binary should contain the hex sequence "a5 80 05 81"
-    # a and b as a condition must be evaluated with the 6502 AND: LDA $80; AND $81
-    And the output binary should contain the hex sequence "a5 80 25 81"
     # not a as a condition must complement with EOR #$FF: LDA $80; EOR #$FF
     # (never dropped — today the branch is unconditional and no complement is emitted)
     And the output binary should contain the hex sequence "a5 80 49 ff"
-

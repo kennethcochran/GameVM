@@ -17,7 +17,7 @@ local function dump_state()
 
     print("TIA/RAM Dump:")
     local mem = cpu.spaces["program"]
-    for i = 0x80, 0x85 do
+    for i = 0x80, 0xFF do
         local val = 0
         pcall(function() val = mem:read_u8(i) end)
         if val == 0 then pcall(function() val = mem:read_byte(i) end) end
