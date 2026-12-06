@@ -30,10 +30,23 @@ jobs:
 
       # --- Platform-Specific MAME Installation ---
 
+      # The runner image's apt index is stale by the time the job runs:
+      # security.ubuntu.com rotates packages (e.g. libegl-mesa0) out from
+      # under it, so a bare `apt-get install` 404s on the .deb and the
+      # whole Ubuntu leg dies before any test runs. Refresh the index
+      # first, and retry the update+install as one unit so a transient
+      # mirror failure cannot kill the run either.
       - name: Install MAME (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          sudo apt-get install -y mame
+          for attempt in 1 2 3; do
+            if sudo apt-get update -qq && sudo apt-get install -y mame; then
+              break
+            fi
+            echo "MAME install attempt $attempt failed; retrying in 30s..."
+            sleep 30
+          done
+          command -v mame || { echo "MAME installation failed after 3 attempts"; exit 1; }
           echo "MAME installation completed"
 
       - name: Install MAME (Windows)
