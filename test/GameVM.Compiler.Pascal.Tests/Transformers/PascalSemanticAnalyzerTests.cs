@@ -265,6 +265,48 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
+    public void VariableDeclaredWithUndeclaredTypeReportsUndefinedType()
+    {
+        // A type name that is neither built in nor declared in a type
+        // section is a loud diagnostic, not a silently accepted
+        // declaration: today the analyzer records the unresolved name
+        // and no check ever fires, so the program compiles clean.
+        var errors = Analyze("program Test;\nvar s: TMissing;\nbegin\n  s := 42;\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'tmissing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
+
+    [Test]
+    public void AliasToUndeclaredTypeReportsUndefinedType()
+    {
+        // Resolution is transitive, so an alias chain that ends at an
+        // undeclared name is the same defect as naming it directly —
+        // reported once, naming the undeclared type at the end of the
+        // chain, not once per link.
+        var errors = Analyze("program Test;\ntype A = Missing;\nvar x: A;\nbegin\n  x := 42;\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'missing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
+
+    [Test]
+    public void BuiltInAndDeclaredTypesProduceNoUndefinedTypeDiagnostic()
+    {
+        // Guard: built-in type names and names declared in the type
+        // section are defined types — the undefined-type check must not
+        // reject valid declarations.
+        var errors = Analyze("program Test;\ntype TScore = Integer;\nvar x: Integer; s: string; b: Boolean; t: TScore;\nbegin\n  x := 1;\n  s := 'hello';\n  b := true;\n  t := 42;\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
     public void MixedCaseReferenceToIntegerVariableReportsTypeMismatch()
     {
         // Pascal identifiers are case-insensitive, so X is x — and the

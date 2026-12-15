@@ -41,6 +41,19 @@ Feature: Type System
     Then the compilation fails
     And the error message contains "Type mismatch"
 
+  Scenario: Variable declared with an undeclared type fails compilation
+    Given the following Pascal program:
+      """
+      program Test;
+      var s: TMissing;
+      begin
+        s := 42;
+      end.
+      """
+    When I compile the program
+    Then the compilation fails
+    And the error message contains "Undefined type"
+
   Scenario: Variable declared with a named type compiles and stores its value
     Given the following Pascal program:
       """
