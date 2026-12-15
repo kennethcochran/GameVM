@@ -18,7 +18,7 @@ _HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
 _HEX = re.compile(r"\b0x[0-9a-fA-F]{2,}\b")
 # A table separator row, with or without leading/trailing pipes:
 # --- | ---, |:---|---:|, etc.
-_TABLE_SEPARATOR = re.compile(r"^\|?[ \t]*:?-{3,}:?[ \t]*(\|[ \t]*:?-{3,}:?[ \t]*)+\|?$")
+_TABLE_SEPARATOR = re.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$")
 # Setext heading underlines: === is level 1, --- is level 2.
 _SETEXT = re.compile(r"^(=+|-+)$")
 
@@ -46,7 +46,7 @@ def check_lines(lines):
     previous = ""
     for number, line in enumerate(lines, 1):
         stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
+        if stripped.startswith(("```", "~~~")):
             problems.append(
                 f"{number}: code fence — implementation detail does not belong in the glossary"
             )
