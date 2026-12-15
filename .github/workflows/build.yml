@@ -38,7 +38,7 @@ jobs:
       - name: Glossary checker tests with coverage
         if: matrix.os == 'ubuntu-latest'
         run: |
-          python3 -m pip install --quiet coverage
+          python3 -m pip install --quiet --only-binary :all: coverage==7.18.0
           python3 -m coverage run --source=.github/scripts -m unittest discover -s .github/scripts -p 'test_*.py'
           python3 -m coverage xml -o python-coverage.xml
 
