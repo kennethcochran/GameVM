@@ -54,6 +54,10 @@ class CheckLinesTests(unittest.TestCase):
         lines = ["# GameVM #", "", "## Language ##", "", "### Pipeline ###"]
         self.assertEqual([], check_glossary.check_lines(lines))
 
+    def test_atx_closing_markers_after_a_tab_are_stripped(self):
+        lines = ["# GameVM\t#", "", "## Language\t##", "", "### Pipeline\t###"]
+        self.assertEqual([], check_glossary.check_lines(lines))
+
     def test_setext_underline_after_atx_heading_is_a_break(self):
         lines = ["# GameVM", "---", "", "## Language"]
         self.assertEqual([], check_glossary.check_lines(lines))

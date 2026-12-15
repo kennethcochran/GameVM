@@ -21,6 +21,8 @@ _HEX = re.compile(r"\b0x[0-9a-fA-F]{2,}\b")
 _TABLE_SEPARATOR = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?$")
 # Setext heading underlines: === is level 1, --- is level 2.
 _SETEXT = re.compile(r"^(=+|-+)$")
+# Optional ATX closing sequence: hashes preceded by a space or tab.
+_ATX_CLOSING = re.compile(r"[ \t]+#+[ \t]*$")
 
 
 def _heading_problem(number, level, text, state):
@@ -59,10 +61,7 @@ def _line_heading_problem(number, stripped, previous, state):
     """The heading problem this line raises, if it is or underlines one."""
     heading = _HEADING.match(stripped)
     if heading:
-        text = heading.group(2).strip()
-        head, sep, tail = text.rpartition(" ")
-        if sep and tail.strip("#") == "" and tail:
-            text = head.strip()
+        text = _ATX_CLOSING.sub("", heading.group(2).strip()).strip()
         return _heading_problem(number, len(heading.group(1)), text, state)
     if (_SETEXT.match(stripped) and previous
             and not _HEADING.match(previous)
