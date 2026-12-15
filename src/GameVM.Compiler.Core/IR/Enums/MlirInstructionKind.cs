@@ -33,6 +33,9 @@ namespace GameVM.Compiler.Core.IR
         /// <summary>Branch polarity transition marker, immediately before a Branch.
         /// Shares its value with LlirInstructionKind.Transition: the marker passes
         /// through the MLIR stream unchanged in meaning.</summary>
+#pragma warning disable S1135
+        // TODO (MLIR-own-types): Transition, Bcs, Multiply, BitwiseAnd, BitwiseOr and BitwiseNot alias LLIR kind values; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
+#pragma warning restore S1135
         Transition = 207,
 
         /// <summary>Branch-if-carry-set marker, immediately before a Branch.

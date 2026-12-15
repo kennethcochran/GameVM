@@ -1942,7 +1942,9 @@ public class MidToLowLevelTransformerTests
             // MLIR for an if-arm: compare left with zero, marker for branch
             // polarity, then a conditional branch. The transformer splits the
             // compare into a load followed by a one-operand compare, and keeps
-            // the polarity marker so the backend emits BEQ.
+            // the polarity marker so the backend emits BEQ. The branch
+            // targets its block by Block ID (2); the Label opening that
+            // block carries the label's pool offset.
             var pool = new StringPool();
             uint xOff = pool.Intern("x");
             uint zeroOff = pool.Intern("0");
@@ -1951,31 +1953,40 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, xOff, zeroOff);
             builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 0);
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, endOff);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 2, 2u);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOff);
             var mlir = builder.Build();
 
             var result = _transformer.TransformSlab(mlir, pool);
 
-            // Output order: load, compare, polarity marker, branch.
-            Assert.That(result.Count, Is.EqualTo(4));
+            // Output order: load, compare, polarity marker, branch, target label.
+            Assert.That(result.Count, Is.EqualTo(5));
             Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Load));
             Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp));
             Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition));
             Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Branch));
+            Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Label));
         }
         [Test]
         public void Transform_UnconditionalBranch_StaysJump()
         {
             // A branch with no compare or polarity predecessor is unconditional.
+            // It targets its block by Block ID (2); the Label opening that
+            // block carries the label's pool offset.
             var pool = new StringPool();
             uint endOff = pool.Intern("L_end");
             var builder = new InstListBuilder();
-            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 0, endOff);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 2, 2u);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOff);
             var mlir = builder.Build();
 
             var result = _transformer.TransformSlab(mlir, pool);
-            Assert.That(result.Count, Is.EqualTo(1));
-            Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Jump));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.EqualTo(2));
+                Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Jump));
+                Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Label));
+            }
         }
         [Test]
         public void Transform_UnaryMinusSequenceWithoutWideResult_EmitsSixteenBitSub()
@@ -2117,12 +2128,13 @@ public class MidToLowLevelTransformerTests
             uint oneOffset = _stringPool.Intern("1");
             uint endOffset = _stringPool.Intern("L_end");
 
-            var mlir = BuildMlirSlab(
-                ((byte)MlirInstructionKind.Assign, new uint[] { xOffset, wideOffset }),
-                ((byte)LlirInstructionKind.Cmp, new uint[] { xOffset, zeroOffset }),
-                ((byte)MlirInstructionKind.Branch, new uint[] { endOffset }),
-                ((byte)MlirInstructionKind.Assign, new uint[] { yOffset, oneOffset }),
-                ((byte)MlirInstructionKind.Label, new uint[] { endOffset }));
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
+            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, zeroOffset);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
+            var mlir = builder.Build();
 
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
@@ -2174,12 +2186,13 @@ public class MidToLowLevelTransformerTests
             uint oneOffset = _stringPool.Intern("1");
             uint skipOffset = _stringPool.Intern("L_skip");
 
-            var mlir = BuildMlirSlab(
-                ((byte)MlirInstructionKind.Assign, new uint[] { xOffset, selectorOffset }),
-                ((byte)LlirInstructionKind.Cmp, new uint[] { xOffset, labelOffset }),
-                ((byte)MlirInstructionKind.Branch, new uint[] { skipOffset }),
-                ((byte)MlirInstructionKind.Assign, new uint[] { yOffset, oneOffset }),
-                ((byte)MlirInstructionKind.Label, new uint[] { skipOffset }));
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, selectorOffset);
+            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, labelOffset);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, skipOffset);
+            var mlir = builder.Build();
 
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
@@ -2228,13 +2241,14 @@ public class MidToLowLevelTransformerTests
             uint yOffset = _stringPool.Intern("y");
             uint endOffset = _stringPool.Intern("L_end");
 
-            var mlir = BuildMlirSlab(
-                ((byte)MlirInstructionKind.Assign, new uint[] { xOffset, wideOffset }),
-                ((byte)LlirInstructionKind.Cmp, new uint[] { xOffset, oneOffset }),
-                ((byte)LlirInstructionKind.Bcs, Array.Empty<uint>()),
-                ((byte)MlirInstructionKind.Branch, new uint[] { endOffset }),
-                ((byte)MlirInstructionKind.Assign, new uint[] { yOffset, oneOffset }),
-                ((byte)MlirInstructionKind.Label, new uint[] { endOffset }));
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
+            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, oneOffset);
+            builder.Add((byte)LlirInstructionKind.Bcs, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
+            var mlir = builder.Build();
 
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
@@ -2290,13 +2304,14 @@ public class MidToLowLevelTransformerTests
             uint oneOffset = _stringPool.Intern("1");
             uint endOffset = _stringPool.Intern("L_end");
 
-            var mlir = BuildMlirSlab(
-                ((byte)MlirInstructionKind.Assign, new uint[] { xOffset, wideOffset }),
-                ((byte)LlirInstructionKind.Cmp, new uint[] { xOffset, zeroOffset }),
-                ((byte)LlirInstructionKind.Transition, Array.Empty<uint>()),
-                ((byte)MlirInstructionKind.Branch, new uint[] { endOffset }),
-                ((byte)MlirInstructionKind.Assign, new uint[] { yOffset, oneOffset }),
-                ((byte)MlirInstructionKind.Label, new uint[] { endOffset }));
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
+            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, zeroOffset);
+            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
+            var mlir = builder.Build();
 
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
@@ -2353,14 +2368,15 @@ public class MidToLowLevelTransformerTests
             uint endOffset = _stringPool.Intern("L_end");
             uint inputLabelOffset = _stringPool.Intern("L_widecmp_0");
 
-            var mlir = BuildMlirSlab(
-                ((byte)MlirInstructionKind.Assign, new uint[] { xOffset, wideOffset }),
-                ((byte)LlirInstructionKind.Cmp, new uint[] { xOffset, zeroOffset }),
-                ((byte)LlirInstructionKind.Transition, Array.Empty<uint>()),
-                ((byte)MlirInstructionKind.Branch, new uint[] { endOffset }),
-                ((byte)MlirInstructionKind.Assign, new uint[] { yOffset, oneOffset }),
-                ((byte)MlirInstructionKind.Label, new uint[] { endOffset }),
-                ((byte)MlirInstructionKind.Label, new uint[] { inputLabelOffset }));
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
+            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, zeroOffset);
+            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, inputLabelOffset);
+            var mlir = builder.Build();
 
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
@@ -2406,6 +2422,21 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
+        public void Transform_BranchToBlockWithoutLabel_ThrowsGameVmException()
+        {
+            // A branch naming a block with no Label instruction is malformed
+            // MLIR: the lowering must fail loudly, never pass the Block ID
+            // through for the code generator to resolve as a pool offset
+            // and jump to the wrong address.
+            var mlir = BuildMlirSlab(((byte)MlirInstructionKind.Branch, new uint[] { 9 }));
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex.Message, Does.Contain("block 9"));
+            Assert.That(ex.Context["SlabIndex"], Is.EqualTo(0));
+        }
+
+        [Test]
         public void Transform_MlirNop_IsElided()
         {
             // A benign no-op (empty statement/block) lowers to nothing:
@@ -2423,9 +2454,12 @@ public class MidToLowLevelTransformerTests
             var mlir = BuildMlirSlab(((byte)MlirInstructionKind.Variable, new uint[] { 1, 2 }));
 
             var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
-            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
-            Assert.That(ex.Message, Does.Contain("0x08"));
-            Assert.That(ex.Context["SlabIndex"], Is.EqualTo(0));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+                Assert.That(ex.Message, Does.Contain("0x08"));
+                Assert.That(ex.Context["SlabIndex"], Is.Zero);
+            }
         }
 
         #endregion
@@ -2622,6 +2656,37 @@ public class MidToLowLevelTransformerTests
                 Assert.That(multiplyOps[2], Is.EqualTo(0xFCu), "scratch __mul_m must land at $FC");
                 Assert.That(multiplyOps[3], Is.EqualTo(0xFDu), "scratch __mul_n must land at $FD");
             }
+        }
+
+        [Test]
+        public void Transform_BranchWithoutOperand_Throws()
+        {
+            // A Branch with no target operand is malformed MLIR: the
+            // backend must fail loudly rather than silently drop the
+            // branch from the LLIR.
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 1, 11u);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 1);
+            InstList mlir = builder.Build();
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+        }
+
+        [Test]
+        public void Transform_BranchToMissingLabel_Throws()
+        {
+            // A Branch naming a block with no Label instruction is
+            // malformed MLIR: the backend must fail loudly rather than
+            // resolve the Block ID as a pool offset and jump to the
+            // wrong address.
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 1, 11u);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 1, 99u);
+            InstList mlir = builder.Build();
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
         }
 
         #endregion

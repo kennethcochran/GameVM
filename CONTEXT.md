@@ -42,7 +42,7 @@ Pascal / C# source
    ↓ PascalSemanticAnalyzer (dedicated pass, errors → HlirTree.Empty; positions from visitor side table)
 HLIR HlirTree            (AoS semantic tree, same container pattern as AST)
    ↓ HlirTreeToMlirTransformer
-MLIR InstList             (optimizable)
+MLIR InstList             (a real CFG: Block IDs, terminators, edges; optimizable)
    ↓ IMidLevelOptimizer.OptimizeSlab
 Optimized MLIR
    ↓ MidToLowLevelTransformer.TransformSlab
@@ -58,7 +58,8 @@ Atari 2600 ROM (4KB, $F000-$FFFF)
 - **No OOP AST node hierarchy:** The parse tree is represented as an array-of-structures `AstTree` (AoS) with contiguous child spans. There is no `PascalAstNode` class tree. The `AstTree` is frontend-internal — not exposed across the `ILanguageFrontend` boundary.
 - **Shared StringPool:** A single `StringPool` is created during `ParseToHlir` and threaded through every stage. Symbols never leave the pool as strings.
 - **Handle-based addressing:** Cross-stage references between instructions, blocks, symbols, and slots use strongly-typed readonly structs (`InstIndex`, `BlockId`, `SymbolId`, `SlotIndex`).
-- **Immutable InstList:** All `InstList` instances are constructed via `InstListBuilder` and are treated as immutable thereafter. Optimizations produce a new `InstList`.
+- **MLIR is a CFG:** `HlirTreeToMlirTransformer` creates the CFG directly from HLIR: labels pre-allocate their Block ID on creation, a `Label` opens its block, a new block starts after every `Branch` and every `Return`, every `Branch` is flagged `Terminator` and carries its target block's ID as its operand, and conditional branches carry the `Conditional` flag, set at emit time. There is no separate CFG construction step. `MidToLowLevelTransformer` resolves Block IDs back to label pool offsets at the MLIR→LLIR boundary, so LLIR and code generation keep the label-offset encoding (see ADR-008).
+- **Immutable InstList:** All `InstList` instances are constructed via `InstListBuilder`, with Block IDs, `Terminator` flags, and branch operands assigned at emit time. The list is immutable from the moment it is built; there is no in-place mutation step after construction. Optimizations produce a new `InstList`.
 
 ### Core APIs (C#)
 
@@ -103,7 +104,7 @@ The HLIR stage is an AoS tree (`HlirTree`, `HlirNodeKind`). The AST stage (`AstT
 | Kind (`MlirInstructionKind`) | Byte | Operands | Meaning |
 |---|---|---|---|
 | `Label` | 0x80 | `[functionNameHash]` | function entry / control-flow label |
-| `Branch` | 0x81 | `[condition?, targetLabel]` | conditional / unconditional branch |
+| `Branch` | 0x81 | `[targetBlockId]` | conditional / unconditional branch to a basic block by stable Block ID |
 | `Assign` | 0x82 | `[targetSlot, valueSlot]` | data movement (slot / pool-offset operands) |
 | `Call` | 0x83 | — | function call |
 | `Return` | 0x10 | `[expr?]` | return from current function |
@@ -202,7 +203,62 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   rebuilt instructions with `InstructionFlag.None`, silently stripping `CalleeReturn`
   (a called procedure's return became a jump to the halt loop). Regression-tested in
   `LowLevelOptimizerTests.OptimizeSlab_ShouldPreserveInstructionFlags`.
-- **Known remaining gaps (not lowered yet):** function declarations, parameterized
+- **Parameterless function declarations lower like procedures.** A `function`
+  with no formal parameter list becomes a `MethodDeclaration` (payload =
+  lowercased name offset, child = body Block) and lowers through
+  `ProcessFunction` with an implicit Return; the function name is in scope as
+  a variable inside its body (the return target), so `Seven := 42` is
+  accepted, and it leaves scope when the body ends. The node carries the
+  `PascalAstNodeMarkers.Function` flag so the analyzer can tell it from a
+  procedure: a procedure name assigned inside its own body is still
+  PAS0001, and the program entry's `MethodDeclaration` ("main") carries no
+  flag either. The analyzer matches declared variables case-insensitively
+  through a name index that returns the declaration's own offset: the pool
+  is case-sensitive while Pascal identifiers are not, and callable names
+  are interned lowercased while references keep source case — so a
+  mixed-case assignment to an Integer (`X := 'hello'` for `var x:
+  Integer`) reports PAS0002 naming the declared variable. The index is
+  consulted before any exact-offset match, so a shadowing local wins over
+  an outer declaration of the same name in a different case. The function
+  result variable carries no type: when it is registered, any inherited
+  type entry for its (lowercased) offset is removed, so an enclosing
+  variable of the same name cannot lend the result its type — the
+  snapshot restore puts the enclosing entry back when the body ends.
+  The result variable is likewise not an enclosing constant of the same
+  name: the transformer removes the callable's name from the constant map
+  while lowering its body, so identifiers there resolve to the result
+  variable instead of folding to the constant's value; the restore returns
+  the enclosing constant afterward. The removal matches the constant by
+  name, case-insensitively: the callable name is interned lowercased
+  while an enclosing constant keeps source case, so their pool offsets
+  differ and an offset-based removal would miss it. Every case variant
+  is removed, not just the first: nested scopes can leave two
+  differently cased keys in the map, and a leftover key still folds
+  that spelling to the constant. A procedure has no result variable,
+  so it keeps the enclosing constant. A folded named-constant read emits
+  a `LiteralInt` whose payload is the StringPool offset of the value's
+  text, never the raw value: the backend resolves a `LiteralInt` payload
+  as a pool offset, so a raw value could name another pool entry and load
+  a variable's address instead of the constant. Mixed-case spellings of one variable share one zero-page slot downstream (the
+  backend allocates addresses per variable name, case-insensitively), so
+  `COUNT := 7` for a declared `count` stores where `count` reads.
+  Regression-tested in
+  `PascalToAstVisitorTests.FunctionDeclarationProducesMethodDeclaration`,
+  `PascalSemanticAnalyzerTests.FunctionNameAssignmentInsideFunctionIsNotUndefinedVariable`,
+  `PascalSemanticAnalyzerTests.ProcedureNameAssignmentInsideProcedureIsUndefinedVariable`,
+  `PascalSemanticAnalyzerTests.MixedCaseReferenceToIntegerVariableReportsTypeMismatch`,
+  `PascalSemanticAnalyzerTests.MixedCaseTypeMismatchNamesTheReferencedVariable`,
+  `PascalSemanticAnalyzerTests.ShadowedNameResolvesToLocalDeclaration`,
+  `PascalSemanticAnalyzerTests.FunctionNameDoesNotInheritEnclosingVariableType`,
+  `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstant`,
+  `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstantRegardlessOfCase`,
+  `PascalProcedureDeclarationTests.FunctionNameShadowsEveryCaseVariantOfEnclosingConstant`,
+  `PascalProcedureDeclarationTests.FunctionNameDoesNotFoldToEnclosingConstantRegardlessOfCaseInNestedScope`,
+  `PascalProcedureDeclarationTests.ProcedureNameDoesNotRemoveEnclosingConstant`,
+  `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
+  `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`,
+  and `PascalProcedureRomTests.Compile_MixedCaseVariableProgram_StoresToOneSlot`.
+- **Known remaining gaps (not lowered yet):** parameterized
   procedures (a declaration with a formal parameter list is not emitted as a
   `MethodDeclaration`), expression-position function calls (the visitor's
   `functionDesignator` shape loses the callee name in the transformer), `repeat`,
@@ -232,7 +288,7 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
 ## 3. Current Platform Reality
 
 - **Backend:** Atari 2600 (`Atari2600CodeGenerator`) — emits 4KB ROM images (`$F000`-`$FFFF`). Uses zero-page pointer promotion and strict cycle budgeting.
-- **Conditional branch polarity:** `if x <> 0 then y := 1` lowers through the pipeline as `Cmp(x,0); Transition; Branch(L_end)` (BEQ → skip when x==0) and `if x = 0 then y := 1` as `Cmp(x,0); Branch(L_end)` (BNE → skip when x!=0). The operator payload drives the marker: `<>` emits `Transition` → BEQ; `=` emits no `Transition` → BNE (invert semantics selected by ProcessIf/ProcessWhile). `ProcessBranch` preserves the `Transition` marker so the codegen's `lastWasTransition` flag selects BEQ/BNE correctly.
+- **Conditional branch polarity:** `if x <> 0 then y := 1` lowers through the pipeline as `Cmp(x,0); Transition; Branch(blockId)` (BEQ → skip when x==0) and `if x = 0 then y := 1` as `Cmp(x,0); Branch(blockId)` (BNE → skip when x!=0), where `blockId` is the Block ID of the block the end label opens; the MLIR→LLIR lowering resolves it to the label's pool offset. The operator payload drives the marker: `<>` emits `Transition` → BEQ; `=` emits no `Transition` → BNE (invert semantics selected by ProcessIf/ProcessWhile). `ProcessBranch` preserves the `Transition` marker so the codegen's `lastWasTransition` flag selects BEQ/BNE correctly.
 - **Atari 2600 codegen mechanics:** `GenerateFromSlab` emits 6502 opcodes — `LLIR_LOAD` → `LDA #imm` (`0xA9`) for a single-operand immediate; `LDA` zero-page (`0xA5`) when two operands form an address `< $100`, else absolute (`0xAD`). `LLIR_STORE` → `STA` zero-page (`0x85`) when addr `< $100`, else absolute (`0x8D`). `LLIR_SUB` → `SEC; SBC #imm` (`0x38 0xE9`). `LLIR_CMP` → `CMP #imm` (`0xC9`). A loaded cartridge has total machine control, so the emitted program never returns: codegen emits a 13-byte reset prologue at `$F000` (`SEI; CLD; LDX #$FF; TXS;` then a loop zeroing all 256 zero-page bytes, which also parks the TIA in a safe state), every LLIR `Return` on the main path is patched to `JMP` the halt loop (never `RTS` — there is no caller and the stack was just initialized), while a `Return` lowered inside a function body carries the `CalleeReturn` flag (set at HLIR→MLIR lowering, where function nesting is known) and emits a real `RTS` (`0x60`, 1 byte) so a `JSR` caller resumes; nested callable declarations are branched over at the same lowering (an unconditional `Branch` to an `L_after_fn_N` label placed after the body) so sequential execution — above all the program entry path, which reaches declarations before the program's own statements — can never fall through into a callee body and hit its `RTS` with an empty stack; `EmitSize` sizes flagged returns as 1 and entry returns as 3 so label addresses stay exact, and a **self-loop** (`JMP *` → `0x4C <self>`) is appended so the CPU holds the final state instead of falling into zeroed ROM. Reset/IRQ vectors (`$FFFC`-`$FFFF`) point to `$F000`. Variables resolve via the shared `StringPool`: known TIA registers map to hardware per the full 45-register Stella Programmer's Guide write map (`VSYNC`→`$00` … `CXCLR`→`$2C`; e.g. `COLUBK`→`$09`, `COLUPF`→`$08`, `COLUP0`→`$06`, `RESP0`→`$10`, `GRP0`→`$1B`, `HMOVE`→`$2A`), user variables allocate zero-page from `$80` upward.
 
 ### Aspirational / Not Yet Implemented
