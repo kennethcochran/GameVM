@@ -37,7 +37,7 @@ Translating a representation into the next one down the pipeline, from **HLIR** 
 A compilation that succeeds but produces a program that behaves differently from the source, with no diagnostic. The project's highest-severity defect class: a construct must compile correctly or fail loudly.
 
 **Capability profile**:
-The set of hardware abilities a target console offers, against which a game is compiled. A game compiled for a weaker profile runs on stronger hardware; the reverse requires redesign, not recompilation.
+The set of hardware abilities a target console offers, against which a game is compiled. A game written for a profile recompiles for any console meeting that profile, with identical function on same or stronger hardware; targeting a weaker profile requires redesign, not recompilation.
 _Avoid_: Capability tier, level (older names for the same idea)
 
 ### Shared structures

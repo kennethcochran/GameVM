@@ -44,9 +44,5 @@ New work is discussed and sharpened first, then specified as failing test files 
 ## Documentation References
 
 Key documents to consult:
-- **Vocabulary**: [GLOSSARY.md](../../GLOSSARY.md) (the shared domain language; definitions only)
+- **Vocabulary**: [GLOSSARY.md](../GLOSSARY.md) (the shared domain language; definitions only)
 - **Decisions/ADRs**: [docs/adr/](adr/) (The logic behind why the code looks the way it does)
-- **LLIR Specification**: [LLIR ISA](compiler/LLIR_ISA.md)
-- **Inline Assembly**: [Inline Assembly Guide](compiler/InlineAssembly.md)
-- **Optimization**: [Optimization Features](optimization.md)
-- **Code Generation**: [Code Generation Strategies](code-generation.md)
