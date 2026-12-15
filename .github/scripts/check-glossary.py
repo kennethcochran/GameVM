@@ -18,7 +18,7 @@ _HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
 _HEX = re.compile(r"\b0x[0-9a-fA-F]{2,}\b")
 # A table separator row, with or without leading/trailing pipes:
 # --- | ---, |:---|---:|, etc.
-_TABLE_SEPARATOR = re.compile(r"^\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?$")
+_TABLE_SEPARATOR = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?$")
 # Setext heading underlines: === is level 1, --- is level 2.
 _SETEXT = re.compile(r"^(=+|-+)$")
 
@@ -59,7 +59,10 @@ def _line_heading_problem(number, stripped, previous, state):
     """The heading problem this line raises, if it is or underlines one."""
     heading = _HEADING.match(stripped)
     if heading:
-        text = re.sub(r"[ \t]+#+[ \t]*$", "", heading.group(2)).strip()
+        text = heading.group(2).strip()
+        head, sep, tail = text.rpartition(" ")
+        if sep and tail.strip("#") == "" and tail:
+            text = head.strip()
         return _heading_problem(number, len(heading.group(1)), text, state)
     if (_SETEXT.match(stripped) and previous
             and not _HEADING.match(previous)
