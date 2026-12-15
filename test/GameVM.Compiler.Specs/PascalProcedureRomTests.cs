@@ -100,6 +100,19 @@ public class PascalProcedureRomTests
     private static bool HasJsrToSequence(byte[] rom, params byte[] sequence) =>
         FindJsrTarget(rom, sequence) >= 0;
 
+    /// <summary>Finds the offset of a JSR (0x20) whose absolute target is
+    /// the given ROM offset, or -1 when no such JSR exists.</summary>
+    private static int FindJsrTo(byte[] rom, int targetOffset)
+    {
+        for (int i = 0; i + 2 < rom.Length; i++)
+        {
+            if (rom[i] != 0x20) continue;
+            int target = (rom[i + 1] | (rom[i + 2] << 8)) - 0xF000;
+            if (target == targetOffset) return i;
+        }
+        return -1;
+    }
+
     private const string IfTrueAndIfFalseProgram =
         "program Test;\n" +
         "var x: Integer;\n" +
@@ -345,6 +358,110 @@ public class PascalProcedureRomTests
         // The unresolved-label fallback JSR $F000 must not appear.
         Assert.That(ContainsSequence(rom, 0x20, 0x00, 0xF0), Is.False,
             "a call to a declared function must never fall back to JSR $F000 (reset entry)");
+    }
+
+    [Test]
+    public void FunctionReturningAValueAssignedToAVariable()
+    {
+        // `x := Seven(0)` must store 42 — the value Seven assigned to its
+        // function name — not 7, the value of the callee's last statement
+        // (`y := 7`). Today the caller stores the accumulator straight
+        // after the JSR (JSR Seven; STA $80), and the accumulator holds
+        // whatever the callee computed last, so x silently becomes 7.
+        // The result sits in the function-name slot ($82: x = $80,
+        // y = $81, Seven = $82); capturing it means loading that slot
+        // either in the callee just before its RTS or in the caller just
+        // after the JSR, before the store to x. This pin accepts either
+        // side — what it forbids is the silent miscompile where neither
+        // load exists and the stale accumulator is stored.
+        var result = Compile(
+            "program Probe;\n" +
+            "var x: Integer;\n" +
+            "var y: Integer;\n" +
+            "function Seven: Integer;\n" +
+            "begin\n" +
+            "  Seven := 42;\n" +
+            "  y := 7;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  x := Seven(0);\n" +
+            "end.");
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        // Body: Seven := 42 (LDA #42; STA $82), then y := 7
+        // (LDA #7; STA $81). A JSR from the main body must land on it.
+        int bodyStart = FindJsrTarget(rom, 0xA9, 0x2A, 0x85, 0x82, 0xA9, 0x07, 0x85, 0x81);
+        Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0),
+            "the ROM must contain the function body (LDA #42; STA $82; LDA #7; STA $81; ...) and a JSR targeting it");
+        Assert.That(ContainsSequence(rom, 0x20, 0x00, 0xF0), Is.False,
+            "a call to a declared function must never fall back to JSR $F000 (reset entry)");
+
+        int jsrAt = FindJsrTo(rom, bodyStart);
+        Assert.That(jsrAt, Is.GreaterThanOrEqualTo(0),
+            "the call site must JSR to the function body");
+
+        // Callee-side capture: LDA $82; RTS right after the y := 7 store,
+        // so the accumulator holds 42 again when control returns.
+        bool calleeReloads = rom.AsSpan(bodyStart + 8, 3).ToArray()
+            .SequenceEqual(new byte[] { 0xA5, 0x82, 0x60 });
+        // Caller-side capture: LDA $82; STA $80 right after the JSR, so x
+        // is stored from the function-name slot, not the accumulator.
+        bool callerLoads = rom.AsSpan(jsrAt + 3, 4).ToArray()
+            .SequenceEqual(new byte[] { 0xA5, 0x82, 0x85, 0x80 });
+
+        Assert.That(calleeReloads || callerLoads, Is.True,
+            "the return value must be captured from the function-name slot $82 (LDA $82 before the callee's RTS, or LDA $82; STA $80 after the caller's JSR) — storing the accumulator straight after the JSR stores 7, the callee's last assignment, not the 42 it returned");
+    }
+
+    [Test]
+    public void FunctionResultAssignedLastStillReachesTheVariable()
+    {
+        // Guard: when assigning the function name is the callee's last
+        // statement, x already receives 42 today (the accumulator still
+        // holds it at the RTS). Capturing the return value from the
+        // function-name slot must not break this case: either the store
+        // to x still follows the JSR directly, the caller loads the slot
+        // ($81: x = $80, Seven = $81) before storing, or the callee
+        // reloads the slot before its RTS.
+        var result = Compile(
+            "program Probe;\n" +
+            "var x: Integer;\n" +
+            "function Seven: Integer;\n" +
+            "begin\n" +
+            "  Seven := 42;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  x := Seven(0);\n" +
+            "end.");
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        int bodyStart = FindJsrTarget(rom, 0xA9, 0x2A, 0x85, 0x81);
+        Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0),
+            "the ROM must contain the function body (LDA #42; STA $81; ...) and a JSR targeting it");
+        Assert.That(ContainsSequence(rom, 0x20, 0x00, 0xF0), Is.False,
+            "a call to a declared function must never fall back to JSR $F000 (reset entry)");
+
+        int jsrAt = FindJsrTo(rom, bodyStart);
+        Assert.That(jsrAt, Is.GreaterThanOrEqualTo(0),
+            "the call site must JSR to the function body");
+
+        bool storesAccumulator = rom.AsSpan(jsrAt + 3, 2).ToArray()
+            .SequenceEqual(new byte[] { 0x85, 0x80 });
+        bool callerLoads = rom.AsSpan(jsrAt + 3, 4).ToArray()
+            .SequenceEqual(new byte[] { 0xA5, 0x81, 0x85, 0x80 });
+        bool calleeReloads = rom.AsSpan(bodyStart + 4, 3).ToArray()
+            .SequenceEqual(new byte[] { 0xA5, 0x81, 0x60 });
+
+        Assert.That(storesAccumulator || callerLoads || calleeReloads, Is.True,
+            "x must receive Seven's result: STA $80 after the JSR, LDA $81; STA $80 after the JSR, or LDA $81 before the callee's RTS");
     }
 
     [Test]

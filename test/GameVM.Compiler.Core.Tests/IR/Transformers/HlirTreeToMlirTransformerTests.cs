@@ -2037,6 +2037,91 @@ public class HlirTreeToMlirTransformerTests
         }
     }
 
+    [Test]
+    public void CallAsExpressionCapturesCalleeReturnValueInsteadOfZero()
+    {
+        // `x := Seven(0)` must capture the value the callee assigned to
+        // its function name (42), even though the callee does other work
+        // afterwards (`y := 7`). Today the call expression lowers to
+        // Call(seven); Assign(__tmp_0, 0); Assign(x, __tmp_0): the temp
+        // declaration names whatever the accumulator happens to hold on
+        // return — here 7, the callee's last assignment — and nothing in
+        // the stream ever reads the function-name slot where 42 sits.
+        // The capture may live on either side of the call: the caller
+        // assigns its result temp from the callee's return slot, or the
+        // callee loads that slot into the return path immediately before
+        // its CalleeReturn. What may not happen is neither.
+        const string source =
+            "program Probe;\n" +
+            "var x: Integer;\n" +
+            "var y: Integer;\n" +
+            "function Seven: Integer;\n" +
+            "begin\n" +
+            "  Seven := 42;\n" +
+            "  y := 7;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  x := Seven(0);\n" +
+            "end.";
+        var mlir = CompilePascal(source, out var pool);
+
+        int callIdx = -1;
+        int returnIdx = -1;
+        bool callerCaptures = false;
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            var ops = mlir.GetOperands(i);
+            if (mlir.GetKind(i) == (byte)MlirInstructionKind.Call &&
+                ops.Length > 0 && pool.Resolve(ops[0]) == "seven")
+                callIdx = i;
+            if (mlir.GetKind(i) == (byte)MlirInstructionKind.Return &&
+                ((InstructionFlag)mlir.GetFlags(i)).HasFlag(InstructionFlag.CalleeReturn))
+                returnIdx = i;
+            if (callIdx >= 0 && i > callIdx &&
+                mlir.GetKind(i) == (byte)MlirInstructionKind.Assign &&
+                ops.Length > 1 &&
+                pool.Resolve(ops[0]).StartsWith("__tmp_", StringComparison.Ordinal) &&
+                string.Equals(pool.Resolve(ops[1]), "seven", StringComparison.OrdinalIgnoreCase))
+                callerCaptures = true;
+        }
+
+        Assert.That(callIdx, Is.GreaterThanOrEqualTo(0),
+            "the expression call must lower to an MLIR Call naming seven");
+        Assert.That(returnIdx, Is.GreaterThanOrEqualTo(0),
+            "the function body must end in a CalleeReturn-flagged Return");
+
+        bool calleeCaptures = false;
+        if (returnIdx >= 0)
+        {
+            var returnOps = mlir.GetOperands(returnIdx);
+            calleeCaptures = returnOps.Length > 0 &&
+                string.Equals(pool.Resolve(returnOps[0]), "seven", StringComparison.OrdinalIgnoreCase);
+            int before = returnIdx - 1;
+            while (before >= 0 && mlir.GetKind(before) == (byte)MlirInstructionKind.Nop)
+                before--;
+            if (!calleeCaptures && before >= 0)
+            {
+                var beforeOps = mlir.GetOperands(before);
+                // A capture reads the return slot as a source: it is the
+                // value operand of an Assign (or the sole operand of a
+                // load), never the Assign target — Assign(Seven, 42)
+                // earlier in the body is the result being written, not
+                // captured, and `y := 7` after it is what clobbers the
+                // accumulator today.
+                calleeCaptures = beforeOps.Length > 0 &&
+                    string.Equals(
+                        pool.Resolve(beforeOps[beforeOps.Length - 1]),
+                        "seven", StringComparison.OrdinalIgnoreCase) &&
+                    !(mlir.GetKind(before) == (byte)MlirInstructionKind.Assign &&
+                      beforeOps.Length > 0 &&
+                      string.Equals(pool.Resolve(beforeOps[0]), "seven", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        Assert.That(callerCaptures || calleeCaptures, Is.True,
+            "the MLIR must capture the callee's return value: either the caller assigns its result temp from the seven return slot after the Call, or the callee loads that slot into the return path before its CalleeReturn — Assign(__tmp_0, 0) alone captures whatever the accumulator last held (7, not 42)");
+    }
+
     /// <summary>Builds a program whose only statement is the given one,
     /// over the variables a, b, c, x.</summary>
     private static string ConditionProgram(string statement) =>
