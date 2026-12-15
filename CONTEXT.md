@@ -150,7 +150,26 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
 - Error messages are byte-identical to the prior transformer checks:
   - `Undefined variable '{name}'`
   - `Type mismatch: cannot assign '{valueText}' to Integer variable '{targetName}'`
-- No new rules added (duplicate decl, for-control, call arity are later tickets).
+- Named types are resolved: the visitor visits the `type` section and emits a
+  `TypeDefinition` node (Identifier child carrying the declared name, then the
+  underlying type — a bare `TypeDefinition` leaf naming it for an alias, member
+  identifiers for an enumerated type, bound constants for a subrange; a bare
+  leaf with no children remains a type reference). The analyzer registers each
+  definition (scoped to the callable, like variable declarations) and resolves
+  a variable's named type transitively through alias chains — an integer
+  subrange resolves to Integer — so the PAS0002 check applies to a variable of
+  a named Integer type exactly as to a plain Integer variable. A type name
+  that is neither built in (`integer`, `boolean`, `char`, `real`, `string`,
+  `byte`, `word`, `shortint`, `longint`) nor declared reports PAS0004
+  `Undefined type '{name}'`, including an alias chain ending at an undeclared
+  name, reported once naming the undeclared type at the end of the chain. An
+  inline type form in a variable declaration (`array[1..10] of Integer`,
+  `set of Integer`) is not a name reference and is never reported. A declared
+  definition shadows a non-reserved built-in name (`byte`, `word`, `shortint`,
+  `longint`) in scope, and a subrange bound naming an integer constant —
+  directly or through a constant alias — classifies the subrange as Integer.
+  A type definition lowers to a HLIR `Nop`: it is a declaration only, and must not
+  lower its name identifier as a variable read.
 
 ### Slice 1 Frontend Correctness (F1)
 

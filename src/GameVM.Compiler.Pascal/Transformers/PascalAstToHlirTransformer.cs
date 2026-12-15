@@ -17,7 +17,8 @@ namespace GameVM.Compiler.Pascal.Transformers
     /// Content contract (visitor is authority, transformer aligns):
     ///  - VisitProgram emits Program -> MethodDeclaration(name="main", child=body Block).
     ///  - VariableDeclaration has an Identifier + TypeDefinition child (payload = pool
-    ///    offset of the type-name text).
+    ///    offset of the type-name text). A TypeDefinition with children is a type
+    ///    declaration (Identifier name + underlying type); it lowers to a Nop.
     ///  - The transformer finds the Program root, lowers its MethodDeclaration body
     ///    recursively (blocks nested in blocks included), and processes function
     ///    MethodDeclaration nodes (payload = name pool offset, child = body Block).
@@ -227,6 +228,14 @@ namespace GameVM.Compiler.Pascal.Transformers
                     // visitor, so register the name and value before use.
                     RegisterConstant(astTree, stmtIdx);
                     RegisterConstantSymbol(astTree, stmtIdx, (uint)_currentContextId);
+                    return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
+                case PascalAstNodeKind.TypeDefinition:
+                    // A type definition is a declaration only: the semantic
+                    // analyzer has already resolved the name to its
+                    // underlying type, and no code is emitted for it. It
+                    // must not fall through to the expression-statement
+                    // path, which would lower the declared name's
+                    // Identifier child as a variable read.
                     return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
                 case PascalAstNodeKind.Assignment:
                     return ProcessAssignment(astTree, stmtIdx);
