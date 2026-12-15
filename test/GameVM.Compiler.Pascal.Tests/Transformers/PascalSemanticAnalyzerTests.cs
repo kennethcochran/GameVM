@@ -296,6 +296,46 @@ public class PascalSemanticAnalyzerTests
         }
     }
 
+[Test]
+    public void SubrangeWithNamedConstantBoundsResolvesToIntegerForTypeCheck()
+    {
+        // The bounds are named integer constants, not literals: the
+        // subrange is still an integer type, so the check applies exactly
+        // as it does for 0..9. (CodeRabbit review on PR #77.)
+        var errors = Analyze("program Test;\nconst Lo = 0; Hi = 9;\ntype T = Lo..Hi;\nvar d: T;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'x' to Integer variable 'd'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void OuterAliasKeepsItsBindingWhenLocalTypeShadowsTargetName()
+    {
+        // B is bound to Integer where it is declared. A procedure-local
+        // type named A must not retroactively rebind the outer B to
+        // string. (CodeRabbit review on PR #77.)
+        var errors = Analyze("program Test;\ntype A = Integer; B = A;\nprocedure P;\ntype A = string;\nvar x: B;\nbegin\n  x := 'hello';\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void BareFileTypeIsNotAnUndefinedTypeName()
+    {
+        // Bare `file` is an inline file type in the grammar, not a
+        // reference to a type named 'file' that must be declared.
+        // (CodeRabbit review on PR #77.)
+        var errors = Analyze("program Test;\nvar f: file;\nbegin\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
     [Test]
     public void BuiltInAndDeclaredTypesProduceNoUndefinedTypeDiagnostic()
     {
