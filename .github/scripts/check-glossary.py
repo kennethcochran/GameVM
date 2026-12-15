@@ -18,7 +18,7 @@ _HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
 _HEX = re.compile(r"\b0x[0-9a-fA-F]{2,}\b")
 # A table separator row, with or without leading/trailing pipes:
 # --- | ---, |:---|---:|, etc.
-_TABLE_SEPARATOR = re.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$")
+_TABLE_SEPARATOR = re.compile(r"^\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?$")
 # Setext heading underlines: === is level 1, --- is level 2.
 _SETEXT = re.compile(r"^(=+|-+)$")
 
@@ -59,8 +59,11 @@ def _line_heading_problem(number, stripped, previous, state):
     """The heading problem this line raises, if it is or underlines one."""
     heading = _HEADING.match(stripped)
     if heading:
-        return _heading_problem(number, len(heading.group(1)), heading.group(2), state)
-    if _SETEXT.match(stripped) and previous and not _TABLE_SEPARATOR.match(stripped):
+        text = re.sub(r"[ \t]+#+[ \t]*$", "", heading.group(2)).strip()
+        return _heading_problem(number, len(heading.group(1)), text, state)
+    if (_SETEXT.match(stripped) and previous
+            and not _HEADING.match(previous)
+            and not _TABLE_SEPARATOR.match(stripped)):
         # Text underlined with === or --- is a heading too; a --- after
         # a blank line is only a thematic break.
         level = 1 if stripped.startswith("=") else 2
@@ -107,7 +110,12 @@ def main(argv):
     except ValueError as error:
         print(f"check-glossary: {error}", file=sys.stderr)
         return 2
-    problems = check_lines(path.read_text(encoding="utf-8").splitlines())
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        print(f"check-glossary: cannot read {path}: {error}", file=sys.stderr)
+        return 2
+    problems = check_lines(text.splitlines())
     if problems:
         print(f"{path}: not a glossary:", file=sys.stderr)
         for problem in problems:

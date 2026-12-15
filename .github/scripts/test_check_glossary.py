@@ -46,6 +46,18 @@ class CheckLinesTests(unittest.TestCase):
         found = problems("Term | Meaning", "--- | ---", "Slice | One behavior")
         self.assertTrue(any("table" in p for p in found))
 
+    def test_one_hyphen_table_delimiter_is_rejected(self):
+        found = problems("Term | Meaning", "- | -", "Slice | One behavior")
+        self.assertTrue(any("table" in p for p in found))
+
+    def test_atx_closing_markers_are_stripped(self):
+        lines = ["# GameVM #", "", "## Language ##", "", "### Pipeline ###"]
+        self.assertEqual([], check_glossary.check_lines(lines))
+
+    def test_setext_underline_after_atx_heading_is_a_break(self):
+        lines = ["# GameVM", "---", "", "## Language"]
+        self.assertEqual([], check_glossary.check_lines(lines))
+
     def test_disallowed_heading_is_rejected(self):
         self.assertTrue(any("Architecture" in p for p in problems("## Architecture")))
 
@@ -88,6 +100,12 @@ class PathAndMainTests(unittest.TestCase):
 
     def test_main_refuses_an_escaping_path(self):
         self.assertEqual(2, check_glossary.main(["check-glossary.py", "../outside.md"]))
+
+    def test_main_missing_file_returns_bad_path_status(self):
+        self.assertEqual(2, check_glossary.main(["check-glossary.py", "no-such-glossary.md"]))
+
+    def test_main_directory_returns_bad_path_status(self):
+        self.assertEqual(2, check_glossary.main(["check-glossary.py", "docs"]))
 
     def test_main_defaults_to_the_repo_glossary(self):
         if pathlib.Path("GLOSSARY.md").exists():
