@@ -16,13 +16,23 @@ import sys
 
 _HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
 _HEX = re.compile(r"\b0x[0-9a-fA-F]{2,}\b")
-# A table separator row, with or without leading/trailing pipes:
-# --- | ---, |:---|---:|, etc.
-_TABLE_SEPARATOR = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?$")
-# Setext heading underlines: === is level 1, --- is level 2.
-_SETEXT = re.compile(r"^(=+|-+)$")
-# Optional ATX closing sequence: hashes preceded by a space or tab.
-_ATX_CLOSING = re.compile(r"[ \t]+#+[ \t]*$")
+def _is_table_separator(stripped):
+    """A table separator row, with or without leading/trailing pipes:
+    --- | ---, |:---|---:|, - | -, etc. At least two cells."""
+    cells = stripped.strip("|").split("|")
+    if len(cells) < 2:
+        return False
+    return all(cell.strip().strip(":").strip("-") == ""
+               and "-" in cell for cell in cells)
+
+
+def _strip_atx_closing(text):
+    """Remove an optional ATX closing sequence (hashes after space/tab)."""
+    stripped = text.rstrip(" \t")
+    head = stripped.rstrip("#")
+    if head != stripped and head and head[-1] in " \t":
+        return head.strip()
+    return text.strip()
 
 
 def _heading_problem(number, level, text, state):
@@ -52,7 +62,7 @@ def _content_problems(number, line, stripped):
         problems.append(
             f"{number}: hex byte value — implementation detail does not belong in the glossary"
         )
-    if stripped.startswith("|") or _TABLE_SEPARATOR.match(stripped):
+    if stripped.startswith("|") or _is_table_separator(stripped):
         problems.append(f"{number}: table — terms are defined in prose, not tables")
     return problems
 
@@ -61,11 +71,11 @@ def _line_heading_problem(number, stripped, previous, state):
     """The heading problem this line raises, if it is or underlines one."""
     heading = _HEADING.match(stripped)
     if heading:
-        text = _ATX_CLOSING.sub("", heading.group(2).strip()).strip()
+        text = _strip_atx_closing(heading.group(2))
         return _heading_problem(number, len(heading.group(1)), text, state)
-    if (_SETEXT.match(stripped) and previous
+    if (stripped and set(stripped) in ({"="}, {"-"}) and previous
             and not _HEADING.match(previous)
-            and not _TABLE_SEPARATOR.match(stripped)):
+            and not _is_table_separator(stripped)):
         # Text underlined with === or --- is a heading too; a --- after
         # a blank line is only a thematic break.
         level = 1 if stripped.startswith("=") else 2
