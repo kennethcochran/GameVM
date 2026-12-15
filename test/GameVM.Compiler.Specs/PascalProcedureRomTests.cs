@@ -573,6 +573,299 @@ public class PascalProcedureRomTests
             "`if x = 5` must still guard its then-arm with BNE");
     }
 
+    [Test]
+    public void ProgramAssigningFalseComparisonStoresZero()
+    {
+        // `flag := 2 > 3` must store 0: the comparison is false, so the
+        // materialization must take its false arm. The compare is emitted
+        // with swapped operands (CMP #2 after LDA #3), so after CMP the
+        // carry is set (3 >= 2) and the BCS is taken to the false arm,
+        // which loads 0 and stores it to flag. The old lowering stored
+        // the left operand's value instead (the Cmp left the accumulator
+        // holding it and the Assign(tmp, 1) was a no-op declaration).
+        var result = Compile(FalseGreaterThanProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x03, 0xC9, 0x02, 0xB0);
+        Assert.That(mat, Is.GreaterThanOrEqualTo(0),
+            "the ROM must compare 3 against 2 (LDA #3; CMP #2; BCS) for `flag := 2 > 3`");
+        AssertComparisonMaterialization(rom, mat, 0xB0, 0x01, 0x00);
+    }
+
+    [Test]
+    public void ProgramAssigningTrueComparisonStoresOne()
+    {
+        // `flag := 3 > 2` must store 1: the comparison is true, so the
+        // materialization must fall through to its true arm. The compare
+        // is emitted with swapped operands (CMP #3 after LDA #2), so after
+        // CMP the carry is clear (2 < 3) and the BCS is not taken: the
+        // true arm loads 1, the JMP skips the false arm, and the shared
+        // store writes 1 to flag. Same byte shape as the false case — the
+        // Cmp operands are what select the arm.
+        var result = Compile(TrueGreaterThanProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x02, 0xC9, 0x03, 0xB0);
+        Assert.That(mat, Is.GreaterThanOrEqualTo(0),
+            "the ROM must compare 2 against 3 (LDA #2; CMP #3; BCS) for `flag := 3 > 2`");
+        AssertComparisonMaterialization(rom, mat, 0xB0, 0x01, 0x00);
+    }
+
+    [Test]
+    public void ProgramAssigningVariableComparisonStoresOne()
+    {
+        // `flag := x > y` with x = 5, y = 3 must store 1: the non-literal
+        // case takes the same materialization path as literals. The compare
+        // is emitted with swapped operands (LDA y; CMP x), so after CMP the
+        // carry is clear (3 < 5) and the BCS is not taken: the true arm
+        // loads 1 and the shared store writes it to flag.
+        var result = Compile(VariableGreaterThanProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x82, 0xC5, 0x81, 0xB0);
+        Assert.That(mat, Is.GreaterThanOrEqualTo(0),
+            "the ROM must compare y against x (LDA $82; CMP $81; BCS) for `flag := x > y`");
+        AssertComparisonMaterialization(rom, mat, 0xB0, 0x01, 0x00);
+    }
+
+    [Test]
+    public void ProgramAssigningVariableComparisonStoresZero()
+    {
+        // `flag := x < y` with x = 5, y = 3 must store 0: the non-literal
+        // false case. `<` keeps straight operands (LDA x; CMP y), so after
+        // CMP the carry is set (5 >= 3) and the BCS is taken to the false
+        // arm, which loads 0 and stores it to flag.
+        var result = Compile(VariableLessThanProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x81, 0xC5, 0x82, 0xB0);
+        Assert.That(mat, Is.GreaterThanOrEqualTo(0),
+            "the ROM must compare x against y (LDA $81; CMP $82; BCS) for `flag := x < y`");
+        AssertComparisonMaterialization(rom, mat, 0xB0, 0x01, 0x00);
+    }
+
+    [Test]
+    public void ProgramAssigningFalseEqualityStoresZero()
+    {
+        // `flag := 2 = 3` must store 0: the branch-on-true family. After
+        // CMP the zero flag is clear (2 <> 3), so the BEQ is not taken:
+        // the fall-through arm loads 0, the JMP skips the true arm, and
+        // the shared store writes 0 to flag.
+        var result = Compile(FalseEqualityProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x02, 0xC9, 0x03, 0xF0);
+        Assert.That(mat, Is.GreaterThanOrEqualTo(0),
+            "the ROM must compare 2 against 3 (LDA #2; CMP #3; BEQ) for `flag := 2 = 3`");
+        AssertComparisonMaterialization(rom, mat, 0xF0, 0x00, 0x01);
+    }
+
+    [Test]
+    public void ProgramAssigningTrueEqualityStoresOne()
+    {
+        // `flag := 3 = 3` must store 1: after CMP the zero flag is set,
+        // so the BEQ is taken to the true arm, which loads 1 and stores
+        // it to flag.
+        var result = Compile(TrueEqualityProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x03, 0xC9, 0x03, 0xF0);
+        Assert.That(mat, Is.GreaterThanOrEqualTo(0),
+            "the ROM must compare 3 against 3 (LDA #3; CMP #3; BEQ) for `flag := 3 = 3`");
+        AssertComparisonMaterialization(rom, mat, 0xF0, 0x00, 0x01);
+    }
+
+    [Test]
+    public void ProgramAssigningTrueNotEqualStoresOne()
+    {
+        // `flag := 2 <> 3` must store 1: the no-marker branch family.
+        // After CMP the zero flag is clear (2 <> 3), so the BNE is taken
+        // to the true arm, which loads 1 and stores it to flag.
+        var result = Compile(TrueNotEqualProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x02, 0xC9, 0x03, 0xD0);
+        Assert.That(mat, Is.GreaterThanOrEqualTo(0),
+            "the ROM must compare 2 against 3 (LDA #2; CMP #3; BNE) for `flag := 2 <> 3`");
+        AssertComparisonMaterialization(rom, mat, 0xD0, 0x00, 0x01);
+    }
+
+    [Test]
+    public void ProgramAssigningTrueLessOrEqualStoresOne()
+    {
+        // `flag := 2 <= 3` must store 1: `<=` compares swapped operands
+        // (CMP #2 after LDA #3), so after CMP the carry is set (3 >= 2)
+        // and the BCS is taken to the true arm, which loads 1.
+        var result = Compile(TrueLessOrEqualProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x03, 0xC9, 0x02, 0xB0);
+        Assert.That(mat, Is.GreaterThanOrEqualTo(0),
+            "the ROM must compare 3 against 2 (LDA #3; CMP #2; BCS) for `flag := 2 <= 3`");
+        AssertComparisonMaterialization(rom, mat, 0xB0, 0x00, 0x01);
+    }
+
+    [Test]
+    public void ProgramAssigningFalseGreaterOrEqualStoresZero()
+    {
+        // `flag := 2 >= 3` must store 0: `>=` keeps straight operands
+        // (CMP #3 after LDA #2), so after CMP the carry is clear (2 < 3)
+        // and the BCS is not taken: the fall-through arm loads 0, the
+        // JMP skips the true arm, and the shared store writes 0.
+        var result = Compile(FalseGreaterOrEqualProgram);
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x02, 0xC9, 0x03, 0xB0);
+        Assert.That(mat, Is.GreaterThanOrEqualTo(0),
+            "the ROM must compare 2 against 3 (LDA #2; CMP #3; BCS) for `flag := 2 >= 3`");
+        AssertComparisonMaterialization(rom, mat, 0xB0, 0x00, 0x01);
+    }
+
+    /// <summary>Verifies one comparison materialization at
+    /// <paramref name="at"/>: Cmp, then the conditional branch
+    /// (<paramref name="branchOpcode"/>) +5 over the fall-through arm
+    /// (LDA #<paramref name="fallthroughValue"/>), the JMP over the
+    /// target arm (LDA #<paramref name="targetValue"/>), and the shared
+    /// store to flag at $80. The branch displacement is 5 in every case
+    /// — it skips exactly the 2-byte fall-through load and the 3-byte
+    /// JMP — and the JMP must land just past the target arm, on the
+    /// shared store, so the fall-through value is stored only when the
+    /// branch is not taken and the target value only when it is. Which
+    /// arm runs is decided by the Cmp bytes the caller already matched:
+    /// after CMP, carry is set exactly when the loaded operand is
+    /// greater than or equal to the compared one, and zero exactly when
+    /// they are equal.</summary>
+    private static void AssertComparisonMaterialization(
+        byte[] rom, int at, byte branchOpcode, byte fallthroughValue, byte targetValue)
+    {
+        // Conditional branch +5 sits immediately after the 4-byte Cmp.
+        Assert.That(rom[at + 4], Is.EqualTo(branchOpcode),
+            "the materialization branch must be the op's conditional branch");
+        Assert.That(rom[at + 5], Is.EqualTo(0x05),
+            "the branch must skip exactly the fall-through load + JMP (5 bytes)");
+        // Fall-through arm: LDA #fallthroughValue, immediately after the branch.
+        Assert.That(rom.AsSpan(at + 6, 2).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, fallthroughValue }),
+            "the fall-through arm must load its literal");
+        // JMP over the target arm, landing on the shared store just past it.
+        int jmpAt = at + 8;
+        Assert.That(rom[jmpAt], Is.EqualTo(0x4C),
+            "a JMP must skip the target arm");
+        int jmpTarget = rom[jmpAt + 1] | (rom[jmpAt + 2] << 8);
+        int targetArmAt = jmpAt + 3;
+        Assert.That(jmpTarget - 0xF000, Is.EqualTo(targetArmAt + 2),
+            "the JMP must land just past the target arm, on the shared store");
+        // Target arm: LDA #targetValue; STA $80 (flag).
+        Assert.That(rom.AsSpan(targetArmAt, 4).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, targetValue, 0x85, 0x80 }),
+            "the target arm must load its literal and store it to flag");
+    }
+
+    private const string FalseGreaterThanProgram =
+        "program Probe;\n" +
+        "var flag: Boolean;\n" +
+        "begin\n" +
+        "  flag := 2 > 3;\n" +
+        "end.";
+
+    private const string TrueGreaterThanProgram =
+        "program Probe;\n" +
+        "var flag: Boolean;\n" +
+        "begin\n" +
+        "  flag := 3 > 2;\n" +
+        "end.";
+
+    private const string VariableGreaterThanProgram =
+        "program Probe;\n" +
+        "var flag: Boolean;\n" +
+        "var x, y: Integer;\n" +
+        "begin\n" +
+        "  x := 5;\n" +
+        "  y := 3;\n" +
+        "  flag := x > y;\n" +
+        "end.";
+
+    private const string VariableLessThanProgram =
+        "program Probe;\n" +
+        "var flag: Boolean;\n" +
+        "var x, y: Integer;\n" +
+        "begin\n" +
+        "  x := 5;\n" +
+        "  y := 3;\n" +
+        "  flag := x < y;\n" +
+        "end.";
+
+    private const string FalseEqualityProgram =
+        "program Probe;\n" +
+        "var flag: Boolean;\n" +
+        "begin\n" +
+        "  flag := 2 = 3;\n" +
+        "end.";
+
+    private const string TrueEqualityProgram =
+        "program Probe;\n" +
+        "var flag: Boolean;\n" +
+        "begin\n" +
+        "  flag := 3 = 3;\n" +
+        "end.";
+
+    private const string TrueNotEqualProgram =
+        "program Probe;\n" +
+        "var flag: Boolean;\n" +
+        "begin\n" +
+        "  flag := 2 <> 3;\n" +
+        "end.";
+
+    private const string TrueLessOrEqualProgram =
+        "program Probe;\n" +
+        "var flag: Boolean;\n" +
+        "begin\n" +
+        "  flag := 2 <= 3;\n" +
+        "end.";
+
+    private const string FalseGreaterOrEqualProgram =
+        "program Probe;\n" +
+        "var flag: Boolean;\n" +
+        "begin\n" +
+        "  flag := 2 >= 3;\n" +
+        "end.";
+
     private const string CaseOfProgram =
         "program Probe;\n" +
         "var x: Integer;\n" +

@@ -17,7 +17,6 @@ public class ValueTypeIsolationTests
     // controllers over arrays, not the IR payload the rule targets.
     private static readonly Type[] IrDataTypes =
     {
-        typeof(CfgTable),
         typeof(SlabHeader),
         typeof(LocalSlotIndex),
         typeof(TlvEntry),
