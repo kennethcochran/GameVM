@@ -101,8 +101,6 @@ Feature: Regression Tests
     When I compile the program
     Then the compilation fails
 
-  # The for loop body is never emitted today, so sum stays 0 and this
-  # scenario fails until the for loop is fixed.
   Scenario: Bug #007 - Loop Optimization
     Given the following Pascal program:
       """
@@ -117,8 +115,10 @@ Feature: Regression Tests
     When I compile the program
     And I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
-    # sum := 1 + 2 + ... + 10 = 55, so zero-page $81 must hold $37
-    And MAME execution output should contain "$81: 37"
+    # sum := 1 + 2 + ... + 10 = 55. i occupies $80-$81 (the step can
+    # carry past a byte, so the control variable is two slots), which
+    # puts sum's low byte at $82.
+    And MAME execution output should contain "$82: 37"
 
   Scenario: Bug #008 - Stack Overflow
     Given the following Pascal program:
@@ -147,8 +147,6 @@ Feature: Regression Tests
     And I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
 
-  # The for loop body is never emitted today, so x stays 0 and this
-  # scenario fails until the for loop is fixed.
   Scenario: Bug #010 - Performance
     Given the following Pascal program:
       """
@@ -162,5 +160,6 @@ Feature: Regression Tests
     When I compile the program
     And I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
-    # x counts to 100, so zero-page $81 must hold $64
-    And MAME execution output should contain "$81: 64"
+    # x counts to 100. i occupies $80-$81 (two slots, as in Bug #007),
+    # which puts x's low byte at $82.
+    And MAME execution output should contain "$82: 64"

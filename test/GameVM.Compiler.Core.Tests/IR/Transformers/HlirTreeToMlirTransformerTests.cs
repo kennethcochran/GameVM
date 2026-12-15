@@ -2037,6 +2037,87 @@ public class HlirTreeToMlirTransformerTests
         }
     }
 
+    [Test]
+    public void ForToLoopLowersInitBoundBodyAndStep()
+    {
+        // `for i := 1 to 10 do x := x + i` must lower the whole loop:
+        // assign the initial value, materialize the final value once,
+        // test at the loop head, emit the body, and step i. The old
+        // lowering read the HLIR children as [init, condition, body],
+        // so it branched unconditionally past the final-value literal
+        // and the body never reached the MLIR stream at all.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  x := 0;\n  for i := 1 to 10 do x := x + i;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint oneOffset = pool.Intern("1");
+        uint tenOffset = pool.Intern("10");
+        uint endOffset = pool.Intern("__for_end_0");
+
+        int initIdx = FindAssign(mlir, iOffset, oneOffset);
+        int boundIdx = FindAssign(mlir, endOffset, tenOffset);
+        int cmpIdx = FindCmpIndex(mlir, endOffset, iOffset);
+        int bodyAddIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.Add);
+        int stepIdx = bodyAddIdx >= 0
+            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Add, bodyAddIdx + 1)
+            : -1;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initIdx, Is.GreaterThanOrEqualTo(0),
+                "the initial value must be assigned to the control variable");
+            Assert.That(boundIdx, Is.GreaterThan(initIdx),
+                "the final value must be materialized once, before the loop");
+            Assert.That(cmpIdx, Is.GreaterThan(boundIdx),
+                "the loop head must compare the bound against the control variable (continue while i <= 10)");
+            if (cmpIdx >= 0 && cmpIdx + 1 < mlir.Count)
+                Assert.That(mlir.GetKind(cmpIdx + 1), Is.EqualTo((byte)LlirInstructionKind.Bcs),
+                    "the continue branch fires on carry-set (bound >= i), so a Bcs marker follows the compare");
+            Assert.That(bodyAddIdx, Is.GreaterThan(cmpIdx),
+                "the loop body (x + i) must be emitted after the loop-head test");
+            Assert.That(stepIdx, Is.GreaterThan(bodyAddIdx),
+                "the control variable must be stepped after the body");
+            if (stepIdx >= 0)
+            {
+                var stepOps = mlir.GetOperands(stepIdx);
+                Assert.That(stepOps[0], Is.EqualTo(iOffset), "the step adds to i");
+                Assert.That(stepOps[1], Is.EqualTo(oneOffset), "the step adds one");
+            }
+        }
+    }
+
+    [Test]
+    public void ForDowntoLoopStepsDownAndComparesVariableAgainstBound()
+    {
+        // `for i := 5 downto 1 do x := x + i` continues while i >= 1,
+        // so the loop head compares Cmp(i, bound) and the step is a
+        // subtraction. The direction rides in the HLIR For payload; a
+        // lowering that ignored it would count up forever.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  x := 0;\n  for i := 5 downto 1 do x := x + i;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint oneOffset = pool.Intern("1");
+        uint endOffset = pool.Intern("__for_end_0");
+
+        int cmpIdx = FindCmpIndex(mlir, iOffset, endOffset);
+        int stepIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.Sub);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
+                "the downto loop head must compare the control variable against the bound (continue while i >= 1)");
+            Assert.That(stepIdx, Is.GreaterThan(cmpIdx),
+                "the downto step must subtract after the body");
+            if (stepIdx >= 0)
+            {
+                var stepOps = mlir.GetOperands(stepIdx);
+                Assert.That(stepOps[0], Is.EqualTo(iOffset), "the step subtracts from i");
+                Assert.That(stepOps[1], Is.EqualTo(oneOffset), "the step subtracts one");
+            }
+        }
+    }
+
     /// <summary>Builds a program whose only statement is the given one,
     /// over the variables a, b, c, x.</summary>
     private static string ConditionProgram(string statement) =>

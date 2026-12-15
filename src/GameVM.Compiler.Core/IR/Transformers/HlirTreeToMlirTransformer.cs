@@ -27,6 +27,7 @@ public sealed class HlirTreeToMlirTransformer
     private readonly StringPool _pool = null!;
     private int _labelCounter;
     private int _tempCounter;
+    private int _forCounter;
     private int _functionDepth;
 
     // Diagnostic-context keys shared by every GameVmException this
@@ -61,6 +62,7 @@ public sealed class HlirTreeToMlirTransformer
         var builder = new InstListBuilder();
         _labelCounter = 0;
         _tempCounter = 0;
+        _forCounter = 0;
         _nextBlockId = 1;
         _blockIdByLabelOffset.Clear();
         _currentBlockId = 0;
@@ -894,22 +896,108 @@ public sealed class HlirTreeToMlirTransformer
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
+    // A `for` loop: children [var, initial, final, body], payload =
+    // direction (0 = to, 1 = downto). Pascal evaluates the initial and
+    // final expressions once, assigns the initial value to the control
+    // variable, then repeats the body while the variable has not passed
+    // the final value, stepping it by one after each iteration. The
+    // final value is materialized into its own slot before the loop so
+    // a body that modifies a variable the final expression read cannot
+    // move the bound. The slot is a named internal (`__for_end_N`), not
+    // a `__tmp_` temp: a temp Assign only declares the accumulator's
+    // current value, while this Assign must copy the final value (both
+    // bytes when it is wide) into storage the loop-head compare reads.
+    //
+    // The loop head branches INTO the body on carry-set and falls
+    // through to the exit: `to` continues while var <= final, which is
+    // final >= var, so it compares Cmp(final, var); `downto` continues
+    // while var >= final, so it compares Cmp(var, final). After a 6502
+    // CMP, carry is set exactly when left >= right, so the Bcs marker
+    // makes the following Branch fire exactly on the continue
+    // condition — the same encoding `<` conditions use, with the
+    // operands arranged so one carry branch decides it. There is no
+    // BCC encoding to branch on the exit condition directly.
     private void ProcessFor(HlirTree tree, int idx, InstListBuilder builder)
     {
         var children = tree.Children(idx);
-        if (children.Length < 3) return;
+        if (children.Length < 4)
+        {
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"HlirTreeToMlirTransformer has no MLIR lowering for a For node with " +
+                $"{children.Length} children at tree index {idx}; a for loop needs a " +
+                "control variable, an initial value, a final value, and a body.",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    [TreeIndexKey] = idx,
+                    [HlirKindKey] = nameof(HlirNodeKind.For),
+                });
+        }
 
-        int initIdx = ChildIndex(tree, idx, 0);
-        int condIdx = ChildIndex(tree, idx, 1);
-        int bodyIdx = ChildIndex(tree, idx, 2);
+        int varIdx = ChildIndex(tree, idx, 0);
+        int initialIdx = ChildIndex(tree, idx, 1);
+        int finalIdx = ChildIndex(tree, idx, 2);
+        int bodyIdx = ChildIndex(tree, idx, 3);
+        bool downto = tree[idx].Payload != 0;
+
+        var varNode = tree[varIdx];
+        if ((HlirNodeKind)varNode.Kind != HlirNodeKind.Identifier)
+        {
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"HlirTreeToMlirTransformer has no MLIR lowering for a For control " +
+                $"variable of kind '{(HlirNodeKind)varNode.Kind}' at tree index {varIdx}; " +
+                "the control variable must be an identifier.",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    [TreeIndexKey] = varIdx,
+                    [HlirKindKey] = nameof(HlirNodeKind.For),
+                });
+        }
+        uint varOffset = varNode.Payload;
+
+        uint initialSlot = EvaluateExpression(tree, initialIdx, builder, out _);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, varOffset, initialSlot);
+
+        uint finalSlot = EvaluateExpression(tree, finalIdx, builder, out _);
+        uint endOffset = _pool.Intern($"__for_end_{_forCounter++}");
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, endOffset, finalSlot);
 
         uint loopLabelOffset = CreateLabel("L_for");
+        uint bodyLabelOffset = CreateLabel("L_for_body");
         uint endLabelOffset = CreateLabel("L_for_end");
 
-        ProcessNode(tree, initIdx, builder);
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
-        EmitConditionalBranch(tree, condIdx, builder, endLabelOffset, invert: true);
+#pragma warning disable S1135
+        // TODO (MLIR-own-types): this Cmp and the Bcs marker below are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
+#pragma warning restore S1135
+        if (downto)
+            Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, varOffset, endOffset);
+        else
+            Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, endOffset, varOffset);
+        Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(bodyLabelOffset));
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(endLabelOffset));
+        Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, bodyLabelOffset);
         ProcessNode(tree, bodyIdx, builder);
+
+        // Step the control variable by one through the ordinary
+        // arithmetic shape (op, temp declaration, assign back), so the
+        // backend's width inference sees the possible carry/borrow and
+        // widens the variable instead of wrapping it at a byte boundary.
+        string temp = NewTemp();
+        uint tempOffset = _pool.Intern(temp);
+        uint oneOffset = _pool.Intern("1");
+#pragma warning disable S1135
+        // TODO (MLIR-own-types): this Add/Sub is an LLIR kind borrowed into MLIR; give MLIR its own kind with language-level semantics instead of borrowing the LLIR value.
+#pragma warning restore S1135
+        Emit(builder, downto ? (byte)LlirInstructionKind.Sub : (byte)LlirInstructionKind.Add,
+            InstructionFlag.None, varOffset, oneOffset);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, varOffset, tempOffset);
+
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(loopLabelOffset));
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
