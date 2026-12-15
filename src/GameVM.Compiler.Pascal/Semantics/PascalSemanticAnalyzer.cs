@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using GameVM.Compiler.Core.Interfaces;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Pascal.Ast;
@@ -15,14 +16,19 @@ namespace GameVM.Compiler.Pascal.Semantics
     /// position of the offending node (line/column from the per-node source-position
     /// side table populated by the visitor). The pass never mutates the tree.
     ///
-    /// The three rules mirror exactly the checks that previously ran inside
+    /// The rules mirror the checks that previously ran inside
     /// <c>PascalAstToHlirTransformer</c> (scope guard: move, do not add), plus
-    /// the undeclared-procedure rule that closes the silent JSR $F000 hazard:
+    /// the undeclared-procedure rule that closes the silent JSR $F000 hazard
+    /// and the named-type rules:
     ///  - an assignment target / expression identifier that is neither a declared
     ///    variable nor a known constant is "undefined";
-    ///  - a string or boolean literal cannot be assigned to an Integer variable;
+    ///  - a string or boolean literal cannot be assigned to an Integer variable,
+    ///    where a variable declared with a named type resolves transitively
+    ///    through its alias chain (an integer subrange resolves to Integer);
     ///  - a procedure call naming neither a declared procedure nor a built-in
-    ///    output procedure (write/writeln) is "undefined".
+    ///    output procedure (write/writeln) is "undefined";
+    ///  - a type name that is neither built in nor declared in a type section
+    ///    is "undefined", including an alias chain ending at such a name.
     /// Message text is unchanged so existing grep-based tests keep passing.
     /// </summary>
     public sealed class PascalSemanticAnalyzer
@@ -43,11 +49,35 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// (Analyze's reset, RegisterDeclaration, ProcessMethodDeclaration's
         /// snapshot/restore).</summary>
         private readonly Dictionary<string, uint> _declaredVariableByName = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Type definitions in scope, by declared name
+        /// (case-insensitive): each entry maps the name to its underlying
+        /// type name, or to null when the definition has no underlying
+        /// name to resolve to (an enumerated, character-subrange, or
+        /// structured type — defined, but not an alias for another named
+        /// type). An integer subrange maps to "integer". Scoped like the
+        /// variable declarations: snapshot/restored around a callable
+        /// body in ProcessMethodDeclaration.</summary>
+        private readonly Dictionary<string, string?> _typeDefinitions = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Undefined type names already reported, so an alias
+        /// chain ending at an undeclared name is reported once — at the
+        /// definition that names it — not once per link and again at
+        /// every variable declared with a type in the chain.</summary>
+        private readonly HashSet<string> _reportedUndefinedTypes = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<SemanticError> _errors = new();
         private IReadOnlyList<(int Line, int Column)> _positions = null!;
         private const string ErrorCodeUndefinedVariable = "PAS0001";
         private const string ErrorCodeTypeMismatch = "PAS0002";
         private const string ErrorCodeUndefinedProcedure = "PAS0003";
+        private const string ErrorCodeUndefinedType = "PAS0004";
+
+        /// <summary>Type names the language predeclares: the grammar's
+        /// type keywords plus the standard integer-family aliases. A
+        /// variable declared with one of these needs no type section.</summary>
+        private static readonly HashSet<string> BuiltInTypes = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "integer", "boolean", "char", "real", "string",
+            "byte", "word", "shortint", "longint",
+        };
 
         public PascalSemanticAnalyzer(StringPool stringPool)
         {
@@ -66,6 +96,8 @@ namespace GameVM.Compiler.Pascal.Semantics
             _constants.Clear();
             _declaredProcedures.Clear();
             _declaredVariableByName.Clear();
+            _typeDefinitions.Clear();
+            _reportedUndefinedTypes.Clear();
             _errors.Clear();
             _positions = positions ?? throw new ArgumentNullException(nameof(positions));
 
@@ -112,6 +144,9 @@ namespace GameVM.Compiler.Pascal.Semantics
                     break;
                 case PascalAstNodeKind.ConstantDefinition:
                     RegisterConstant(astTree, stmtIdx);
+                    break;
+                case PascalAstNodeKind.TypeDefinition:
+                    RegisterTypeDefinition(astTree, stmtIdx);
                     break;
                 case PascalAstNodeKind.Assignment:
                     ProcessAssignment(astTree, stmtIdx);
@@ -167,6 +202,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             var savedConstants = new HashSet<uint>(_constants);
             var savedProcedures = new HashSet<uint>(_declaredProcedures);
             var savedNames = new Dictionary<string, uint>(_declaredVariableByName, StringComparer.OrdinalIgnoreCase);
+            var savedTypeDefinitions = new Dictionary<string, string?>(_typeDefinitions, StringComparer.OrdinalIgnoreCase);
 
             // Only a function name is assignable inside its own body: for a
             // function, `Name := value` sets the return value, so the name
@@ -215,6 +251,9 @@ namespace GameVM.Compiler.Pascal.Semantics
             _declaredVariableByName.Clear();
             foreach (var pair in savedNames)
                 _declaredVariableByName[pair.Key] = pair.Value;
+            _typeDefinitions.Clear();
+            foreach (var pair in savedTypeDefinitions)
+                _typeDefinitions[pair.Key] = pair.Value;
         }
 
         /// <summary>Reports a call to a procedure that was never declared.
@@ -250,6 +289,8 @@ namespace GameVM.Compiler.Pascal.Semantics
                 RegisterDeclaration(astTree, childIdx);
             else if (childKind == PascalAstNodeKind.ConstantDefinition)
                 RegisterConstant(astTree, childIdx);
+            else if (childKind == PascalAstNodeKind.TypeDefinition)
+                RegisterTypeDefinition(astTree, childIdx);
         }
 
         private void ProcessBlock(AstTree astTree, int blockIdx)
@@ -277,8 +318,136 @@ namespace GameVM.Compiler.Pascal.Semantics
                 uint typeOffset = astTree[children[1]].Payload;
                 string typeName = _pool.Resolve(typeOffset);
                 if (!string.IsNullOrEmpty(typeName))
-                    _declaredTypes[nameOffset] = typeName;
+                    _declaredTypes[nameOffset] = ResolveDeclaredType(children[1], typeName);
             }
+        }
+
+        /// <summary>Registers a type definition: the first child is the
+        /// declared name, the rest carry the underlying type in the shape
+        /// the visitor emits (a bare TypeDefinition leaf naming the
+        /// underlying type for an alias, bound constants for a subrange,
+        /// member identifiers for an enumerated type, nothing for a
+        /// structured type). An alias whose underlying name is neither
+        /// built in nor declared is reported here, once, so the defect is
+        /// loud even if no variable uses the alias; Pascal requires a
+        /// type name to be declared before use, so a forward reference
+        /// to a type declared later in the section is likewise undefined
+        /// at this point.</summary>
+        private void RegisterTypeDefinition(AstTree astTree, int defIdx)
+        {
+            var children = astTree.Children(defIdx);
+            if (children.Length < 1)
+                return;
+
+            string name = _pool.Resolve(astTree[children[0]].Payload);
+            if (string.IsNullOrEmpty(name))
+                return;
+
+            string? underlying = null;
+            int underlyingIdx = -1;
+            for (int i = 1; i < children.Length; i++)
+            {
+                var childKind = (PascalAstNodeKind)astTree.GetKind(children[i]);
+                if (childKind == PascalAstNodeKind.TypeDefinition)
+                {
+                    underlying = _pool.Resolve(astTree[children[i]].Payload);
+                    underlyingIdx = children[i];
+                    break;
+                }
+                if (childKind == PascalAstNodeKind.LiteralInt || childKind == PascalAstNodeKind.UnaryOp)
+                {
+                    // An integer subrange bound: the subrange is an
+                    // integer type. (A character bound is a LiteralString
+                    // and an enumerated member an Identifier; neither
+                    // resolves to a named type.)
+                    underlying = "integer";
+                    break;
+                }
+            }
+
+            _typeDefinitions[name] = underlying;
+
+            if (underlying != null && underlyingIdx >= 0 &&
+                ResolveTypeName(underlying) == null)
+            {
+                ReportUndefinedType(underlyingIdx, TerminalTypeName(underlying));
+            }
+        }
+
+        /// <summary>Resolves a variable's declared type name to the type
+        /// the checks apply: a named type resolves transitively through
+        /// its alias chain to the underlying type, so the Integer check
+        /// applies to a variable of a named Integer type exactly as to a
+        /// plain Integer variable. A name that is neither built in nor
+        /// declared — directly, or at the end of an alias chain — is
+        /// reported once as an undefined type. A type form that is not a
+        /// name reference (an array, set, or subrange written inline in
+        /// the declaration) is stored as written and never reported.</summary>
+        private string ResolveDeclaredType(int typeIdx, string typeName)
+        {
+            if (!IsTypeNameReference(typeName))
+                return typeName;
+
+            string? resolved = ResolveTypeName(typeName);
+            if (resolved != null)
+                return resolved;
+
+            ReportUndefinedType(typeIdx, TerminalTypeName(typeName));
+            return typeName;
+        }
+
+        /// <summary>Follows an alias chain to its end. Returns the
+        /// resolved type name — the built-in name, "integer" for an
+        /// integer subrange, or the declared name itself for a definition
+        /// with no underlying name — or null when the chain ends at a
+        /// name that is neither built in nor declared, or cycles.</summary>
+        private string? ResolveTypeName(string typeName)
+        {
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string current = typeName;
+            while (visited.Add(current))
+            {
+                if (BuiltInTypes.Contains(current))
+                    return current;
+                if (!_typeDefinitions.TryGetValue(current, out string? underlying))
+                    return null;
+                if (underlying == null)
+                    return current;
+                current = underlying;
+            }
+            return null;
+        }
+
+        /// <summary>The name at the end of an alias chain: the undeclared
+        /// name a diagnostic must name, not the alias the variable was
+        /// declared with. A cycle ends at the first repeated name.</summary>
+        private string TerminalTypeName(string typeName)
+        {
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string current = typeName;
+            while (visited.Add(current) &&
+                   _typeDefinitions.TryGetValue(current, out string? underlying) &&
+                   underlying != null)
+            {
+                current = underlying;
+            }
+            return current;
+        }
+
+        private void ReportUndefinedType(int nodeIdx, string typeName)
+        {
+            if (_reportedUndefinedTypes.Add(typeName))
+                Report(nodeIdx, $"Undefined type '{typeName}'", ErrorCodeUndefinedType);
+        }
+
+        /// <summary>A type reference is a plain identifier. Anything else
+        /// the visitor stored — 'array[1..10] of integer', 'set of
+        /// integer', '0..9' — is an inline type form, not a name that
+        /// must be declared.</summary>
+        private static bool IsTypeNameReference(string typeName)
+        {
+            return typeName.Length > 0 && !char.IsDigit(typeName[0]) &&
+                   typeName.All(c => char.IsLetterOrDigit(c) || c == '_');
         }
 
         /// <summary>Registers a named constant as a known (non-undefined) identifier,
