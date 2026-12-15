@@ -12,7 +12,7 @@
 
 ## High-Level Rules (MUST ALWAYS FOLLOW)
 
-1. **Update documentation** with every semantic code change. See [docs/DOC-IMPACT.md](docs/DOC-IMPACT.md) for a checklist on *which* documentation to update. (The doc-sync gate that used to enforce this was disabled 2026-11-06 and will be readdressed.)
+1. **Update documentation** with every semantic code change. See [docs/DOC-IMPACT.md](docs/DOC-IMPACT.md) for a checklist on *which* documentation to update.
 2. **Follow code standards** and architecture conventions. See [src/AGENTS.md](src/AGENTS.md).
 3. **Add tests** for any functional change. See [test/AGENTS.md](test/AGENTS.md).
 4. **Run SonarQube checks** after making changes. See the SonarQube section below.

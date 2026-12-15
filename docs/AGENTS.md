@@ -25,8 +25,8 @@ If you are designing a feature that doesn't exist yet, specify it as failing tes
 **3. Vocabulary Enforcement**
 You MUST use the exact terminology defined in `GLOSSARY.md`. Do not invent synonyms. Do not use alternative capitalization or hyphenation.
 
-**4. The Doc Gate (disabled 2026-11-06)**
-The gate's enforcement (husky hook and CI step) was disabled; the script remains in `.github/scripts/` for a later readdress. Updating `docs/` with semantic code changes is still expected (`GLOSSARY.md` only on vocabulary change) — see `docs/DOC-IMPACT.md`.
+**4. Keep Docs Current**
+Updating `docs/` with semantic code changes is expected (`GLOSSARY.md` only on vocabulary change) — see `docs/DOC-IMPACT.md`.
 
 ## Starting New Work
 
