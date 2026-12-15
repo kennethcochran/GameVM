@@ -164,8 +164,11 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   `Undefined type '{name}'`, including an alias chain ending at an undeclared
   name, reported once naming the undeclared type at the end of the chain. An
   inline type form in a variable declaration (`array[1..10] of Integer`,
-  `set of Integer`) is not a name reference and is never reported. A type
-  definition lowers to a HLIR `Nop`: it is a declaration only, and must not
+  `set of Integer`) is not a name reference and is never reported. A declared
+  definition shadows a non-reserved built-in name (`byte`, `word`, `shortint`,
+  `longint`) in scope, and a subrange bound naming an integer constant —
+  directly or through a constant alias — classifies the subrange as Integer.
+  A type definition lowers to a HLIR `Nop`: it is a declaration only, and must not
   lower its name identifier as a variable read.
 
 ### Slice 1 Frontend Correctness (F1)

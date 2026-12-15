@@ -705,9 +705,29 @@ namespace GameVM.Compiler.Pascal.Transformers
             // constantDefinition: identifier EQUAL constant
             // Emit ConstantDefinition(name=Identifier, value=literal) so the HLIR
             // transformer can register the name and inline the value.
+            // A value naming an earlier constant (const B = A;) emits an
+            // Identifier for that name, interned as written exactly as
+            // the declaration interns it, with a minus sign kept as a
+            // UnaryOp — the shape VisitCaseLabel emits for a named
+            // label. The generic constant visit has no VisitIdentifier
+            // override, so the name would vanish into a Nop and the
+            // analyzer could never record B's kind, leaving a subrange
+            // bound naming B unclassified.
             string name = context.identifier().GetText();
             int nameIdx = Add((byte)PascalAstNodeKind.Identifier, 0, _strings.Intern(name), context.identifier().Start);
-            int valueIdx = Visit(context.constant()) is int v ? v : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.constant()?.Start ?? context.Start);
+            var constant = context.constant();
+            int valueIdx;
+            if (constant.identifier() != null)
+            {
+                valueIdx = Add((byte)PascalAstNodeKind.Identifier, 0,
+                    _strings.Intern(constant.identifier().GetText()), constant.identifier().Start);
+                if (constant.sign()?.MINUS() != null)
+                    valueIdx = Add((byte)PascalAstNodeKind.UnaryOp, 0, (uint)'-', constant.Start, valueIdx);
+            }
+            else
+            {
+                valueIdx = Visit(constant) is int v ? v : Add((byte)PascalAstNodeKind.Nop, 0, 0, constant?.Start ?? context.Start);
+            }
             return Add((byte)PascalAstNodeKind.ConstantDefinition, 0, 0, context.Start, nameIdx, valueIdx);
         }
 

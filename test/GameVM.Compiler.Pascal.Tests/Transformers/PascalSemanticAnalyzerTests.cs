@@ -312,6 +312,55 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
+    public void DeclaredTypeShadowingBuiltInNameWinsOverBuiltIn()
+    {
+        // byte is not a reserved word, so a type section may redeclare
+        // it: the declared definition (Integer) governs, not the
+        // predeclared byte type, and the string-to-Integer check
+        // applies. (Greptile review on PR #77.)
+        var errors = Analyze("program Test;\ntype byte = Integer;\nvar x: byte;\nbegin\n  x := 'hello';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+
+        // Control: redeclaring byte as the predeclared byte itself is
+        // not an undefined type and does not become Integer — the
+        // right-hand side binds to the built-in in scope there.
+        var control = Analyze("program Test;\ntype byte = byte;\nvar x: byte;\nbegin\n  x := 'hello';\nend.");
+        Assert.That(control, Is.Empty);
+    }
+
+    [Test]
+    public void SubrangeWithAliasedConstantBoundResolvesToIntegerForTypeCheck()
+    {
+        // B and C are aliases for the integer constant A, so subrange
+        // bounds naming them classify the subrange as an integer type
+        // exactly as bounds naming A directly do. Both bounds go
+        // through aliases: a literal bound would classify the subrange
+        // on its own and mask the defect. (Greptile review on PR #77:
+        // the visitor emitted no Identifier for a named constant
+        // value, so the aliases' kinds were never recorded.)
+        var errors = Analyze("program Test;\nconst A = 0; B = A; C = A;\ntype T = B..C;\nvar d: T;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'x' to Integer variable 'd'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+
+        // A signed alias carries the same kind through its sign.
+        var signed = Analyze("program Test;\nconst A = 0; B = -A; C = A;\ntype T = B..C;\nvar d: T;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(signed, Has.Length.EqualTo(1));
+            Assert.That(signed[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
     public void OuterAliasKeepsItsBindingWhenLocalTypeShadowsTargetName()
     {
         // B is bound to Integer where it is declared. A procedure-local

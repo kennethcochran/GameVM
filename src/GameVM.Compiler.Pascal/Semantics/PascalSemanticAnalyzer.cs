@@ -446,18 +446,26 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// definition with no underlying name — or null when the chain
         /// ends at a name that is neither built in nor declared, or
         /// cycles. Aliases store their captured binding, so the chain
-        /// is at most one hop; the loop is the cycle guard.</summary>
+        /// is at most one hop; the loop is the cycle guard. A declared
+        /// definition wins over a built-in of the same name: byte,
+        /// word, shortint, and longint are not reserved words, so a
+        /// type section may redeclare them, and the declaration in
+        /// scope is what the name means. A captured binding that is a
+        /// built-in name is terminal — it is returned as captured,
+        /// never re-resolved against a later declaration shadowing
+        /// that built-in (which also keeps <c>type byte = byte</c>,
+        /// whose right-hand side binds to the predeclared byte, from
+        /// cycling through its own definition).</summary>
         private string? ResolveTypeName(string typeName)
         {
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string current = typeName;
             while (visited.Add(current))
             {
-                if (BuiltInTypes.Contains(current))
-                    return current;
                 if (!_typeDefinitions.TryGetValue(current, out string? underlying))
-                    return null;
-                if (underlying == null || underlying.StartsWith('\u0001'))
+                    return BuiltInTypes.Contains(current) ? current : null;
+                if (underlying == null || underlying.StartsWith('\u0001') ||
+                    BuiltInTypes.Contains(underlying))
                     return underlying ?? current;
                 current = underlying;
             }
