@@ -8,48 +8,105 @@ byte values, tables, or headings beyond the title, the Language
 section, and term-group subheadings.
 
 Usage: check-glossary.py [path]  (default: GLOSSARY.md at repo root)
-Exit 0 = clean, 1 = violations listed on stderr.
+Exit 0 = clean, 1 = violations listed on stderr, 2 = bad path.
 """
 import pathlib
 import re
 import sys
 
-path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path("GLOSSARY.md")
-lines = path.read_text(encoding="utf-8").splitlines()
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
+_HEX = re.compile(r"\b0x[0-9a-fA-F]{2,}\b")
+# A table separator row, with or without leading/trailing pipes:
+# --- | ---, |:---|---:|, etc.
+_TABLE_SEPARATOR = re.compile(r"^\|?[ \t]*:?-{3,}:?[ \t]*(\|[ \t]*:?-{3,}:?[ \t]*)+\|?$")
+# Setext heading underlines: === is level 1, --- is level 2.
+_SETEXT = re.compile(r"^(=+|-+)$")
 
-problems = []
-seen_title = False
-seen_language = False
-for number, line in enumerate(lines, 1):
-    stripped = line.strip()
-    if stripped.startswith("```"):
-        problems.append(f"{number}: code fence — implementation detail does not belong in the glossary")
-    if re.search(r"\b0x[0-9a-fA-F]{2,}\b", line):
-        problems.append(f"{number}: hex byte value — implementation detail does not belong in the glossary")
-    if stripped.startswith("|"):
-        problems.append(f"{number}: table — terms are defined in prose, not tables")
-    heading = re.match(r"^(#{1,6})\s+(.*)$", stripped)
-    if heading:
-        level, text = len(heading.group(1)), heading.group(2)
-        if level == 1 and not seen_title:
-            seen_title = True
-        elif level == 2 and text == "Language" and not seen_language:
-            seen_language = True
-        elif level == 3 and seen_language:
-            pass  # term-group subheading
-        else:
+
+def _heading_problem(number, level, text, state):
+    """Record an allowed heading in state, or return its problem line."""
+    if level == 1 and not state["title"]:
+        state["title"] = True
+    elif level == 2 and text == "Language" and not state["language"]:
+        state["language"] = True
+    elif level == 3 and state["language"]:
+        pass  # term-group subheading
+    else:
+        return (
+            f"{number}: heading {text!r} — only the title, '## Language', "
+            "and term-group subheadings are allowed"
+        )
+    return None
+
+
+def check_lines(lines):
+    """Return the list of glossary-format problems in these lines."""
+    problems = []
+    state = {"title": False, "language": False}
+    previous = ""
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
             problems.append(
-                f"{number}: heading {text!r} — only the title, '## Language', "
-                "and term-group subheadings are allowed")
+                f"{number}: code fence — implementation detail does not belong in the glossary"
+            )
+        if _HEX.search(line):
+            problems.append(
+                f"{number}: hex byte value — implementation detail does not belong in the glossary"
+            )
+        if stripped.startswith("|") or _TABLE_SEPARATOR.match(stripped):
+            problems.append(f"{number}: table — terms are defined in prose, not tables")
+        heading = _HEADING.match(stripped)
+        if heading:
+            problem = _heading_problem(
+                number, len(heading.group(1)), heading.group(2), state
+            )
+            if problem:
+                problems.append(problem)
+        elif _SETEXT.match(stripped) and previous and not _TABLE_SEPARATOR.match(stripped):
+            # Text underlined with === or --- is a heading too; a --- after
+            # a blank line is only a thematic break.
+            level = 1 if stripped.startswith("=") else 2
+            problem = _heading_problem(number - 1, level, previous, state)
+            if problem:
+                problems.append(problem)
+        previous = stripped
 
-if not seen_title:
-    problems.append("missing '# {Context Name}' title")
-if not seen_language:
-    problems.append("missing '## Language' section")
+    if not state["title"]:
+        problems.append("missing '# {Context Name}' title")
+    if not state["language"]:
+        problems.append("missing '## Language' section")
+    return problems
 
-if problems:
-    print(f"{path}: not a glossary:", file=sys.stderr)
-    for problem in problems:
-        print(f"  {problem}", file=sys.stderr)
-    sys.exit(1)
-print(f"{path}: glossary format OK")
+
+def resolve_path(argument):
+    """The glossary path, confined to the working tree.
+
+    The argument names a file in this repository; anything resolving
+    outside the current directory is refused rather than read.
+    """
+    root = pathlib.Path.cwd().resolve()
+    path = (root / argument).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"path escapes the working tree: {argument}")
+    return path
+
+
+def main(argv):
+    try:
+        path = resolve_path(argv[1] if len(argv) > 1 else "GLOSSARY.md")
+    except ValueError as error:
+        print(f"check-glossary: {error}", file=sys.stderr)
+        return 2
+    problems = check_lines(path.read_text(encoding="utf-8").splitlines())
+    if problems:
+        print(f"{path}: not a glossary:", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        return 1
+    print(f"{path}: glossary format OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
