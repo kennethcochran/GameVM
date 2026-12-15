@@ -243,3 +243,36 @@ Feature: Regression Tests
     # not not a with a = 1 is true, so x = 1 at $80. Complementing
     # the inner not bitwise ($FE, still nonzero) would skip the arm.
     And MAME execution output should contain "$80: 01"
+
+  Scenario: Negated comparisons branch on the negated truth
+    Given the following Pascal program:
+      """
+      program NegatedComparisons;
+      var x, a, b: Integer;
+      begin
+          a := 5;
+          b := 3;
+          x := 0;
+          if not (a > b) then
+              x := x + 1;
+          if not (a <= b) then
+              x := x + 2;
+          if not (a >= b) then
+              x := x + 4;
+          if not (a < b) then
+              x := x + 8;
+          if not (a = b) then
+              x := x + 16;
+          if not (a <> b) then
+              x := x + 32;
+          if a > b then
+              x := x + 64;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # With a = 5, b = 3 the true arms are not <=, not <, not =, and
+    # bare >, so x = 2 + 8 + 16 + 64 = 90 = $5A at $80. Treating
+    # >, <=, or >= as equality under not ran the wrong arms.
+    And MAME execution output should contain "$80: 5A"

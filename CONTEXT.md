@@ -289,6 +289,11 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   `not` in a condition is logical negation at any nesting depth: the
   branch polarity flips per `not` instead of complementing a value
   bitwise, so `not not a` branches on `a` itself.
+  A comparison condition — bare or under a root `not` chain —
+  branches on the comparison's own truth for every relation:
+  `>`/`<=` compare swapped operands so the one carry branch decides
+  them, branching over an unconditional branch where carry fires on
+  the opposite truth value from the one needed.
 - **Known remaining gaps (not lowered yet):** by-reference (`var`) and
   procedural parameters (loud diagnostic, above), and recursion (loud
   diagnostic, above).

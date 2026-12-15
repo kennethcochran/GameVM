@@ -1727,6 +1727,84 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void EmitConditionalBranch_AllRelationsBareAndNegated_UseCorrectBranchEncoding()
+    {
+        // Every relation in condition position, bare and under `not`,
+        // must branch to the skip target exactly when the (possibly
+        // negated) condition is false. `>`, `<=`, and `>=` used to keep
+        // the `=` decision: `if not (a > b) then x := 1` with a = 5,
+        // b = 3 ran the then-arm although the condition is false, and
+        // the bare relations miscompiled the same way. The relational
+        // ops now take the carry encoding the value position already
+        // uses: `>` and `<=` compare swapped operands, `<` and `>=`
+        // compare in order, and BCS fires on one truth value of the
+        // comparison per op (false for `<`/`>`, true for `<=`/`>=`).
+        // Where that is the truth value the skip branch needs, BCS
+        // branches straight to the target; where it is the opposite,
+        // BCS branches over an unconditional branch to the target —
+        // there is no branch-on-carry-clear marker. Equality keeps its
+        // two markers: Transition renders BEQ, no marker renders BNE.
+        byte[] directBeq = {
+            (byte)LlirInstructionKind.Cmp,
+            (byte)LlirInstructionKind.Transition,
+            (byte)MlirInstructionKind.Branch,
+        };
+        byte[] directBne = {
+            (byte)LlirInstructionKind.Cmp,
+            (byte)MlirInstructionKind.Branch,
+        };
+        byte[] directBcs = {
+            (byte)LlirInstructionKind.Cmp,
+            (byte)LlirInstructionKind.Bcs,
+            (byte)MlirInstructionKind.Branch,
+        };
+        byte[] skipOver = {
+            (byte)LlirInstructionKind.Cmp,
+            (byte)LlirInstructionKind.Bcs,
+            (byte)MlirInstructionKind.Branch,
+            (byte)MlirInstructionKind.Branch,
+            (byte)MlirInstructionKind.Label,
+        };
+
+        // (statement, compare operands swapped, expected kind slice
+        // from the Cmp). The skip branch fires when the statement's
+        // condition is false in every row.
+        (string Statement, bool Swapped, byte[] Slice)[] cases =
+        {
+            ("if a = b then x := 1;", false, directBne),
+            ("if not (a = b) then x := 1;", false, directBeq),
+            ("if a <> b then x := 1;", false, directBeq),
+            ("if not (a <> b) then x := 1;", false, directBne),
+            ("if a < b then x := 1;", false, directBcs),
+            ("if not (a < b) then x := 1;", false, skipOver),
+            ("if a > b then x := 1;", true, directBcs),
+            ("if not (a > b) then x := 1;", true, skipOver),
+            ("if a <= b then x := 1;", true, skipOver),
+            ("if not (a <= b) then x := 1;", true, directBcs),
+            ("if a >= b then x := 1;", false, skipOver),
+            ("if not (a >= b) then x := 1;", false, directBcs),
+        };
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (var (statement, swapped, slice) in cases)
+            {
+                var mlir = CompilePascal(ConditionProgram(statement), out var pool);
+                uint aOffset = pool.Intern("a");
+                uint bOffset = pool.Intern("b");
+                int cmpIdx = swapped
+                    ? FindCmpIndex(mlir, bOffset, aOffset)
+                    : FindCmpIndex(mlir, aOffset, bOffset);
+                Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
+                    $"{statement} must emit Cmp({(swapped ? "b, a" : "a, b")})");
+                if (cmpIdx >= 0)
+                    Assert.That(KindSlice(mlir, cmpIdx, slice.Length), Is.EqualTo(slice),
+                        $"{statement} skip branch must fire exactly when its condition is false");
+            }
+        }
+    }
+
+    [Test]
     public void NotCompoundValueConditionBranchesOnNonZero()
     {
         // `if not (a or b) then x := 1` skips the then-arm exactly

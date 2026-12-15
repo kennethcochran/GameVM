@@ -1190,58 +1190,7 @@ public sealed class HlirTreeToMlirTransformer
         switch ((HlirNodeKind)condNode.Kind)
         {
             case HlirNodeKind.BinaryOp when IsComparisonOp((char)condNode.Payload):
-                {
-                    var children = tree.Children(condIdx);
-                    if (children.Length >= 2)
-                    {
-                        int leftIdx = ChildIndex(tree, condIdx, 0);
-                        int rightIdx = ChildIndex(tree, condIdx, 1);
-                        uint leftSlot = EvaluateExpression(tree, leftIdx, builder, out _);
-                        uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
-
-#pragma warning disable S1135
-                        // TODO (MLIR-own-types): this Cmp, and the Transition and Bcs markers below, are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
-#pragma warning restore S1135
-                        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, leftSlot, rightSlot);
-
-                        // Polarity: Transition renders BEQ (fire on
-                        // equal), no marker renders BNE (fire on not
-                        // equal). `=` is true exactly when equal and
-                        // `<>` exactly when not, so the marker follows
-                        // from the op and the requested polarity. The
-                        // `>`, `<=` and `>=` relations have no branch
-                        // encoding yet and keep the `=` decision until
-                        // their encodings land (see the wide-compare
-                        // note in the backend). `<` takes the Bcs
-                        // marker instead: after CMP, carry is set
-                        // exactly when left >= right, i.e. when `<` is
-                        // false, so BCS branches exactly on false. For
-                        // the true polarity there is no BCC marker, so
-                        // BCS branches over an unconditional branch to
-                        // the target. A Transition must not accompany
-                        // the Bcs marker.
-                        bool isLessThan = condNode.Payload == (uint)'<';
-                        bool opIsNotEqual = condNode.Payload == (uint)'!';
-                        bool emitTransition = !isLessThan && opIsNotEqual != branchWhenTrue;
-
-                        if (emitTransition)
-                            Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
-                        if (isLessThan && branchWhenTrue)
-                        {
-                            uint skipLabelOffset = CreateLabel("L_cond_skip");
-                            Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
-                            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(skipLabelOffset));
-                            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
-                            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, skipLabelOffset);
-                        }
-                        else
-                        {
-                            if (isLessThan)
-                                Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
-                            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
-                        }
-                    }
-                }
+                EmitComparisonBranch(tree, condIdx, builder, labelOffset, branchWhenTrue);
                 break;
 
             case HlirNodeKind.UnaryOp when (char)condNode.Payload == '!':
@@ -1310,6 +1259,65 @@ public sealed class HlirTreeToMlirTransformer
             default:
                 Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
                 break;
+        }
+    }
+
+    // A comparison condition: branch to the target exactly when the
+    // comparison has the requested truth value. Equality has both
+    // markers (Transition renders BEQ, no marker renders BNE), so it
+    // always branches directly. The relational ops take the carry
+    // encoding the value position uses (EmitComparisonValue): after
+    // CMP, carry is set exactly when the compared left is >= the
+    // compared right, so `>` and `<=` compare swapped operands and
+    // `<` and `>=` compare in order. BCS then fires on one truth
+    // value of the comparison per op — false for `<`/`>`, true for
+    // `<=`/`>=`. Where that is the truth value the branch needs, BCS
+    // branches straight to the target; where it is the opposite,
+    // there is no branch-on-carry-clear marker, so BCS branches over
+    // an unconditional branch to the target. Treating `>`, `<=`, or
+    // `>=` as equality instead chose the wrong arm (`if not (a > b)`
+    // with a = 5, b = 3 ran its then-arm). The Cmp, marker, and
+    // Branch stay adjacent so the backend's wide-compare path still
+    // recognizes the group.
+    private void EmitComparisonBranch(HlirTree tree, int condIdx, InstListBuilder builder, uint labelOffset, bool branchWhenTrue)
+    {
+        var children = tree.Children(condIdx);
+        if (children.Length < 2)
+            return;
+
+        char op = (char)tree[condIdx].Payload;
+        uint leftSlot = EvaluateExpression(tree, ChildIndex(tree, condIdx, 0), builder, out _);
+        uint rightSlot = EvaluateExpression(tree, ChildIndex(tree, condIdx, 1), builder, out _);
+        bool swapOperands = op is '>' or 'L';
+
+#pragma warning disable S1135
+        // TODO (MLIR-own-types): this Cmp, and the Transition and Bcs markers below, are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
+#pragma warning restore S1135
+        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None,
+            swapOperands ? rightSlot : leftSlot, swapOperands ? leftSlot : rightSlot);
+
+        if (op is '=' or '!')
+        {
+            // `=` is true exactly when equal and `<>` exactly when
+            // not, so the marker follows from the op and the polarity.
+            if ((op == '!') != branchWhenTrue)
+                Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
+            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
+            return;
+        }
+
+        Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
+        bool carryWhenTrue = op is 'L' or 'G';
+        if (carryWhenTrue == branchWhenTrue)
+        {
+            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
+        }
+        else
+        {
+            uint skipLabelOffset = CreateLabel("L_cond_skip");
+            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(skipLabelOffset));
+            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
+            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, skipLabelOffset);
         }
     }
 
