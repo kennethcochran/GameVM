@@ -74,10 +74,10 @@ namespace GameVM.Compiler.Pascal.Semantics
         private readonly HashSet<string> _reportedUndefinedTypes = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<SemanticError> _errors = new();
         private IReadOnlyList<(int Line, int Column)> _positions = null!;
-        private const string ErrorCodeUndefinedVariable = "PAS0001";
-        private const string ErrorCodeTypeMismatch = "PAS0002";
-        private const string ErrorCodeUndefinedProcedure = "PAS0003";
-        private const string ErrorCodeUndefinedType = "PAS0004";
+        private const string ERROR_CODE_UNDEFINED_VARIABLE = "PAS0001";
+        private const string ERROR_CODE_TYPE_MISMATCH = "PAS0002";
+        private const string ERROR_CODE_UNDEFINED_PROCEDURE = "PAS0003";
+        private const string ERROR_CODE_UNDEFINED_TYPE = "PAS0004";
 
         /// <summary>Type names the language predeclares: the grammar's
         /// type keywords plus the standard integer-family aliases. A
@@ -292,7 +292,7 @@ namespace GameVM.Compiler.Pascal.Semantics
                                    string.Equals(callee, "writeln", StringComparison.OrdinalIgnoreCase);
             if (!isBuiltInOutput && !_declaredProcedures.Contains(calleeOffset))
             {
-                Report(stmtIdx, $"Undefined procedure '{callee}'", ErrorCodeUndefinedProcedure);
+                Report(stmtIdx, $"Undefined procedure '{callee}'", ERROR_CODE_UNDEFINED_PROCEDURE);
             }
 
             foreach (int childIdx in astTree.Children(stmtIdx))
@@ -491,7 +491,7 @@ namespace GameVM.Compiler.Pascal.Semantics
         private void ReportUndefinedType(int nodeIdx, string typeName)
         {
             if (_reportedUndefinedTypes.Add(typeName))
-                Report(nodeIdx, $"Undefined type '{typeName}'", ErrorCodeUndefinedType);
+                Report(nodeIdx, $"Undefined type '{typeName}'", ERROR_CODE_UNDEFINED_TYPE);
         }
 
         /// <summary>A type reference is a plain identifier. Anything else
@@ -598,7 +598,7 @@ namespace GameVM.Compiler.Pascal.Semantics
                 targetDeclared = TryResolveDeclaredVariable(targetOffset, out uint declaredOffset);
                 if (!targetDeclared)
                 {
-                    Report(targetIdx, $"Undefined variable '{_pool.Resolve(targetOffset)}'", ErrorCodeUndefinedVariable);
+                    Report(targetIdx, $"Undefined variable '{_pool.Resolve(targetOffset)}'", ERROR_CODE_UNDEFINED_VARIABLE);
                 }
                 else
                 {
@@ -633,7 +633,7 @@ namespace GameVM.Compiler.Pascal.Semantics
                 valueText = astTree[valueIdx].Payload != 0 ? "true" : "false";
             else
                 valueText = _pool.Resolve(astTree[valueIdx].Payload);
-            Report(valueIdx, $"Type mismatch: cannot assign '{valueText}' to Integer variable '{_pool.Resolve(targetOffset)}'", ErrorCodeTypeMismatch);
+            Report(valueIdx, $"Type mismatch: cannot assign '{valueText}' to Integer variable '{_pool.Resolve(targetOffset)}'", ERROR_CODE_TYPE_MISMATCH);
         }
 
 
@@ -732,7 +732,7 @@ namespace GameVM.Compiler.Pascal.Semantics
                 case PascalAstNodeKind.Identifier:
                     uint offset = node.Payload;
                     if (!TryResolveDeclaredVariable(offset, out _) && !_constants.Contains(offset))
-                        Report(exprIdx, $"Undefined variable '{_pool.Resolve(offset)}'", ErrorCodeUndefinedVariable);
+                        Report(exprIdx, $"Undefined variable '{_pool.Resolve(offset)}'", ERROR_CODE_UNDEFINED_VARIABLE);
                     return;
                 case PascalAstNodeKind.BinaryOp:
                 case PascalAstNodeKind.UnaryOp:

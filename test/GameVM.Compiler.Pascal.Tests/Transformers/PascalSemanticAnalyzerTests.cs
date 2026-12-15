@@ -164,7 +164,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void VariableDeclaredWithNamedTypeResolvesToUnderlyingType()
+    public void Analyze_VariableDeclaredWithNamedType_ResolvesToUnderlyingType()
     {
         // TScore is an alias for Integer, so the string-to-Integer check
         // must apply to s exactly as it does to a plain Integer variable.
@@ -200,7 +200,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void NamedTypeAliasChainResolvesToUnderlyingType()
+    public void Analyze_NamedTypeAliasChain_ResolvesToUnderlyingType()
     {
         // Resolution is transitive: B names A, A names Integer.
         var errors = Analyze("program Test;\ntype A = Integer; B = A;\nvar x: B;\nbegin\n  x := true;\nend.");
@@ -230,7 +230,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void SubrangeNamedTypeResolvesToIntegerForTypeCheck()
+    public void Analyze_SubrangeNamedType_ResolvesToIntegerForTypeCheck()
     {
         // A subrange of integer literals is an integer type: the check applies.
         var errors = Analyze("program Test;\ntype TDigit = 0..9;\nvar d: TDigit;\nbegin\n  d := 'x';\nend.");
@@ -243,7 +243,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void NamedTypeVariableAssignedIntegerLiteral_NoErrors()
+    public void Analyze_NamedTypeVariableAssignedIntegerLiteral_NoErrors()
     {
         // Guard: resolving the named type must not reject valid use.
         var errors = Analyze("program Test;\ntype TScore = Integer;\nvar s: TScore;\nbegin\n  s := 42;\nend.");
@@ -251,7 +251,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void TypeSectionDoesNotDisturbPlainIntegerTypeCheck()
+    public void Analyze_TypeSectionPresent_PlainIntegerTypeCheckUnchanged()
     {
         // Guard: the presence of a type section leaves the existing
         // plain-Integer check exactly as it was.
@@ -265,7 +265,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void VariableDeclaredWithUndeclaredTypeReportsUndefinedType()
+    public void Analyze_VariableDeclaredWithUndeclaredType_ReportsUndefinedType()
     {
         // A type name that is neither built in nor declared in a type
         // section is a loud diagnostic, not a silently accepted
@@ -281,7 +281,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void AliasToUndeclaredTypeReportsUndefinedType()
+    public void Analyze_AliasToUndeclaredType_ReportsUndefinedType()
     {
         // Resolution is transitive, so an alias chain that ends at an
         // undeclared name is the same defect as naming it directly —
@@ -297,7 +297,7 @@ public class PascalSemanticAnalyzerTests
     }
 
 [Test]
-    public void SubrangeWithNamedConstantBoundsResolvesToIntegerForTypeCheck()
+    public void Analyze_SubrangeWithNamedConstantBounds_ResolvesToIntegerForTypeCheck()
     {
         // The bounds are named integer constants, not literals: the
         // subrange is still an integer type, so the check applies exactly
@@ -312,7 +312,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void DeclaredTypeShadowingBuiltInNameWinsOverBuiltIn()
+    public void Analyze_DeclaredTypeShadowingBuiltInName_WinsOverBuiltIn()
     {
         // byte is not a reserved word, so a type section may redeclare
         // it: the declared definition (Integer) governs, not the
@@ -350,7 +350,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void SubrangeWithAliasedConstantBoundResolvesToIntegerForTypeCheck()
+    public void Analyze_SubrangeWithAliasedConstantBound_ResolvesToIntegerForTypeCheck()
     {
         // B and C are aliases for the integer constant A, so subrange
         // bounds naming them classify the subrange as an integer type
@@ -377,7 +377,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void OuterAliasKeepsItsBindingWhenLocalTypeShadowsTargetName()
+    public void Analyze_LocalTypeShadowsTargetName_OuterAliasKeepsItsBinding()
     {
         // B is bound to Integer where it is declared. A procedure-local
         // type named A must not retroactively rebind the outer B to
@@ -392,7 +392,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void BareFileTypeIsNotAnUndefinedTypeName()
+    public void Analyze_BareFileType_NoUndefinedTypeDiagnostic()
     {
         // Bare `file` is an inline file type in the grammar, not a
         // reference to a type named 'file' that must be declared.
@@ -402,7 +402,7 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
-    public void BuiltInAndDeclaredTypesProduceNoUndefinedTypeDiagnostic()
+    public void Analyze_BuiltInAndDeclaredTypes_NoUndefinedTypeDiagnostic()
     {
         // Guard: built-in type names and names declared in the type
         // section are defined types — the undefined-type check must not

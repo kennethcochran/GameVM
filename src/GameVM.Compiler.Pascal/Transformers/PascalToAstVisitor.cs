@@ -726,7 +726,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             }
             else
             {
-                valueIdx = Visit(constant) is int v ? v : Add((byte)PascalAstNodeKind.Nop, 0, 0, constant?.Start ?? context.Start);
+                valueIdx = Visit(constant) is int v ? v : Add((byte)PascalAstNodeKind.Nop, 0, 0, constant.Start);
             }
             return Add((byte)PascalAstNodeKind.ConstantDefinition, 0, 0, context.Start, nameIdx, valueIdx);
         }

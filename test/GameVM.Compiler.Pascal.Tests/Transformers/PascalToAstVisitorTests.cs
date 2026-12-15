@@ -747,7 +747,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
-        public void TypeDeclarationProducesTypeDefinition()
+        public void Visit_TypeDeclaration_ProducesTypeDefinition()
         {
             string code = @"
                 program Test;
@@ -782,7 +782,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
-        public void EnumeratedTypeDeclarationProducesTypeDefinitionWithMembers()
+        public void Visit_EnumeratedTypeDeclaration_ProducesTypeDefinitionWithMembers()
         {
             string code = @"
                 program Test;
@@ -809,7 +809,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
-        public void SubrangeTypeDeclarationProducesTypeDefinitionWithBounds()
+        public void Visit_SubrangeTypeDeclaration_ProducesTypeDefinitionWithBounds()
         {
             string code = @"
                 program Test;
@@ -834,7 +834,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
-        public void ProgramWithoutTypeSectionProducesNoTypeDefinition()
+        public void Visit_ProgramWithoutTypeSection_ProducesNoTypeDefinition()
         {
             string code = @"
                 program Test;
