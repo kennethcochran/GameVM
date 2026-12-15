@@ -25,6 +25,6 @@ Feature: Control flow graph construction
     When I compile the program
     And I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
-    # p := 6 * 6 * 6 = 216 = $D8. x occupies $80-$81 (Integer is two
-    # slots), which puts p's low byte at $82.
-    And MAME execution output should contain "$82: D8"
+    # p := 6 * 6 * 6 = 216 = $D8. x holds only 6, so it earns one
+    # slot at $80, which puts p's low byte at $81.
+    And MAME execution output should contain "$81: D8"
