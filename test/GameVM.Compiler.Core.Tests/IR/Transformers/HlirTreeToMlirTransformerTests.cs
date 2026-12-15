@@ -1616,37 +1616,33 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
-    public void NotUsedAsConditionIsEvaluatedNotDropped()
+    public void NotUsedAsConditionIsLogicalNegationNotBitwiseComplement()
     {
-        // `if not a then` must evaluate the complement and branch on
-        // its truth. Today a UnaryOp condition reaches the default
-        // case of EmitConditionalBranch, which emits an unconditional
-        // branch: the then-arm never runs, whatever a holds.
+        // `if not a then` is logical negation: the skip branch fires
+        // exactly when a is nonzero. Complementing a bitwise first
+        // (the old lowering) turns a = 1 into $FE, still nonzero, so
+        // the zero test never fired and the then-arm ran although the
+        // condition was false — CondOps ended with x = 3, not 1. The
+        // operand itself is compared against zero and the branch
+        // carries no Transition marker, so the backend renders BNE.
         var mlir = CompilePascal(ConditionProgram("if not a then x := 1;"), out var pool);
         uint aOffset = pool.Intern("a");
         uint xOffset = pool.Intern("x");
         uint oneOffset = pool.Intern("1");
-        uint tmpOffset = pool.Intern("__tmp_0");
 
         int notIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseNot);
-        int cmpIdx = FindCmpIndex(mlir, tmpOffset, 0);
+        int cmpIdx = FindCmpIndex(mlir, aOffset, 0);
         int branchIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Branch);
         int assignIdx = FindAssign(mlir, xOffset, oneOffset);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(notIdx, Is.GreaterThanOrEqualTo(0),
-                "the not condition must be evaluated to a value (BitwiseNot), not dropped to an unconditional branch");
-            if (notIdx >= 0)
-                Assert.That(mlir.GetOperands(notIdx).ToArray(), Does.Contain(aOffset),
-                    "the complement must operate on a");
-            Assert.That(cmpIdx, Is.GreaterThan(notIdx),
-                "the evaluated result must be compared against zero");
-            Assert.That(branchIdx, Is.GreaterThan(cmpIdx),
-                "the skip branch follows the zero test");
-            if (branchIdx > 0)
-                Assert.That(mlir.GetKind(branchIdx - 1), Is.EqualTo((byte)LlirInstructionKind.Transition),
-                    "the skip branch must fire when the result is zero (condition false), so a Transition (BEQ) marker must precede it");
+            Assert.That(notIdx, Is.EqualTo(-1),
+                "a not condition must not complement its operand bitwise (not 1 = $FE is still truthy)");
+            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
+                "the operand itself must be compared against zero");
+            Assert.That(branchIdx, Is.EqualTo(cmpIdx + 1),
+                "the skip branch follows the zero test directly, with no Transition (BEQ) marker — it fires on nonzero (BNE)");
             Assert.That(assignIdx, Is.GreaterThan(branchIdx),
                 "the then-arm assignment follows the skip branch");
         }

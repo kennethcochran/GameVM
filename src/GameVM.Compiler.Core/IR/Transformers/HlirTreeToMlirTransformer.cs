@@ -1054,15 +1054,45 @@ public sealed class HlirTreeToMlirTransformer
                 }
                 break;
 
+            case HlirNodeKind.UnaryOp when (char)condNode.Payload == '!':
+                {
+                    // `not` as a condition is logical negation: the
+                    // branch fires exactly when the condition is false,
+                    // i.e. when the operand is nonzero. Evaluating it
+                    // through the expression lowering instead would
+                    // complement the operand bitwise — `not 1` is $FE,
+                    // still nonzero — so the zero test would never fire
+                    // and the then-arm would run although the condition
+                    // is false. Bitwise complement remains the value
+                    // semantics (`x := not y`); a condition's operand is
+                    // a Boolean, and Booleans here are 0/1, not 0/$FF.
+                    var children = tree.Children(condIdx);
+                    if (children.Length < 1)
+                    {
+                        throw new GameVmException(
+                            ErrorCode.UnhandledInstruction,
+                            $"HlirTreeToMlirTransformer has no MLIR lowering for a `not` " +
+                            $"condition with no operand at tree index {condIdx}.",
+                            ErrorSeverity.Error,
+                            new Dictionary<string, object?>
+                            {
+                                [TreeIndexKey] = condIdx,
+                                [HlirKindKey] = nameof(HlirNodeKind.UnaryOp),
+                            });
+                    }
+                    uint operandSlot = EvaluateExpression(tree, ChildIndex(tree, condIdx, 0), builder, out _);
+                    EmitBranchOnNonZero(builder, operandSlot, labelOffset);
+                }
+                break;
+
             case HlirNodeKind.BinaryOp:
             case HlirNodeKind.UnaryOp:
                 {
-                    // A value condition (and/or/not, arithmetic, or a nested
+                    // A value condition (and/or, arithmetic, or a nested
                     // expression): evaluate it through the expression
                     // lowering and branch on the result's truth. Treating
                     // it as a comparison instead would compare the operands
-                    // against each other (for and/or) or drop the condition
-                    // to an unconditional branch (for not).
+                    // against each other (for and/or).
                     uint resultSlot = EvaluateExpression(tree, condIdx, builder, out _);
                     EmitBranchOnZero(builder, resultSlot, labelOffset);
                 }
@@ -1214,6 +1244,19 @@ public sealed class HlirTreeToMlirTransformer
 #pragma warning restore S1135
         Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, slot, 0);
         Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
+    }
+
+    // Branch to the target exactly when the slot holds a nonzero value:
+    // Cmp against zero with no marker, so the backend renders BNE (fire
+    // on Z clear). This is the fire-on-false branch for a `not`
+    // condition, whose operand being nonzero is what makes it false.
+    private void EmitBranchOnNonZero(InstListBuilder builder, uint slot, uint labelOffset)
+    {
+#pragma warning disable S1135
+        // TODO (MLIR-own-types): this Cmp is an LLIR kind borrowed into MLIR; give MLIR its own comparison kind with language-level semantics instead of borrowing the LLIR value.
+#pragma warning restore S1135
+        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, slot, 0);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
     }
 

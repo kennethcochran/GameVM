@@ -182,8 +182,9 @@ Feature: Atari 2600 Backend
     # Only the first condition is true, so x ends as 1
     And MAME execution output should contain "$82: 01"
     # a or b as a condition must be evaluated with the 6502 ORA: LDA $80; ORA $81
-    # (never compared — today the condition lowers to a CMP of a against b)
+    # (never compared — comparing a against b decides the branch on the wrong value)
     And the output binary should contain the hex sequence "a5 80 05 81"
-    # not a as a condition must complement with EOR #$FF: LDA $80; EOR #$FF
-    # (never dropped — today the branch is unconditional and no complement is emitted)
-    And the output binary should contain the hex sequence "a5 80 49 ff"
+    # not a as a condition is logical negation: LDA $80; CMP #$00, branching
+    # past the then-arm when a is nonzero (never complemented — EOR #$FF
+    # turns 1 into $FE, still nonzero, so the then-arm would run anyway)
+    And the output binary should contain the hex sequence "a5 80 c9 00"
