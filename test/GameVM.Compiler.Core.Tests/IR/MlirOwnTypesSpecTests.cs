@@ -26,6 +26,12 @@ namespace GameVM.Compiler.Core.Tests.IR;
 /// instruction value equals an LLIR instruction value. Unknown is excluded
 /// from that comparison in both enums because it is a sentinel, not an
 /// instruction either stage may emit.
+///
+/// The secondary guard for this intent is specified in
+/// MlirBoundaryAnalyzerSpecTests (GameVM.DevTools.Tests): a Roslyn analyzer
+/// delivered in the same slice that flags MLIR code referencing LLIR types,
+/// casts between the kind enums, and low-level vocabulary in MLIR kind
+/// names, with the MLIR-to-LLIR lowering boundary exempt.
 /// </summary>
 [TestFixture]
 public class MlirOwnTypesSpecTests
