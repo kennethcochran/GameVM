@@ -457,7 +457,7 @@ namespace GameVM.Compiler.Pascal.Semantics
                     return current;
                 if (!_typeDefinitions.TryGetValue(current, out string? underlying))
                     return null;
-                if (underlying == null || underlying.StartsWith("\u0001", StringComparison.Ordinal))
+                if (underlying == null || underlying.StartsWith('\u0001'))
                     return underlying ?? current;
                 current = underlying;
             }
