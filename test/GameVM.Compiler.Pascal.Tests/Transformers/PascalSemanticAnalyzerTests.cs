@@ -331,6 +331,22 @@ public class PascalSemanticAnalyzerTests
         // right-hand side binds to the built-in in scope there.
         var control = Analyze("program Test;\ntype byte = byte;\nvar x: byte;\nbegin\n  x := 'hello';\nend.");
         Assert.That(control, Is.Empty);
+
+        // Every non-reserved built-in name behaves the same, directly
+        // and through an alias chain naming the redeclared type.
+        // (CodeRabbit review on PR #77 raised the same defect.)
+        foreach (string name in new[] { "byte", "word", "shortint", "longint" })
+        {
+            var direct = Analyze($"program Test;\ntype {name} = Integer;\nvar x: {name};\nbegin\n  x := true;\nend.");
+            var chained = Analyze($"program Test;\ntype {name} = Integer; T = {name};\nvar x: T;\nbegin\n  x := true;\nend.");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(direct, Has.Length.EqualTo(1), name);
+                Assert.That(direct[0].ErrorCode, Is.EqualTo("PAS0002"), name);
+                Assert.That(chained, Has.Length.EqualTo(1), name);
+                Assert.That(chained[0].ErrorCode, Is.EqualTo("PAS0002"), name);
+            }
+        }
     }
 
     [Test]
