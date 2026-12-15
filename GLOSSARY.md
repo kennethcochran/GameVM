@@ -54,6 +54,10 @@ A reference to an identifier in the **StringPool**. Identifiers travel as handle
 **Slot**:
 A storage location for a value within a function.
 
+**Named type**:
+A type declared under a name in a program — an alias, an enumerated type, or a subrange — which variables then refer to by that name. A named type means whatever it resolves to through its alias chain.
+_Avoid_: Type alias (an alias is one kind of named type, not the whole of it)
+
 **Symbol table**:
 The record of every declared name in a program — what it is, its type, and where it is visible — shared across pipeline stages.
 

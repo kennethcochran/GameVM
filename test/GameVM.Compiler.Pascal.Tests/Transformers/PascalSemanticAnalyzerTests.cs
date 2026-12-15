@@ -164,6 +164,22 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
+    public void Analyze_VariableDeclaredWithNamedType_ResolvesToUnderlyingType()
+    {
+        // TScore is an alias for Integer, so the string-to-Integer check
+        // must apply to s exactly as it does to a plain Integer variable.
+        // Today the type section is never visited, the analyzer records
+        // the unresolved name 'tscore', and the check silently never fires.
+        var errors = Analyze("program Test;\ntype TScore = Integer;\nvar s: TScore;\nbegin\n  s := 'hello';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 's'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
     public void FunctionNameAssignmentInsideFunctionIsNotUndefinedVariable()
     {
         var errors = Analyze("program Test;\nfunction Seven: Integer;\nbegin\n  Seven := 42;\nend;\nbegin\nend.");
@@ -184,6 +200,19 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
+    public void Analyze_NamedTypeAliasChain_ResolvesToUnderlyingType()
+    {
+        // Resolution is transitive: B names A, A names Integer.
+        var errors = Analyze("program Test;\ntype A = Integer; B = A;\nvar x: B;\nbegin\n  x := true;\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'true' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
     public void ProcedureNameAssignmentInsideProcedureIsUndefinedVariable()
     {
         // A procedure has no return value, so its name is not assignable
@@ -198,6 +227,188 @@ public class PascalSemanticAnalyzerTests
             Assert.That(errors[0].Message, Does.Contain("Undefined variable 'Bump'"));
             Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0001"));
         }
+    }
+
+    [Test]
+    public void Analyze_SubrangeNamedType_ResolvesToIntegerForTypeCheck()
+    {
+        // A subrange of integer literals is an integer type: the check applies.
+        var errors = Analyze("program Test;\ntype TDigit = 0..9;\nvar d: TDigit;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'x' to Integer variable 'd'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_NamedTypeVariableAssignedIntegerLiteral_NoErrors()
+    {
+        // Guard: resolving the named type must not reject valid use.
+        var errors = Analyze("program Test;\ntype TScore = Integer;\nvar s: TScore;\nbegin\n  s := 42;\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_TypeSectionPresent_PlainIntegerTypeCheckUnchanged()
+    {
+        // Guard: the presence of a type section leaves the existing
+        // plain-Integer check exactly as it was.
+        var errors = Analyze("program Test;\ntype TScore = Integer;\nvar s: TScore; x: Integer;\nbegin\n  x := 'hello';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_VariableDeclaredWithUndeclaredType_ReportsUndefinedType()
+    {
+        // A type name that is neither built in nor declared in a type
+        // section is a loud diagnostic, not a silently accepted
+        // declaration: today the analyzer records the unresolved name
+        // and no check ever fires, so the program compiles clean.
+        var errors = Analyze("program Test;\nvar s: TMissing;\nbegin\n  s := 42;\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'tmissing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
+
+    [Test]
+    public void Analyze_AliasToUndeclaredType_ReportsUndefinedType()
+    {
+        // Resolution is transitive, so an alias chain that ends at an
+        // undeclared name is the same defect as naming it directly —
+        // reported once, naming the undeclared type at the end of the
+        // chain, not once per link.
+        var errors = Analyze("program Test;\ntype A = Missing;\nvar x: A;\nbegin\n  x := 42;\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'missing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
+
+[Test]
+    public void Analyze_SubrangeWithNamedConstantBounds_ResolvesToIntegerForTypeCheck()
+    {
+        // The bounds are named integer constants, not literals: the
+        // subrange is still an integer type, so the check applies exactly
+        // as it does for 0..9. (CodeRabbit review on PR #77.)
+        var errors = Analyze("program Test;\nconst Lo = 0; Hi = 9;\ntype T = Lo..Hi;\nvar d: T;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'x' to Integer variable 'd'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_DeclaredTypeShadowingBuiltInName_WinsOverBuiltIn()
+    {
+        // byte is not a reserved word, so a type section may redeclare
+        // it: the declared definition (Integer) governs, not the
+        // predeclared byte type, and the string-to-Integer check
+        // applies. (Greptile review on PR #77.)
+        var errors = Analyze("program Test;\ntype byte = Integer;\nvar x: byte;\nbegin\n  x := 'hello';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+
+        // Control: redeclaring byte as the predeclared byte itself is
+        // not an undefined type and does not become Integer — the
+        // right-hand side binds to the built-in in scope there.
+        var control = Analyze("program Test;\ntype byte = byte;\nvar x: byte;\nbegin\n  x := 'hello';\nend.");
+        Assert.That(control, Is.Empty);
+
+        // Every non-reserved built-in name behaves the same, directly
+        // and through an alias chain naming the redeclared type.
+        // (CodeRabbit review on PR #77 raised the same defect.)
+        foreach (string name in new[] { "byte", "word", "shortint", "longint" })
+        {
+            var direct = Analyze($"program Test;\ntype {name} = Integer;\nvar x: {name};\nbegin\n  x := true;\nend.");
+            var chained = Analyze($"program Test;\ntype {name} = Integer; T = {name};\nvar x: T;\nbegin\n  x := true;\nend.");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(direct, Has.Length.EqualTo(1), name);
+                Assert.That(direct[0].ErrorCode, Is.EqualTo("PAS0002"), name);
+                Assert.That(chained, Has.Length.EqualTo(1), name);
+                Assert.That(chained[0].ErrorCode, Is.EqualTo("PAS0002"), name);
+            }
+        }
+    }
+
+    [Test]
+    public void Analyze_SubrangeWithAliasedConstantBound_ResolvesToIntegerForTypeCheck()
+    {
+        // B and C are aliases for the integer constant A, so subrange
+        // bounds naming them classify the subrange as an integer type
+        // exactly as bounds naming A directly do. Both bounds go
+        // through aliases: a literal bound would classify the subrange
+        // on its own and mask the defect. (Greptile review on PR #77:
+        // the visitor emitted no Identifier for a named constant
+        // value, so the aliases' kinds were never recorded.)
+        var errors = Analyze("program Test;\nconst A = 0; B = A; C = A;\ntype T = B..C;\nvar d: T;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'x' to Integer variable 'd'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+
+        // A signed alias carries the same kind through its sign.
+        var signed = Analyze("program Test;\nconst A = 0; B = -A; C = A;\ntype T = B..C;\nvar d: T;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(signed, Has.Length.EqualTo(1));
+            Assert.That(signed[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_LocalTypeShadowsTargetName_OuterAliasKeepsItsBinding()
+    {
+        // B is bound to Integer where it is declared. A procedure-local
+        // type named A must not retroactively rebind the outer B to
+        // string. (CodeRabbit review on PR #77.)
+        var errors = Analyze("program Test;\ntype A = Integer; B = A;\nprocedure P;\ntype A = string;\nvar x: B;\nbegin\n  x := 'hello';\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_BareFileType_NoUndefinedTypeDiagnostic()
+    {
+        // Bare `file` is an inline file type in the grammar, not a
+        // reference to a type named 'file' that must be declared.
+        // (CodeRabbit review on PR #77.)
+        var errors = Analyze("program Test;\nvar f: file;\nbegin\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_BuiltInAndDeclaredTypes_NoUndefinedTypeDiagnostic()
+    {
+        // Guard: built-in type names and names declared in the type
+        // section are defined types — the undefined-type check must not
+        // reject valid declarations.
+        var errors = Analyze("program Test;\ntype TScore = Integer;\nvar x: Integer; s: string; b: Boolean; t: TScore;\nbegin\n  x := 1;\n  s := 'hello';\n  b := true;\n  t := 42;\nend.");
+        Assert.That(errors, Is.Empty);
     }
 
     [Test]
