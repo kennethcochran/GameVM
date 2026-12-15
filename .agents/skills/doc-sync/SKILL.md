@@ -26,8 +26,8 @@ Consult `docs/DOC-IMPACT.md` to decide which documentation a change requires. Th
 | Backend/platform | `docs/platforms/README.md`, `docs/platforms/specs/` |
 | Optimizer pass | `docs/optimization.md` |
 | Frontend/language | `docs/compiler/Parser.md`, `TypeSystem.md`, `LanguageIntegration.md` |
-| Public API | `CONTEXT.md` + XML doc comments |
-| Architecture/pipeline | `CONTEXT.md`, `docs/architecture/` |
+| Public API | XML doc comments, `docs/api/` |
+| Architecture/pipeline | `docs/architecture/`, `docs/adr/` |
 | Dispatch strategy | `docs/code-generation.md` |
 | Capability profile | `docs/platforms/CapabilityProfiles.md` |
 | Build/tooling | `docs/compiler/BuildSystem.md` |
@@ -45,7 +45,7 @@ For each affected doc:
 4. **Verify** relative links still resolve and headers still exist.
 5. **Update** the document's changelog section (if present).
 
-Implemented behavior lands in `CONTEXT.md`/`docs/adr/`/`docs/` in the same commit; planned work lives as failing test files (NUnit for unit behavior, Reqnroll for acceptance/end-to-end).
+Implemented behavior lands in `docs/adr/`/`docs/` in the same commit. `GLOSSARY.md` is vocabulary only — update it only when a domain term is added or changes meaning, never with implementation detail; planned work lives as failing test files (NUnit for unit behavior, Reqnroll for acceptance/end-to-end).
 
 ### 3. Verify the updates
 

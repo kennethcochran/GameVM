@@ -126,7 +126,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                     continue;
                 // Slice scope: zero-argument procedure and function
                 // declarations. Parameterized declarations are not lowered
-                // yet (known gap, see CONTEXT.md); only parameterless
+                // yet (known gap, see GLOSSARY.md); only parameterless
                 // declarations become MethodDeclarations. A function lowers
                 // through the same shape as a procedure — MethodDeclaration
                 // (payload = name pool offset, single child = the

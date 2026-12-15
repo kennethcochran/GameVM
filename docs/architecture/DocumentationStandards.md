@@ -211,6 +211,6 @@ LDA #42
 - Verify all links
 
 ## 7. Related Documents
-- [CONTEXT.md](../../CONTEXT.md) — the "True North" implemented-reality reference (start here)
+- [GLOSSARY.md](../../GLOSSARY.md) — shared vocabulary (definitions only)
 - [docs/AGENTS.md](../AGENTS.md) — the documentation rules (mandatory)
 - [docs/README.md](../README.md) — documentation index

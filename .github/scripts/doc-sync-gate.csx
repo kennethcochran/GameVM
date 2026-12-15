@@ -136,7 +136,7 @@ try
         f.EndsWith(".csproj") || f.EndsWith(".sln") || f.EndsWith(".props") || f.EndsWith(".targets");
 
     bool IsDocPocket(string f) =>
-        f == "CONTEXT.md" || f.StartsWith("docs/");
+        f == "GLOSSARY.md" || f.StartsWith("docs/");
 
     var codeFiles = semantic.Where(HasImpact).ToList();
     var docFiles = semantic.Where(IsDocPocket).ToList();
@@ -167,15 +167,15 @@ try
             string.Join("\n", sample));
     }
 
-    // Rule 2: Core architecture file changed + no CONTEXT.md or ADR + no override
+    // Rule 2: Core architecture file changed + no architecture doc or ADR + no override
     if (archFiles.Count > 0 && overrideReason == null)
     {
-        var archDocs = docFiles.Any(f => f == "CONTEXT.md" || f.StartsWith("docs/adr/"));
+        var archDocs = docFiles.Any(f => f.StartsWith("docs/architecture/") || f.StartsWith("docs/adr/"));
         if (!archDocs)
         {
             var sample = archFiles.Take(10).Select(f => "    - " + f);
             errors.Add(
-                "Core architecture file changed without CONTEXT.md or docs/adr/ update.\n" +
+                "Core architecture file changed without docs/architecture/ or docs/adr/ update.\n" +
                 "  Affected files:\n" +
                 string.Join("\n", sample));
         }
@@ -189,13 +189,13 @@ try
             Console.WriteLine("doc-sync-gate: " + e.Replace("\n", "\n  "));
         Console.WriteLine();
         Console.WriteLine("  📖 Why this gate exists:");
-        Console.WriteLine("    CONTEXT.md is the repo's source of truth and docs/adr/ records *why*");
+        Console.WriteLine("    GLOSSARY.md is vocabulary only; docs/ and docs/adr/ record implementation and *why*");
         Console.WriteLine("    decisions were made. Code without matching docs rots the map every");
         Console.WriteLine("    future agent navigates by — including you, next session.");
         Console.WriteLine();
         Console.WriteLine("  🔧 Do this:");
         Console.WriteLine("    1. If you changed a public API or the pipeline (AST/HLIR/MLIR/LLIR),");
-        Console.WriteLine("       rewrite the affected CONTEXT.md section to describe the code you");
+        Console.WriteLine("       update the affected docs/ section to describe the code you");
         Console.WriteLine("       actually wrote — a rewrite, not a tag. Use the exact glossary");
         Console.WriteLine("       terms (docs/AGENTS.md rule 3: no synonyms, no invented casing).");
         Console.WriteLine("    2. If you made an architectural decision (why this shape, what was");

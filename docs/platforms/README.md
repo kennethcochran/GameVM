@@ -15,12 +15,12 @@ The hardware catalog is reference material: it stays in `docs/`. The **Capabilit
 
 ## Current implementation reality
 
-Only the **Atari 2600** backend is implemented today (see [`CONTEXT.md`](../../CONTEXT.md)). All other systems in `specs/` are researched hardware targets — not yet generating ROMs.
+Only the **Atari 2600** backend is implemented today. All other systems in `specs/` are researched hardware targets — not yet generating ROMs.
 
 ## Adding a platform
 
 1. Add/have a reference spec in `specs/`.
 2. Track the target's build as planned work in GitHub Issues.
-3. Implement the backend; update `CONTEXT.md` when it ships.
+3. Implement the backend; update this catalog when it ships.
 
 See [Compiler docs](../compiler/README.md) for how the pipeline produces platform binaries.
