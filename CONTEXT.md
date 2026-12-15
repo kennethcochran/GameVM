@@ -258,11 +258,40 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
   `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`,
   and `PascalProcedureRomTests.Compile_MixedCaseVariableProgram_StoresToOneSlot`.
-- **Known remaining gaps (not lowered yet):** parameterized
-  procedures (a declaration with a formal parameter list is not emitted as a
-  `MethodDeclaration`), expression-position function calls (the visitor's
-  `functionDesignator` shape loses the callee name in the transformer), `repeat`,
-  and `case` (both still become AST `Nop` in the visitor and are silently skipped).
+- **Parameterized callables lower end-to-end (value parameters).** A
+  declaration with a formal parameter list becomes a `MethodDeclaration`
+  whose children are one `FunctionParameter` per formal parameter (payload =
+  name pool offset, child = type) followed by the body Block; the HLIR
+  `FunctionDeclaration` carries the parameters as `Identifier` children
+  before the body, and a call evaluates every argument first, assigns the
+  values into the callee's parameter slots, then emits the `Call` (which
+  carries only the callee). Expression-position calls capture the
+  function-name result slot into a `__call_result_N` slot after the call.
+  Each parameter's storage slot is mangled with its declaring callable's
+  name (`__param$f$x`), so a parameter never shares storage with a
+  same-named global or another callable's parameter; body references
+  resolve through the transformer's identifier scopes (innermost
+  declaration wins, other declarations enter as identity entries).
+  Parameters and the result live in static slots, so a recursive call
+  would overwrite its caller's values: the semantic analyzer rejects
+  recursion with a loud diagnostic instead. A `var` (by-reference) or
+  procedural parameter likewise fails loudly in the visitor rather than
+  silently lowering as a value parameter. Regression-tested in
+  `PascalProcedureDeclarationTests.ParseToHlir_ParameterShadowingGlobal_GetsItsOwnSlot`
+  and the MAME scenarios for variable scope, function calls in
+  expressions, and Bug #008 (recursion).
+- **`for` loops lower with a signed head test and an equality exit.**
+  The final value is materialized once (`__for_end_N`); the head test
+  biases both the bound and the control variable by 32768 so the
+  unsigned carry branch decides signed order (negative bounds run),
+  and an equality test after the body exits on reaching the final
+  value before the step can wrap past it (`downto 0` finishes).
+  `not` in a condition is logical negation at any nesting depth: the
+  branch polarity flips per `not` instead of complementing a value
+  bitwise, so `not not a` branches on `a` itself.
+- **Known remaining gaps (not lowered yet):** by-reference (`var`) and
+  procedural parameters (loud diagnostic, above), and recursion (loud
+  diagnostic, above).
 
 ### Semantic Error Structure
 

@@ -43,6 +43,9 @@ Feature: Pascal Language Features
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 2a 85 80"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # Bump sets the global x to 42, so zero-page $80 must hold $2A:
+    # the declared body is reached by the call, not dropped.
+    And MAME execution output should contain "$80: 2A"
 

@@ -1649,6 +1649,149 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void DoubleNotConditionIsLogicalNegationTwice()
+    {
+        // `if not not a then x := 1` with a = 1 must run the then-arm:
+        // double logical negation is the operand's own truth, so the
+        // skip branch fires exactly when a is zero (BEQ). Handling only
+        // the outermost not and evaluating the inner one bitwise turns
+        // a = 1 into $FE — nonzero — so the skip branch fires and the
+        // assignment is skipped although the condition is true. Each
+        // not flips the branch polarity instead of complementing a
+        // value, so no BitwiseNot appears at any nesting depth; a
+        // triple not is a single negation again (skip on nonzero, BNE).
+        var mlir = CompilePascal(ConditionProgram("if not not a then x := 1;"), out var pool);
+        uint aOffset = pool.Intern("a");
+        int cmpIdx = FindCmpIndex(mlir, aOffset, 0);
+
+        var tripleMlir = CompilePascal(ConditionProgram("if not not not a then x := 1;"), out var triplePool);
+        int tripleCmpIdx = FindCmpIndex(tripleMlir, triplePool.Intern("a"), 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+                "nested not in a condition must not complement bitwise at any depth");
+            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
+                "the operand itself must be compared against zero");
+            if (cmpIdx >= 0 && cmpIdx + 2 < mlir.Count)
+                Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "double negation skips exactly when a is zero, so the branch is BEQ (Transition marker)");
+            Assert.That(FindKindIndex(tripleMlir, (byte)LlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+                "triple not must not complement bitwise either");
+            Assert.That(tripleCmpIdx, Is.GreaterThanOrEqualTo(0),
+                "the triple-not operand itself must be compared against zero");
+            if (tripleCmpIdx >= 0 && tripleCmpIdx + 1 < tripleMlir.Count)
+                Assert.That(tripleMlir.GetKind(tripleCmpIdx + 1),
+                    Is.EqualTo((byte)MlirInstructionKind.Branch),
+                    "triple negation skips exactly when a is nonzero, so the branch is BNE (no marker)");
+        }
+    }
+
+    [Test]
+    public void NotLessThanConditionBranchesOnOppositePolarity()
+    {
+        // `if not (a < b) then x := 1` runs the then-arm exactly when
+        // a >= b, so the skip branch fires when a < b. There is no
+        // branch-on-carry-clear marker: BCS (fire when a >= b) branches
+        // over an unconditional branch to the skip target. A comparison
+        // directly under a `not` chain keeps its comparison encoding
+        // with flipped polarity; it is not a nested comparison operand
+        // of a compound condition.
+        var mlir = CompilePascal(ConditionProgram("if not (a < b) then x := 1;"), out var pool);
+        uint aOffset = pool.Intern("a");
+        uint bOffset = pool.Intern("b");
+        uint xOffset = pool.Intern("x");
+        int cmpIdx = FindCmpIndex(mlir, aOffset, bOffset);
+        int assignIdx = FindAssign(mlir, xOffset, pool.Intern("1"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
+                "the comparison under not must keep its comparison encoding");
+            if (cmpIdx >= 0 && cmpIdx + 4 < mlir.Count)
+                Assert.That(KindSlice(mlir, cmpIdx, 5), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Bcs,
+                    (byte)MlirInstructionKind.Branch,
+                    (byte)MlirInstructionKind.Branch,
+                    (byte)MlirInstructionKind.Label,
+                }), "BCS branches over the unconditional skip branch when a >= b");
+            Assert.That(assignIdx, Is.GreaterThan(cmpIdx),
+                "the then-arm assignment follows the condition");
+        }
+    }
+
+    [Test]
+    public void NotCompoundValueConditionBranchesOnNonZero()
+    {
+        // `if not (a or b) then x := 1` skips the then-arm exactly
+        // when the or-result is nonzero (BNE, no Transition marker):
+        // the not flips the value condition's branch polarity instead
+        // of complementing the evaluated result.
+        var mlir = CompilePascal(ConditionProgram("if not (a or b) then x := 1;"), out var pool);
+        uint tmpOffset = pool.Intern("__tmp_0");
+        int orIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseOr);
+        int cmpIdx = FindCmpIndex(mlir, tmpOffset, 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(orIdx, Is.GreaterThanOrEqualTo(0),
+                "the or operand must be evaluated to a value");
+            Assert.That(cmpIdx, Is.GreaterThan(orIdx),
+                "the evaluated result must be compared against zero");
+            if (cmpIdx >= 0 && cmpIdx + 1 < mlir.Count)
+                Assert.That(mlir.GetKind(cmpIdx + 1),
+                    Is.EqualTo((byte)MlirInstructionKind.Branch),
+                    "the skip branch fires on nonzero (BNE), so no Transition marker precedes it");
+        }
+    }
+
+    [Test]
+    public void IfElseNotEqualConditionBranchesToElseWhenEqual()
+    {
+        // `if a <> b then x := 1 else x := 2` must reach the else-arm
+        // exactly when a = b: the branch to the else label is BEQ
+        // (Transition marker). The if/else form used to invert the
+        // comparison polarity, branching to the else-arm when a <> b —
+        // the then-arm's own condition — and falling into the then-arm
+        // when the values were equal.
+        var mlir = CompilePascal(ConditionProgram("if a <> b then x := 1 else x := 2;"), out var pool);
+        uint aOffset = pool.Intern("a");
+        uint bOffset = pool.Intern("b");
+        uint xOffset = pool.Intern("x");
+        int cmpIdx = FindCmpIndex(mlir, aOffset, bOffset);
+        int thenIdx = FindAssign(mlir, xOffset, pool.Intern("1"));
+        int elseIdx = FindAssign(mlir, xOffset, pool.Intern("2"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0), "the condition must emit a compare");
+            if (cmpIdx >= 0 && cmpIdx + 2 < mlir.Count)
+            {
+                Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "the else branch fires when a = b, so it is BEQ (Transition marker)");
+                int elseLabel = FindLabelAfter(mlir, thenIdx);
+                Assert.That(elseLabel, Is.GreaterThan(thenIdx),
+                    "the else-arm is labelled after the then-arm");
+                if (elseLabel >= 0)
+                    Assert.That(mlir.GetOperands(cmpIdx + 2)[0], Is.EqualTo(mlir.GetBlockId(elseLabel)),
+                        "the conditional branch must target the else-arm's block");
+            }
+            Assert.That(elseIdx, Is.GreaterThan(thenIdx),
+                "the else-arm assignment follows the then-arm");
+        }
+    }
+
+    [Test]
     public void WhileOrConditionIsEvaluatedNotCompared()
     {
         // The while loop head shares EmitConditionalBranch with the
@@ -1689,10 +1832,9 @@ public class HlirTreeToMlirTransformerTests
     public void IfElseOrConditionIsEvaluatedNotCompared()
     {
         // The if/else form must also evaluate the condition and test
-        // the result against zero. This test pins the evaluation only:
-        // the branch polarity of the if/else form is the arm-swap
-        // defect, owned by the branch-conditions redesign, and is
-        // deliberately not asserted here.
+        // the result against zero, branching to the else-arm exactly
+        // when the result is zero (BEQ, Transition marker) — the same
+        // polarity the no-else form uses to skip the then-arm.
         var mlir = CompilePascal(ConditionProgram("if (a or b) then x := 1 else x := 2;"), out var pool);
         uint aOffset = pool.Intern("a");
         uint bOffset = pool.Intern("b");
@@ -1712,6 +1854,13 @@ public class HlirTreeToMlirTransformerTests
                 "the condition's operands must never be compared against each other");
             Assert.That(cmpIdx, Is.GreaterThan(orIdx),
                 "the evaluated result must be compared against zero");
+            if (cmpIdx >= 0 && cmpIdx + 2 < mlir.Count)
+                Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "the else branch fires when the result is zero, so it is BEQ (Transition marker)");
             Assert.That(thenIdx, Is.GreaterThan(cmpIdx),
                 "the then-arm assignment follows the condition evaluation");
         }
@@ -2042,20 +2191,38 @@ public class HlirTreeToMlirTransformerTests
         // lowering read the HLIR children as [init, condition, body],
         // so it branched unconditionally past the final-value literal
         // and the body never reached the MLIR stream at all.
+        //
+        // The head test is a signed comparison: both sides are biased
+        // by 32768 (adding $8000 flips the sign bit, so unsigned order
+        // on the biased values is signed order on the originals), and
+        // the continue branch fires on carry-set (biased bound >=
+        // biased i). After the body, an equality test exits before
+        // the step when i has reached the final value, so the step
+        // never wraps past it.
         var mlir = CompilePascal(
             "program Test;\nvar i, x: Integer;\nbegin\n  x := 0;\n  for i := 1 to 10 do x := x + i;\nend.",
             out var pool);
         uint iOffset = pool.Intern("i");
+        uint xOffset = pool.Intern("x");
         uint oneOffset = pool.Intern("1");
         uint tenOffset = pool.Intern("10");
+        uint biasOffset = pool.Intern("32768");
         uint endOffset = pool.Intern("__for_end_0");
+        uint biasedEndOffset = pool.Intern("__for_end_biased_0");
 
         int initIdx = FindAssign(mlir, iOffset, oneOffset);
         int boundIdx = FindAssign(mlir, endOffset, tenOffset);
-        int cmpIdx = FindCmpIndex(mlir, endOffset, iOffset);
-        int bodyAddIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.Add);
-        int stepIdx = bodyAddIdx >= 0
-            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Add, bodyAddIdx + 1)
+        int boundBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, endOffset, biasOffset);
+        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
+        int cmpIdx = headBiasIdx >= 0
+            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp, headBiasIdx)
+            : -1;
+        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, xOffset, iOffset);
+        int equalityIdx = bodyAddIdx >= 0
+            ? FindCmpIndex(mlir, iOffset, endOffset, bodyAddIdx)
+            : -1;
+        int stepIdx = equalityIdx >= 0
+            ? FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, oneOffset, equalityIdx)
             : -1;
 
         using (Assert.EnterMultipleScope())
@@ -2064,29 +2231,41 @@ public class HlirTreeToMlirTransformerTests
                 "the initial value must be assigned to the control variable");
             Assert.That(boundIdx, Is.GreaterThan(initIdx),
                 "the final value must be materialized once, before the loop");
-            Assert.That(cmpIdx, Is.GreaterThan(boundIdx),
-                "the loop head must compare the bound against the control variable (continue while i <= 10)");
+            Assert.That(boundBiasIdx, Is.GreaterThan(boundIdx),
+                "the bound must be biased by 32768 once, before the loop, for the signed head test");
+            Assert.That(headBiasIdx, Is.GreaterThan(boundBiasIdx),
+                "the control variable must be biased by 32768 at the loop head");
+            Assert.That(cmpIdx, Is.GreaterThan(headBiasIdx),
+                "the loop head must compare the biased bound against the biased control variable");
             if (cmpIdx >= 0 && cmpIdx + 1 < mlir.Count)
+            {
+                Assert.That(mlir.GetOperands(cmpIdx)[0], Is.EqualTo(biasedEndOffset),
+                    "the head compare's left operand is the biased bound (continue while bound >= i, signed)");
                 Assert.That(mlir.GetKind(cmpIdx + 1), Is.EqualTo((byte)LlirInstructionKind.Bcs),
-                    "the continue branch fires on carry-set (bound >= i), so a Bcs marker follows the compare");
+                    "the continue branch fires on carry-set (biased bound >= biased i), so a Bcs marker follows the compare");
+            }
             Assert.That(bodyAddIdx, Is.GreaterThan(cmpIdx),
                 "the loop body (x + i) must be emitted after the loop-head test");
-            Assert.That(stepIdx, Is.GreaterThan(bodyAddIdx),
-                "the control variable must be stepped after the body");
-            if (stepIdx >= 0)
-            {
-                var stepOps = mlir.GetOperands(stepIdx);
-                Assert.That(stepOps[0], Is.EqualTo(iOffset), "the step adds to i");
-                Assert.That(stepOps[1], Is.EqualTo(oneOffset), "the step adds one");
-            }
+            Assert.That(equalityIdx, Is.GreaterThan(bodyAddIdx),
+                "after the body, the control variable must be tested against the final value");
+            if (equalityIdx >= 0 && equalityIdx + 2 < mlir.Count)
+                Assert.That(KindSlice(mlir, equalityIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "reaching the final value exits the loop (BEQ) before the step can wrap past it");
+            Assert.That(stepIdx, Is.GreaterThan(equalityIdx),
+                "the control variable must be stepped after the body and the equality exit");
         }
     }
 
     [Test]
     public void ForDowntoLoopStepsDownAndComparesVariableAgainstBound()
     {
-        // `for i := 5 downto 1 do x := x + i` continues while i >= 1,
-        // so the loop head compares Cmp(i, bound) and the step is a
+        // `for i := 5 downto 1 do x := x + i` continues while i >= 1
+        // (signed), so the loop head compares the biased control
+        // variable against the biased bound and the step is a
         // subtraction. The direction rides in the HLIR For payload; a
         // lowering that ignored it would count up forever.
         var mlir = CompilePascal(
@@ -2094,23 +2273,118 @@ public class HlirTreeToMlirTransformerTests
             out var pool);
         uint iOffset = pool.Intern("i");
         uint oneOffset = pool.Intern("1");
+        uint biasOffset = pool.Intern("32768");
         uint endOffset = pool.Intern("__for_end_0");
+        uint biasedEndOffset = pool.Intern("__for_end_biased_0");
 
-        int cmpIdx = FindCmpIndex(mlir, iOffset, endOffset);
-        int stepIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.Sub);
+        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
+        int cmpIdx = headBiasIdx >= 0
+            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp, headBiasIdx)
+            : -1;
+        int stepIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Sub, iOffset, oneOffset);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
-                "the downto loop head must compare the control variable against the bound (continue while i >= 1)");
+            Assert.That(headBiasIdx, Is.GreaterThanOrEqualTo(0),
+                "the control variable must be biased by 32768 at the loop head");
+            Assert.That(cmpIdx, Is.GreaterThan(headBiasIdx),
+                "the downto loop head must compare the biased control variable against the biased bound");
+            if (cmpIdx >= 0 && cmpIdx + 1 < mlir.Count)
+            {
+                Assert.That(mlir.GetOperands(cmpIdx)[1], Is.EqualTo(biasedEndOffset),
+                    "the head compare's right operand is the biased bound (continue while i >= bound, signed)");
+                Assert.That(mlir.GetKind(cmpIdx + 1), Is.EqualTo((byte)LlirInstructionKind.Bcs),
+                    "the continue branch fires on carry-set (biased i >= biased bound)");
+            }
             Assert.That(stepIdx, Is.GreaterThan(cmpIdx),
                 "the downto step must subtract after the body");
-            if (stepIdx >= 0)
-            {
-                var stepOps = mlir.GetOperands(stepIdx);
-                Assert.That(stepOps[0], Is.EqualTo(iOffset), "the step subtracts from i");
-                Assert.That(stepOps[1], Is.EqualTo(oneOffset), "the step subtracts one");
-            }
+            Assert.That(FindCmpIndex(mlir, iOffset, endOffset), Is.GreaterThan(cmpIdx),
+                "the equality exit compares the control variable against the final value after the body");
+        }
+    }
+
+    [Test]
+    public void ForDowntoZeroExitsBeforeSteppingPastZero()
+    {
+        // `for i := 1 downto 0 do x := x + 1` runs twice and finishes.
+        // Stepping after the zero iteration wraps i to 65535, which
+        // the unsigned head test still reads as >= 0, so the loop
+        // never exits. The equality exit after the body fires when i
+        // reaches the final value, before that step.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  x := 0;\n  for i := 1 downto 0 do x := x + 1;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint xOffset = pool.Intern("x");
+        uint oneOffset = pool.Intern("1");
+        uint endOffset = pool.Intern("__for_end_0");
+
+        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, xOffset, oneOffset);
+        int equalityIdx = bodyAddIdx >= 0
+            ? FindCmpIndex(mlir, iOffset, endOffset, bodyAddIdx)
+            : -1;
+        int stepIdx = equalityIdx >= 0
+            ? FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Sub, iOffset, oneOffset, equalityIdx)
+            : -1;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bodyAddIdx, Is.GreaterThanOrEqualTo(0),
+                "the loop body must be emitted");
+            Assert.That(equalityIdx, Is.GreaterThan(bodyAddIdx),
+                "after the body, i must be tested against the final value 0");
+            if (equalityIdx >= 0 && equalityIdx + 2 < mlir.Count)
+                Assert.That(KindSlice(mlir, equalityIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "i reaching 0 exits the loop (BEQ) instead of stepping to 65535");
+            Assert.That(stepIdx, Is.GreaterThan(equalityIdx),
+                "the downward step comes only after the equality exit");
+        }
+    }
+
+    [Test]
+    public void ForNegativeBoundsCompareSigned()
+    {
+        // `for i := -2 to 2 do x := x + 1` runs five times. The stored
+        // -2 is 65534, so an unsigned head test (bound 2 >= i 65534)
+        // is false at once and the body never runs. Biasing both
+        // sides by 32768 makes the unsigned carry test decide signed
+        // order: biased -2 is 32766, biased 2 is 32770.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  x := 0;\n  for i := -2 to 2 do x := x + 1;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint xOffset = pool.Intern("x");
+        uint oneOffset = pool.Intern("1");
+        uint biasOffset = pool.Intern("32768");
+        uint endOffset = pool.Intern("__for_end_0");
+        uint biasedEndOffset = pool.Intern("__for_end_biased_0");
+
+        int boundBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, endOffset, biasOffset);
+        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
+        int cmpIdx = headBiasIdx >= 0
+            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp, headBiasIdx)
+            : -1;
+        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, xOffset, oneOffset);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(boundBiasIdx, Is.GreaterThanOrEqualTo(0),
+                "the final value must be biased by 32768 before the loop");
+            Assert.That(headBiasIdx, Is.GreaterThan(boundBiasIdx),
+                "the control variable must be biased by 32768 at the loop head");
+            Assert.That(cmpIdx, Is.GreaterThan(headBiasIdx),
+                "the loop head must compare the biased values");
+            if (cmpIdx >= 0)
+                Assert.That(mlir.GetOperands(cmpIdx)[0], Is.EqualTo(biasedEndOffset),
+                    "the head compare reads the biased bound, not the raw final value");
+            Assert.That(bodyAddIdx, Is.GreaterThan(cmpIdx),
+                "the loop body must be emitted after the signed head test");
+            Assert.That(FindCmpIndex(mlir, endOffset, iOffset), Is.EqualTo(-1),
+                "the raw bound must never be compared unsigned against the raw control variable");
         }
     }
 
@@ -2195,11 +2469,28 @@ public class HlirTreeToMlirTransformerTests
         return kinds;
     }
 
-    private static int FindCmpIndex(InstList mlir, uint left, uint right)
+    private static int FindCmpIndex(InstList mlir, uint left, uint right) =>
+        FindCmpIndex(mlir, left, right, 0);
+
+    private static int FindCmpIndex(InstList mlir, uint left, uint right, int startAt)
     {
-        for (int i = 0; i < mlir.Count; i++)
+        for (int i = startAt; i < mlir.Count; i++)
         {
             if (mlir.GetKind(i) != (byte)LlirInstructionKind.Cmp) continue;
+            var ops = mlir.GetOperands(i);
+            if (ops.Length == 2 && ops[0] == left && ops[1] == right) return i;
+        }
+        return -1;
+    }
+
+    private static int FindBinaryOpIndex(InstList mlir, byte kind, uint left, uint right) =>
+        FindBinaryOpIndex(mlir, kind, left, right, 0);
+
+    private static int FindBinaryOpIndex(InstList mlir, byte kind, uint left, uint right, int startAt)
+    {
+        for (int i = startAt; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != kind) continue;
             var ops = mlir.GetOperands(i);
             if (ops.Length == 2 && ops[0] == left && ops[1] == right) return i;
         }

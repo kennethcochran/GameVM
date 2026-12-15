@@ -528,6 +528,75 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void ParseToHlir_ParameterShadowingGlobal_GetsItsOwnSlot()
+        {
+            // A parameter is a local of its callable: with a global x,
+            // F(x) must not share storage with that global, or calling
+            // F(2) overwrites the caller's x with the argument. Two
+            // callables' same-named parameters must not share either,
+            // or F calling G would clobber F's own x. The parameter
+            // identifier in the declaration and every reference in the
+            // body (read and assignment target, any case) name the
+            // parameter's own slot; the global keeps its name.
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "var x, result: Integer;\n" +
+                "function F(x: Integer): Integer;\n" +
+                "begin\n" +
+                "  X := X + 1;\n" +
+                "  F := X;\n" +
+                "end;\n" +
+                "function G(x: Integer): Integer;\n" +
+                "begin\n" +
+                "  G := x + 1;\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 9;\n" +
+                "  result := F(2) + G(3);\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+            var pool = frontend.StringPool!;
+            uint globalX = pool.Intern("x");
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            int fIdx = functions.First(i => pool.Resolve(hlir[i].Payload) == "f");
+            int gIdx = functions.First(i => pool.Resolve(hlir[i].Payload) == "g");
+            uint fParam = hlir[hlir.Children(fIdx)[0]].Payload;
+            uint gParam = hlir[hlir.Children(gIdx)[0]].Payload;
+            var fBody = Subtree(hlir, hlir.Children(fIdx)[^1]);
+            var gBody = Subtree(hlir, hlir.Children(gIdx)[^1]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "a parameter shadowing a global is ordinary Pascal and must be accepted");
+                Assert.That(fParam, Is.Not.EqualTo(globalX),
+                    "F's parameter x must not be the global x's slot");
+                Assert.That(gParam, Is.Not.EqualTo(globalX),
+                    "G's parameter x must not be the global x's slot");
+                Assert.That(gParam, Is.Not.EqualTo(fParam),
+                    "two callables' same-named parameters must not share a slot");
+                Assert.That(fBody.Count(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    hlir[i].Payload == fParam),
+                    Is.EqualTo(3),
+                    "the assignment target and both reads of X in F's body name F's parameter slot");
+                Assert.That(fBody.Any(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    hlir[i].Payload == globalX),
+                    Is.False,
+                    "no reference in F's body may name the global x");
+                Assert.That(gBody.Any(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    hlir[i].Payload == gParam),
+                    Is.True,
+                    "the read of x in G's body names G's parameter slot");
+            }
+        }
+
+        [Test]
         public void ParseToHlir_ProcedureBodyUsingUndeclaredVariable_ReportsUndefinedVariable()
         {
             var frontend = new PascalFrontend();

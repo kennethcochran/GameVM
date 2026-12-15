@@ -775,14 +775,14 @@ public sealed class HlirTreeToMlirTransformer
 
         if (elseIdx < 0)
         {
-            EmitConditionalBranch(tree, condIdx, builder, endLabel, invert: true);
+            EmitConditionalBranch(tree, condIdx, builder, endLabel, branchWhenTrue: false);
             ProcessNode(tree, thenIdx, builder);
             Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
         }
         else
         {
             uint elseLabel = CreateLabel("L_else");
-            EmitConditionalBranch(tree, condIdx, builder, elseLabel, invert: false);
+            EmitConditionalBranch(tree, condIdx, builder, elseLabel, branchWhenTrue: false);
             ProcessNode(tree, thenIdx, builder);
             Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(endLabel));
             Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, elseLabel);
@@ -803,7 +803,7 @@ public sealed class HlirTreeToMlirTransformer
         uint endLabelOffset = CreateLabel("L_while_end");
 
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
-        EmitConditionalBranch(tree, condIdx, builder, endLabelOffset, invert: true);
+        EmitConditionalBranch(tree, condIdx, builder, endLabelOffset, branchWhenTrue: false);
         ProcessNode(tree, bodyIdx, builder);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(loopLabelOffset));
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
@@ -815,7 +815,7 @@ public sealed class HlirTreeToMlirTransformer
         // (else)]. Each label is tested in source order with Cmp(selector,
         // label) + a Branch skipping the arm when the selector differs — the
         // '=' relation's skip branch is BNE, so no Transition marker, the
-        // same machinery `if x = n` uses with invert=true. Each arm ends in
+        // same machinery `if x = n` uses to skip its then-arm. Each arm ends in
         // an unconditional Branch to the shared end label. The else arm sits
         // in the fall-through position after the last test; with no else the
         // last skip branch lands on the end label itself.
@@ -1001,11 +1001,10 @@ public sealed class HlirTreeToMlirTransformer
 
         // The body runs before the first condition test — that ordering is
         // what distinguishes repeat from while. The back-edge fires while
-        // the exit condition is false (invert: true selects that polarity
-        // in EmitConditionalBranch), so the loop exits when it holds.
+        // the exit condition is false, so the loop exits when it holds.
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
         ProcessNode(tree, bodyIdx, builder);
-        EmitConditionalBranch(tree, condIdx, builder, loopLabelOffset, invert: true);
+        EmitConditionalBranch(tree, condIdx, builder, loopLabelOffset, branchWhenTrue: false);
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
@@ -1019,17 +1018,32 @@ public sealed class HlirTreeToMlirTransformer
     // move the bound. The slot is a named internal (`__for_end_N`), not
     // a `__tmp_` temp: a temp Assign only declares the accumulator's
     // current value, while this Assign must copy the final value (both
-    // bytes when it is wide) into storage the loop-head compare reads.
+    // bytes when it is wide) into storage the loop tests read.
     //
-    // The loop head branches INTO the body on carry-set and falls
-    // through to the exit: `to` continues while var <= final, which is
-    // final >= var, so it compares Cmp(final, var); `downto` continues
-    // while var >= final, so it compares Cmp(var, final). After a 6502
-    // CMP, carry is set exactly when left >= right, so the Bcs marker
-    // makes the following Branch fire exactly on the continue
-    // condition — the same encoding `<` conditions use, with the
-    // operands arranged so one carry branch decides it. There is no
-    // BCC encoding to branch on the exit condition directly.
+    // The head test is a signed comparison built from the one carry
+    // branch the encoding provides: after a 6502 CMP, carry is set
+    // exactly when left >= right unsigned, so the Bcs marker makes the
+    // following Branch fire exactly on the continue condition: `to`
+    // continues while the variable has not passed the bound, and
+    // `downto` while it has not dropped below it, with the compare
+    // operands arranged so carry-set means continue. Signed order
+    // comes from biasing both sides by 32768
+    // first: adding $8000 flips the sign bit, so unsigned order on
+    // the biased values is signed order on the originals (-2 biases
+    // to 32766, 2 to 32770). Without the bias a negative bound reads
+    // as a large unsigned value and `for i := -2 to 2` skips its body
+    // entirely. The bound is biased once before the loop
+    // (`__for_end_biased_N`); the control variable is biased at each
+    // head test, since the body and step change it.
+    //
+    // After the body, an equality test exits the loop when the
+    // control variable has reached the final value, before the step:
+    // stepping past the final value wraps at the extremes (`downto
+    // 0` would step to 65535, which the head test still accepts, and
+    // the loop would never finish; `to` the maximum wraps the same
+    // way). Equality is sign-agnostic, so it needs no bias. Pascal
+    // leaves the control variable undefined after the loop; leaving
+    // it at the final value is within that contract.
     private void ProcessFor(HlirTree tree, int idx, InstListBuilder builder)
     {
         var children = tree.Children(idx);
@@ -1075,26 +1089,41 @@ public sealed class HlirTreeToMlirTransformer
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, varOffset, initialSlot);
 
         uint finalSlot = EvaluateExpression(tree, finalIdx, builder, out _);
-        uint endOffset = _pool.Intern($"__for_end_{_forCounter++}");
+        int forIndex = _forCounter++;
+        uint endOffset = _pool.Intern($"__for_end_{forIndex}");
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, endOffset, finalSlot);
+        uint biasedEndOffset = _pool.Intern($"__for_end_biased_{forIndex}");
+        uint biasedEndTemp = EmitBiasedValue(endOffset, builder);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, biasedEndOffset, biasedEndTemp);
 
         uint loopLabelOffset = CreateLabel("L_for");
         uint bodyLabelOffset = CreateLabel("L_for_body");
         uint endLabelOffset = CreateLabel("L_for_end");
 
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
+        uint biasedVarTemp = EmitBiasedValue(varOffset, builder);
 #pragma warning disable S1135
         // TODO (MLIR-own-types): this Cmp and the Bcs marker below are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
 #pragma warning restore S1135
         if (downto)
-            Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, varOffset, endOffset);
+            Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, biasedVarTemp, biasedEndOffset);
         else
-            Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, endOffset, varOffset);
+            Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, biasedEndOffset, biasedVarTemp);
         Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(bodyLabelOffset));
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(endLabelOffset));
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, bodyLabelOffset);
         ProcessNode(tree, bodyIdx, builder);
+
+        // Exit on reaching the final value, before stepping past it
+        // (see the equality note above): Cmp(var, bound) with a
+        // Transition marker branches on equal (BEQ) to the end.
+#pragma warning disable S1135
+        // TODO (MLIR-own-types): this Cmp and the Transition marker below are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
+#pragma warning restore S1135
+        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, varOffset, endOffset);
+        Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
+        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(endLabelOffset));
 
         // Step the control variable by one through the ordinary
         // arithmetic shape (op, temp declaration, assign back), so the
@@ -1115,6 +1144,23 @@ public sealed class HlirTreeToMlirTransformer
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
+    // Biases a 16-bit value by 32768 into a fresh temp: adding $8000
+    // flips the sign bit, so unsigned comparison of biased values
+    // decides signed order of the originals. The wide literal makes
+    // the backend lower the Add as two byte pairs and record the
+    // temp at two slots, so a following compare reads both bytes.
+    private uint EmitBiasedValue(uint slot, InstListBuilder builder)
+    {
+        uint tempOffset = _pool.Intern(NewTemp());
+        uint biasOffset = _pool.Intern("32768");
+#pragma warning disable S1135
+        // TODO (MLIR-own-types): this Add is an LLIR kind borrowed into MLIR; give MLIR its own kind with language-level semantics instead of borrowing the LLIR value.
+#pragma warning restore S1135
+        Emit(builder, (byte)LlirInstructionKind.Add, InstructionFlag.None, slot, biasOffset);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+        return tempOffset;
+    }
+
     // The relational operators, by the payload char the frontend assigns
     // them ('!' is `<>`, 'L' is `<=`, 'G' is `>=`). A relational condition
     // keeps its comparison encoding; every other expression condition is
@@ -1122,12 +1168,24 @@ public sealed class HlirTreeToMlirTransformer
     private static bool IsComparisonOp(char op) =>
         op is '=' or '!' or '<' or '>' or 'L' or 'G';
 
-    private void EmitConditionalBranch(HlirTree tree, int condIdx, InstListBuilder builder, uint targetLabelOffset, bool invert)
+    // Emits a branch to the target taken exactly when the condition
+    // has the requested truth value. Every caller today branches on
+    // false: skip the then-arm, exit the while, repeat until true.
+    // the true polarity exists for `not`, which recurses into its
+    // operand with the polarity flipped instead of evaluating a
+    // complement. Validation runs once here, on the whole condition:
+    // the recursive core must not re-validate an operand as a fresh
+    // root, or a comparison under a `not` inside a compound condition
+    // would slip past the nested-comparison rejection
+    // ValidateBranchCondition enforces there.
+    private void EmitConditionalBranch(HlirTree tree, int condIdx, InstListBuilder builder, uint targetLabelOffset, bool branchWhenTrue)
     {
         ValidateBranchCondition(tree, condIdx);
+        EmitConditionalBranchCore(tree, condIdx, builder, targetLabelOffset, branchWhenTrue);
+    }
 
-        uint labelOffset = targetLabelOffset;
-
+    private void EmitConditionalBranchCore(HlirTree tree, int condIdx, InstListBuilder builder, uint labelOffset, bool branchWhenTrue)
+    {
         var condNode = tree[condIdx];
         switch ((HlirNodeKind)condNode.Kind)
         {
@@ -1141,44 +1199,67 @@ public sealed class HlirTreeToMlirTransformer
                         uint leftSlot = EvaluateExpression(tree, leftIdx, builder, out _);
                         uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
 
-                        // Emit Cmp(left, right) — sets Z flag for zero-test
 #pragma warning disable S1135
                         // TODO (MLIR-own-types): this Cmp, and the Transition and Bcs markers below, are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
 #pragma warning restore S1135
                         Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, leftSlot, rightSlot);
 
-                        // Polarity: emit Transition (→ BEQ) when the exit branch should
-                        // fire on Z=1 (x==0). `<>` → emit Transition (BEQ); `=` → no
-                        // Transition (BNE). invert merely selects skip/exit semantics.
-                        // `<` takes its own marker instead: after CMP, carry is set
-                        // exactly when left >= right, i.e. when `<` is false, so a
-                        // Bcs marker makes the following Branch skip exactly when
-                        // the condition fails. A Transition must not accompany it.
+                        // Polarity: Transition renders BEQ (fire on
+                        // equal), no marker renders BNE (fire on not
+                        // equal). `=` is true exactly when equal and
+                        // `<>` exactly when not, so the marker follows
+                        // from the op and the requested polarity. The
+                        // `>`, `<=` and `>=` relations have no branch
+                        // encoding yet and keep the `=` decision until
+                        // their encodings land (see the wide-compare
+                        // note in the backend). `<` takes the Bcs
+                        // marker instead: after CMP, carry is set
+                        // exactly when left >= right, i.e. when `<` is
+                        // false, so BCS branches exactly on false. For
+                        // the true polarity there is no BCC marker, so
+                        // BCS branches over an unconditional branch to
+                        // the target. A Transition must not accompany
+                        // the Bcs marker.
                         bool isLessThan = condNode.Payload == (uint)'<';
                         bool opIsNotEqual = condNode.Payload == (uint)'!';
-                        bool emitTransition = !isLessThan && opIsNotEqual == invert;
+                        bool emitTransition = !isLessThan && opIsNotEqual != branchWhenTrue;
 
                         if (emitTransition)
                             Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
-                        if (isLessThan)
+                        if (isLessThan && branchWhenTrue)
+                        {
+                            uint skipLabelOffset = CreateLabel("L_cond_skip");
                             Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
-                        Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
+                            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(skipLabelOffset));
+                            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
+                            Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, skipLabelOffset);
+                        }
+                        else
+                        {
+                            if (isLessThan)
+                                Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
+                            Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
+                        }
                     }
                 }
                 break;
 
             case HlirNodeKind.UnaryOp when (char)condNode.Payload == '!':
                 {
-                    // `not` as a condition is logical negation: the
-                    // branch fires exactly when the condition is false,
-                    // i.e. when the operand is nonzero. Evaluating it
+                    // `not` as a condition is logical negation:
+                    // branching on `not operand` with one polarity is
+                    // branching on the operand with the opposite, at
+                    // any nesting depth. Evaluating the operand
                     // through the expression lowering instead would
-                    // complement the operand bitwise — `not 1` is $FE,
-                    // still nonzero — so the zero test would never fire
-                    // and the then-arm would run although the condition
-                    // is false. Bitwise complement remains the value
-                    // semantics (`x := not y`); a condition's operand is
-                    // a Boolean, and Booleans here are 0/1, not 0/$FF.
+                    // complement it bitwise — `not 1` is $FE, still
+                    // nonzero — so a zero test on the complement
+                    // never fires and the then-arm runs although the
+                    // condition is false; handling only the outermost
+                    // `not` leaves `not not a` with exactly that
+                    // defect. Bitwise complement remains the value
+                    // semantics (`x := not y`); a condition's operand
+                    // is a Boolean, and Booleans here are 0/1, not
+                    // 0/$FF.
                     var children = tree.Children(condIdx);
                     if (children.Length < 1)
                     {
@@ -1193,8 +1274,7 @@ public sealed class HlirTreeToMlirTransformer
                                 [HlirKindKey] = nameof(HlirNodeKind.UnaryOp),
                             });
                     }
-                    uint operandSlot = EvaluateExpression(tree, ChildIndex(tree, condIdx, 0), builder, out _);
-                    EmitBranchOnNonZero(builder, operandSlot, labelOffset);
+                    EmitConditionalBranchCore(tree, ChildIndex(tree, condIdx, 0), builder, labelOffset, !branchWhenTrue);
                 }
                 break;
 
@@ -1207,29 +1287,23 @@ public sealed class HlirTreeToMlirTransformer
                     // it as a comparison instead would compare the operands
                     // against each other (for and/or).
                     uint resultSlot = EvaluateExpression(tree, condIdx, builder, out _);
-                    EmitBranchOnZero(builder, resultSlot, labelOffset);
+                    EmitBranchOnTruth(builder, resultSlot, labelOffset, branchWhenTrue);
                 }
                 break;
 
             case HlirNodeKind.Identifier:
                 // A bare identifier is a value condition over a single
-                // slot, so it takes the same fire-on-zero branch as an
-                // evaluated expression. Without the Transition marker the
-                // backend renders BNE and the branch fires exactly when
-                // the variable is nonzero — the inverse of the intended
-                // skip.
-                EmitBranchOnZero(builder, condNode.Payload, labelOffset);
+                // slot, so it takes the same zero test as an evaluated
+                // expression.
+                EmitBranchOnTruth(builder, condNode.Payload, labelOffset, branchWhenTrue);
                 break;
 
             case HlirNodeKind.LiteralBool:
                 {
-                    // The branch target always skips the then-arm (or jumps to
-                    // the else-arm), so it fires exactly when the literal is
-                    // false. The value is known at compile time and the branch
-                    // lowers to an unconditional jump, so no polarity (invert)
-                    // applies — unlike a comparison, there is no Cmp/BEQ/BNE
-                    // to flip.
-                    if (condNode.Payload == 0)
+                    // The value is known at compile time: branch
+                    // unconditionally exactly when the literal has the
+                    // requested truth value, and emit nothing otherwise.
+                    if ((condNode.Payload != 0) == branchWhenTrue)
                         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
                 }
                 break;
@@ -1237,6 +1311,14 @@ public sealed class HlirTreeToMlirTransformer
                 Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(labelOffset));
                 break;
         }
+    }
+
+    private void EmitBranchOnTruth(InstListBuilder builder, uint slot, uint labelOffset, bool branchWhenTrue)
+    {
+        if (branchWhenTrue)
+            EmitBranchOnNonZero(builder, slot, labelOffset);
+        else
+            EmitBranchOnZero(builder, slot, labelOffset);
     }
 
     // Two condition shapes have no correct lowering yet and must fail
@@ -1248,8 +1330,9 @@ public sealed class HlirTreeToMlirTransformer
     // the compound-condition path has not been verified end to end with
     // a materialized operand, so the rejection stays until the
     // comparisons-as-values slice lifts it deliberately. A comparison is
-    // supported as the condition's root, where EmitConditionalBranch
-    // gives it its comparison encoding.
+    // supported as the condition's root, or under a chain of `not`
+    // operators at the root, where EmitConditionalBranch gives it its
+    // comparison encoding with the polarity flipped per `not`.
     // A case selector has no correct lowering for div/mod either:
     // division has no lowering (ArithToMlirKind maps '/' to Sub), so
     // the dispatch would silently test a subtraction result. The check
@@ -1326,15 +1409,22 @@ public sealed class HlirTreeToMlirTransformer
                     $"condition at tree index {idx}: a nested comparison is not supported as a condition " +
                     $"operand yet, even though comparisons now materialize as 0/1 values — the compound-" +
                     $"condition path has not been verified end to end with a materialized operand. A " +
-                    $"comparison is supported as the whole condition only.",
+                    $"comparison is supported as the whole condition, or under a chain of `not` operators only.",
                     ErrorSeverity.Error,
                     ConditionOperatorContext(idx, op));
             }
         }
 
+        // A `not` at the root passes root status to its operand: the
+        // operand keeps the root encoding with flipped polarity, so a
+        // comparison under a `not` chain is supported. Every other
+        // operand position is nested and keeps the rejection.
+        bool childIsRoot = isConditionRoot
+            && (HlirNodeKind)node.Kind == HlirNodeKind.UnaryOp
+            && (char)node.Payload == '!';
         var children = tree.Children(idx);
         for (int i = 0; i < children.Length; i++)
-            ValidateConditionNode(tree, children[i], isConditionRoot: false);
+            ValidateConditionNode(tree, children[i], childIsRoot);
     }
 
     private static Dictionary<string, object?> ConditionOperatorContext(int idx, char op) =>
@@ -1348,8 +1438,7 @@ public sealed class HlirTreeToMlirTransformer
     // Branch to the target exactly when the slot holds zero, i.e. when a
     // value condition is false: Cmp against zero, then a Transition marker
     // so the backend renders the branch as BEQ (fire on Z set). The target
-    // is the skip/exit/else label in every caller, so this polarity does
-    // not depend on the caller's invert flag the way a comparison's does.
+    // is the skip/exit/else label in every caller.
     private void EmitBranchOnZero(InstListBuilder builder, uint slot, uint labelOffset)
     {
 #pragma warning disable S1135
@@ -1362,8 +1451,7 @@ public sealed class HlirTreeToMlirTransformer
 
     // Branch to the target exactly when the slot holds a nonzero value:
     // Cmp against zero with no marker, so the backend renders BNE (fire
-    // on Z clear). This is the fire-on-false branch for a `not`
-    // condition, whose operand being nonzero is what makes it false.
+    // on Z clear).
     private void EmitBranchOnNonZero(InstListBuilder builder, uint slot, uint labelOffset)
     {
 #pragma warning disable S1135

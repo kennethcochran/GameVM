@@ -165,3 +165,81 @@ Feature: Regression Tests
     # x counts to 100. i occupies $80-$81 (two slots, as in Bug #007),
     # which puts x's low byte at $82.
     And MAME execution output should contain "$82: 64"
+
+  Scenario: Parameter shadowing a global does not overwrite it
+    Given the following Pascal program:
+      """
+      program ParamScope;
+      var x, result: Integer;
+      function F(x: Integer): Integer;
+      begin
+          F := x;
+      end;
+      begin
+          x := 9;
+          result := F(2);
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # The parameter is F's own slot: the global x keeps 9 ($80) and
+    # result receives the argument value 2 ($81). Sharing one slot
+    # for both x's would leave $80 holding 2.
+    And MAME execution output should contain "$80: 09"
+    And MAME execution output should contain "$81: 02"
+
+  Scenario: For downto zero finishes instead of wrapping
+    Given the following Pascal program:
+      """
+      program DowntoZero;
+      var x, i: Integer;
+      begin
+          x := 0;
+          for i := 3 downto 0 do
+              x := x + 1;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # Four iterations (3, 2, 1, 0), so x = 4 at $80. Stepping past
+    # zero would wrap i to 65535 and the loop would never halt.
+    And MAME execution output should contain "$80: 04"
+
+  Scenario: For loop with negative bounds runs the body
+    Given the following Pascal program:
+      """
+      program NegativeBounds;
+      var x, i: Integer;
+      begin
+          x := 0;
+          for i := -2 to 2 do
+              x := x + 1;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # Five iterations (-2, -1, 0, 1, 2), so x = 5 at $80. An unsigned
+    # bound test reads -2 as 65534 and skips the body entirely.
+    And MAME execution output should contain "$80: 05"
+
+  Scenario: Double negation condition runs the then-arm
+    Given the following Pascal program:
+      """
+      program DoubleNot;
+      var x, a: Integer;
+      begin
+          a := 1;
+          x := 0;
+          if not not a then
+              x := 1;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # not not a with a = 1 is true, so x = 1 at $80. Complementing
+    # the inner not bitwise ($FE, still nonzero) would skip the arm.
+    And MAME execution output should contain "$80: 01"

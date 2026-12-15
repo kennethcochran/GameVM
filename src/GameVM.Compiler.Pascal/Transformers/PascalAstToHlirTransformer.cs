@@ -33,6 +33,18 @@ namespace GameVM.Compiler.Pascal.Transformers
         private readonly StringPool _pool = null!;
         private readonly HlirBuilder _builder = new();
         private readonly Dictionary<uint, uint> _constantValues = new();
+
+        // Identifier scopes, innermost callable last: source name ->
+        // storage slot pool offset. A formal parameter's slot is
+        // mangled with its declaring callable's name, so a parameter
+        // never shares storage with a same-named global or another
+        // callable's parameter (the backend allocates one slot per
+        // name). Other declarations (locals, constants, nested
+        // callables, the function result) enter as identity entries:
+        // they keep their own name's slot, and their presence stops
+        // an enclosing callable's parameter of the same name from
+        // capturing references that belong to the inner declaration.
+        private readonly List<Dictionary<string, uint>> _identifierScopes = new();
         private readonly SymbolTableBuilder _symbolBuilder = new();
         private readonly DeclarationContextBuilder _contextBuilder = new();
         private int _currentContextId;
@@ -49,6 +61,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                 return HlirTree.Empty;
 
             _constantValues.Clear();
+            _identifierScopes.Clear();
             _currentContextId = _contextBuilder.Add(0, 0, ContextKind.Module);
 
             int programIdx = FindProgramRoot(astTree);
@@ -117,6 +130,18 @@ namespace GameVM.Compiler.Pascal.Transformers
             // same name inside the body, exactly as the function result
             // variable does, or body reads would fold to the constant
             // instead of loading the argument the caller stored.
+            //
+            // Each parameter gets a slot mangled with the callable's
+            // name (`__param$f$x`): parameters are locals, and carrying
+            // only the source name would share storage with a
+            // same-named global (calling F(2) would overwrite the
+            // caller's x) and with every other callable's x. The `$`
+            // separators cannot appear in a Pascal identifier, so the
+            // mangled name never collides with a user variable. Body
+            // references resolve through the scope pushed below, so
+            // reads and assignment targets name the parameter slot.
+            string callableName = _pool.Resolve(astTree[fnIdx].Payload);
+            var scope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             var parameterHlir = new List<int>();
             for (int i = 0; i < fnChildren.Length - 1; i++)
             {
@@ -127,11 +152,25 @@ namespace GameVM.Compiler.Pascal.Transformers
                 else if (kind == PascalAstNodeKind.FunctionParameter)
                 {
                     uint paramOffset = astTree[childIdx].Payload;
-                    RemoveShadowedConstantByName(_pool.Resolve(paramOffset));
-                    parameterHlir.Add(_builder.Add((byte)HlirNodeKind.Identifier, 0, paramOffset, HlirPayloadKind.PoolOffset));
+                    string paramName = _pool.Resolve(paramOffset);
+                    RemoveShadowedConstantByName(paramName);
+                    uint slotOffset = _pool.Intern(
+                        $"__param${callableName.ToLowerInvariant()}${paramName.ToLowerInvariant()}");
+                    scope[paramName] = slotOffset;
+                    parameterHlir.Add(_builder.Add((byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
                 }
             }
-            int bodyHlir = BuildBlock(astTree, bodyIdx);
+            CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, scope);
+            _identifierScopes.Add(scope);
+            int bodyHlir;
+            try
+            {
+                bodyHlir = BuildBlock(astTree, bodyIdx);
+            }
+            finally
+            {
+                _identifierScopes.RemoveAt(_identifierScopes.Count - 1);
+            }
 
             if (!isProgramEntry)
             {
@@ -179,6 +218,76 @@ namespace GameVM.Compiler.Pascal.Transformers
                 _constantValues[pair.Key] = pair.Value;
 
             return functionHlir;
+        }
+
+        /// <summary>
+        /// Adds identity entries to a callable's identifier scope for
+        /// every other name it declares — local variables, constants,
+        /// nested callables, and the function result variable — so a
+        /// reference to one of those names resolves to its own slot
+        /// and is never captured by an enclosing callable's parameter
+        /// of the same name. Parameters already in the scope win: a
+        /// same-scope redeclaration is not legal Pascal, and the
+        /// parameter is the declaration the body was written against.
+        /// </summary>
+        private void CollectDeclarationShadows(
+            AstTree astTree, int fnIdx, int bodyIdx, bool isProgramEntry,
+            Dictionary<string, uint> scope)
+        {
+            if (!isProgramEntry &&
+                (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0)
+            {
+                AddShadow(scope, astTree[fnIdx].Payload);
+            }
+
+            var fnChildren = astTree.Children(fnIdx);
+            for (int i = 0; i < fnChildren.Length - 1; i++)
+                AddDeclarationShadow(astTree, fnChildren[i], scope);
+
+            var bodyChildren = astTree.Children(bodyIdx);
+            for (int i = 0; i < bodyChildren.Length; i++)
+                AddDeclarationShadow(astTree, bodyChildren[i], scope);
+        }
+
+        private void AddDeclarationShadow(AstTree astTree, int declIdx, Dictionary<string, uint> scope)
+        {
+            PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(declIdx);
+            if (kind == PascalAstNodeKind.MethodDeclaration)
+            {
+                AddShadow(scope, astTree[declIdx].Payload);
+                return;
+            }
+            if (kind != PascalAstNodeKind.VariableDeclaration &&
+                kind != PascalAstNodeKind.ConstantDefinition)
+                return;
+
+            var children = astTree.Children(declIdx);
+            if (children.Length > 0)
+                AddShadow(scope, astTree[children[0]].Payload);
+        }
+
+        private void AddShadow(Dictionary<string, uint> scope, uint nameOffset)
+        {
+            string name = _pool.Resolve(nameOffset);
+            if (name.Length > 0 && !scope.ContainsKey(name))
+                scope[name] = nameOffset;
+        }
+
+        /// <summary>Resolves an identifier reference to its storage
+        /// slot: the innermost scope declaring the name decides, so a
+        /// parameter reference names the parameter's mangled slot and
+        /// every other declared name keeps its own. A name no scope
+        /// declares (an undeclared variable the analyzer reports)
+        /// keeps its source offset.</summary>
+        private uint ResolveIdentifierSlot(uint nameOffset)
+        {
+            string name = _pool.Resolve(nameOffset);
+            for (int i = _identifierScopes.Count - 1; i >= 0; i--)
+            {
+                if (_identifierScopes[i].TryGetValue(name, out uint slotOffset))
+                    return slotOffset;
+            }
+            return nameOffset;
         }
 
         /// <summary>
@@ -678,7 +787,10 @@ namespace GameVM.Compiler.Pascal.Transformers
                         uint constOffset = _pool.Intern(constVal.ToString());
                         return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, constOffset, HlirPayloadKind.Immediate);
                     }
-                    return _builder.Add((byte)HlirNodeKind.Identifier, 0, node.Payload, HlirPayloadKind.PoolOffset);
+                    // A parameter reference names the parameter's own
+                    // (mangled) slot, never a same-named global's.
+                    return _builder.Add((byte)HlirNodeKind.Identifier, 0,
+                        ResolveIdentifierSlot(node.Payload), HlirPayloadKind.PoolOffset);
                 case PascalAstNodeKind.BinaryOp:
                     return BuildBinaryOp(astTree, exprIdx);
                 case PascalAstNodeKind.UnaryOp:

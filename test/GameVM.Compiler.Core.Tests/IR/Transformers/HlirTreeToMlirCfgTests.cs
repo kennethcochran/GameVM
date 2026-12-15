@@ -273,31 +273,34 @@ public class HlirTreeToMlirCfgTests
     {
         // An if/else lowers to a conditional branch to the else arm and
         // an unconditional jump to the end label. Only the conditional
-        // branch carries the Conditional flag.
+        // branch carries the Conditional flag. The condition is x <> 0,
+        // so the else branch fires when x = 0: BEQ, selected by the
+        // Transition marker after the compare.
         InstList mlir = TransformIfElse();
 
-        // Stream: Cmp, Branch, Assign, Branch, Label, Assign, Label.
+        // Stream: Cmp, Transition, Branch, Assign, Branch, Label, Assign, Label.
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(mlir.Count, Is.EqualTo(7));
+            Assert.That(mlir.Count, Is.EqualTo(8));
             Assert.That(mlir.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Cmp));
-            Assert.That(mlir.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Branch));
-            Assert.That(mlir.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Assign));
-            Assert.That(mlir.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch));
-            Assert.That(mlir.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Label));
-            Assert.That(mlir.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Assign));
-            Assert.That(mlir.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(mlir.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Transition));
+            Assert.That(mlir.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(mlir.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            Assert.That(mlir.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(mlir.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(mlir.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            Assert.That(mlir.GetKind(7), Is.EqualTo((byte)MlirInstructionKind.Label));
         }
         AssertAllAssigned(mlir);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(((InstructionFlag)mlir.GetFlags(1)).HasFlag(InstructionFlag.Conditional), Is.True,
+            Assert.That(((InstructionFlag)mlir.GetFlags(2)).HasFlag(InstructionFlag.Conditional), Is.True,
                 "the branch to the else arm must carry the Conditional flag");
-            Assert.That(((InstructionFlag)mlir.GetFlags(3)).HasFlag(InstructionFlag.Conditional), Is.False,
+            Assert.That(((InstructionFlag)mlir.GetFlags(4)).HasFlag(InstructionFlag.Conditional), Is.False,
                 "the jump to the end label must not carry the Conditional flag");
-            Assert.That((int)mlir.GetOperand(1, 0), Is.EqualTo(mlir.GetBlockId(4)),
+            Assert.That((int)mlir.GetOperand(2, 0), Is.EqualTo(mlir.GetBlockId(5)),
                 "the conditional branch must target the else block by Block ID");
-            Assert.That((int)mlir.GetOperand(3, 0), Is.EqualTo(mlir.GetBlockId(6)),
+            Assert.That((int)mlir.GetOperand(4, 0), Is.EqualTo(mlir.GetBlockId(7)),
                 "the end jump must target the end block by Block ID");
         }
     }
