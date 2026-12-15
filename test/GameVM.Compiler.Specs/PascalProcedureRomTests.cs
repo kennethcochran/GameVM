@@ -1330,4 +1330,58 @@ public class PascalProcedureRomTests
         Assert.That(skippedBetween, Is.True,
             "the skipped statement (LDA #2; STA $80) must lie between the JMP and its target");
     }
+
+    [Test]
+    public void ProgramJumpingToAnUndeclaredLabelFailsToCompile()
+    {
+        // Spec amendment (Kenneth, 2026-12-15): a goto to a label that
+        // was never declared fails compilation with a diagnostic
+        // naming the label. It must not compile cleanly with the goto
+        // dropped, and it must not emit a fallback jump.
+        var result = Compile(
+            "program Probe;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  goto 9;\n" +
+            "  x := 2;\n" +
+            "9: x := 3;\n" +
+            "end.");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Success, Is.False,
+                "a goto to an undeclared label must fail compilation, not silently succeed");
+            Assert.That(result.ErrorMessage, Does.Contain("Undeclared label '9'"));
+            Assert.That(result.Diagnostics, Is.Not.Null,
+                "the label diagnostic must surface as a structured diagnostic");
+            Assert.That(result.Diagnostics?.Errors[0].ErrorCode, Is.EqualTo("PAS0005"));
+        }
+    }
+
+    [Test]
+    public void ProgramJumpingToADeclaredButUndefinedLabelFailsToCompile()
+    {
+        // The declared-but-undefined case end to end: compilation
+        // fails with a diagnostic naming the label, rather than
+        // emitting a jump through the unresolved-label fallback.
+        var result = Compile(
+            "program Probe;\n" +
+            "label 9;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  x := 1;\n" +
+            "  goto 9;\n" +
+            "  x := 2;\n" +
+            "end.");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Success, Is.False,
+                "a goto to a declared but undefined label must fail compilation, not silently succeed");
+            Assert.That(result.ErrorMessage, Does.Contain("Undefined label '9'"));
+            Assert.That(result.Diagnostics, Is.Not.Null,
+                "the label diagnostic must surface as a structured diagnostic");
+            Assert.That(result.Diagnostics?.Errors[0].ErrorCode, Is.EqualTo("PAS0006"));
+        }
+    }
 }

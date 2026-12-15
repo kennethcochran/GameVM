@@ -272,4 +272,81 @@ public class PascalSemanticAnalyzerTests
         Assert.That(errors, Is.Empty,
             "F is a Boolean function — assigning true to its result is not a type mismatch, even though a global Integer f shares the name");
     }
+
+    [Test]
+    public void Analyze_GotoToUndeclaredLabel_ReportsError()
+    {
+        // Spec amendment (Kenneth, 2026-12-15): a goto naming a label
+        // that was never declared is a loud diagnostic, not a silent
+        // fall-through or a fallback jump. The label is defined here
+        // (`9:`) but never declared (`label 9;` is absent), which
+        // isolates the undeclared case from the undefined one. PAS0004
+        // is reserved by the named-types spec (PR #77) for an
+        // undeclared type name, so the label diagnostics take the next
+        // codes in the sequence.
+        var errors = Analyze(
+            "program Test;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  goto 9;\n" +
+            "  x := 2;\n" +
+            "9: x := 3;\n" +
+            "end.");
+
+        Assert.That(errors, Has.Length.EqualTo(1),
+            "a goto to a label that was never declared must be reported, not silently dropped");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors[0].Message, Does.Contain("Undeclared label '9'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0005"));
+        }
+    }
+
+    [Test]
+    public void Analyze_GotoToDeclaredButUndefinedLabel_ReportsError()
+    {
+        // The declared-but-undefined case: `label 9;` declares the
+        // label and `goto 9;` jumps to it, but no `9:` statement
+        // defines where it lands. That must be a loud diagnostic
+        // naming the label — never a jump through the backend's
+        // unresolved-label fallback.
+        var errors = Analyze(
+            "program Test;\n" +
+            "label 9;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  x := 1;\n" +
+            "  goto 9;\n" +
+            "  x := 2;\n" +
+            "end.");
+
+        Assert.That(errors, Has.Length.EqualTo(1),
+            "a goto to a declared label that is never defined must be reported, not silently dropped");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors[0].Message, Does.Contain("Undefined label '9'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0006"));
+        }
+    }
+
+    [Test]
+    public void Analyze_GotoToDeclaredAndDefinedLabel_NoErrors()
+    {
+        // Guard: a label that is both declared and defined, jumped to
+        // by a goto in the same procedure, is legal Pascal and must
+        // produce no label diagnostic.
+        var errors = Analyze(
+            "program Test;\n" +
+            "label 1;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  x := 1;\n" +
+            "  goto 1;\n" +
+            "  x := 2;\n" +
+            "1: x := 3;\n" +
+            "end.");
+
+        Assert.That(errors, Is.Empty,
+            "a goto to a declared and defined label is legal and must not be diagnosed");
+    }
 }
