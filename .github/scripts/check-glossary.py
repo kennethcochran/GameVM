@@ -39,6 +39,35 @@ def _heading_problem(number, level, text, state):
     return None
 
 
+def _content_problems(number, line, stripped):
+    """Problems with what a single line contains, heading aside."""
+    problems = []
+    if stripped.startswith(("```", "~~~")):
+        problems.append(
+            f"{number}: code fence — implementation detail does not belong in the glossary"
+        )
+    if _HEX.search(line):
+        problems.append(
+            f"{number}: hex byte value — implementation detail does not belong in the glossary"
+        )
+    if stripped.startswith("|") or _TABLE_SEPARATOR.match(stripped):
+        problems.append(f"{number}: table — terms are defined in prose, not tables")
+    return problems
+
+
+def _line_heading_problem(number, stripped, previous, state):
+    """The heading problem this line raises, if it is or underlines one."""
+    heading = _HEADING.match(stripped)
+    if heading:
+        return _heading_problem(number, len(heading.group(1)), heading.group(2), state)
+    if _SETEXT.match(stripped) and previous and not _TABLE_SEPARATOR.match(stripped):
+        # Text underlined with === or --- is a heading too; a --- after
+        # a blank line is only a thematic break.
+        level = 1 if stripped.startswith("=") else 2
+        return _heading_problem(number - 1, level, previous, state)
+    return None
+
+
 def check_lines(lines):
     """Return the list of glossary-format problems in these lines."""
     problems = []
@@ -46,30 +75,10 @@ def check_lines(lines):
     previous = ""
     for number, line in enumerate(lines, 1):
         stripped = line.strip()
-        if stripped.startswith(("```", "~~~")):
-            problems.append(
-                f"{number}: code fence — implementation detail does not belong in the glossary"
-            )
-        if _HEX.search(line):
-            problems.append(
-                f"{number}: hex byte value — implementation detail does not belong in the glossary"
-            )
-        if stripped.startswith("|") or _TABLE_SEPARATOR.match(stripped):
-            problems.append(f"{number}: table — terms are defined in prose, not tables")
-        heading = _HEADING.match(stripped)
-        if heading:
-            problem = _heading_problem(
-                number, len(heading.group(1)), heading.group(2), state
-            )
-            if problem:
-                problems.append(problem)
-        elif _SETEXT.match(stripped) and previous and not _TABLE_SEPARATOR.match(stripped):
-            # Text underlined with === or --- is a heading too; a --- after
-            # a blank line is only a thematic break.
-            level = 1 if stripped.startswith("=") else 2
-            problem = _heading_problem(number - 1, level, previous, state)
-            if problem:
-                problems.append(problem)
+        problems.extend(_content_problems(number, line, stripped))
+        problem = _line_heading_problem(number, stripped, previous, state)
+        if problem:
+            problems.append(problem)
         previous = stripped
 
     if not state["title"]:
