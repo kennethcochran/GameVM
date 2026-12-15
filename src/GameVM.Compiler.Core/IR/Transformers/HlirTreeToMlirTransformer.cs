@@ -28,7 +28,17 @@ public sealed class HlirTreeToMlirTransformer
     private int _labelCounter;
     private int _tempCounter;
     private int _forCounter;
+    private int _callCounter;
     private int _functionDepth;
+
+    // Callable signatures by name pool offset: the formal parameter
+    // slots of every FunctionDeclaration in the tree, collected before
+    // lowering so a call site can assign argument values to the
+    // callee's parameter slots. Parameters and the function result
+    // live in static zero-page slots (the backend allocates one slot
+    // per name), which is why recursion is rejected in the frontend:
+    // a recursive call would overwrite its caller's parameters.
+    private readonly Dictionary<uint, uint[]> _signatures = new();
 
     // Diagnostic-context keys shared by every GameVmException this
     // transformer throws: one declaration so the literals are not
@@ -63,6 +73,8 @@ public sealed class HlirTreeToMlirTransformer
         _labelCounter = 0;
         _tempCounter = 0;
         _forCounter = 0;
+        _callCounter = 0;
+        CollectSignatures(tree);
         _nextBlockId = 1;
         _blockIdByLabelOffset.Clear();
         _currentBlockId = 0;
@@ -74,6 +86,40 @@ public sealed class HlirTreeToMlirTransformer
         InstList list = builder.Build();
         ValidateBranchTargets(list);
         return list;
+    }
+
+    // Collects every callable's formal parameter slots from its
+    // FunctionDeclaration node (children: parameter Identifiers, then
+    // the body last). Two declarations of one name would share a label
+    // and parameter slots downstream, so a duplicate is malformed for
+    // this lowering and fails loudly instead of silently aliasing.
+    private void CollectSignatures(HlirTree tree)
+    {
+        _signatures.Clear();
+        for (int i = 0; i < tree.Count; i++)
+        {
+            var node = tree[i];
+            if ((HlirNodeKind)node.Kind != HlirNodeKind.FunctionDeclaration)
+                continue;
+            var children = tree.Children(i);
+            var parameters = new uint[Math.Max(0, children.Length - 1)];
+            for (int j = 0; j < parameters.Length; j++)
+                parameters[j] = tree[children[j]].Payload;
+            if (!_signatures.TryAdd(node.Payload, parameters))
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"HlirTreeToMlirTransformer found two declarations of callable " +
+                    $"'{_pool.Resolve(node.Payload)}' at tree index {i}; duplicate " +
+                    "callable names would share one label and one set of parameter slots.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        [TreeIndexKey] = i,
+                        [HlirKindKey] = nameof(HlirNodeKind.FunctionDeclaration),
+                    });
+            }
+        }
     }
 
     // Allocates the Block ID for a label the first time it is mentioned
@@ -228,7 +274,7 @@ public sealed class HlirTreeToMlirTransformer
                     _functionDepth++;
                     try
                     {
-                        ProcessNode(tree, ChildIndex(tree, idx, 0), builder);
+                        ProcessNode(tree, ChildIndex(tree, idx, bodyChildren.Length - 1), builder);
                     }
                     finally
                     {
@@ -382,12 +428,19 @@ public sealed class HlirTreeToMlirTransformer
 
             case HlirNodeKind.Call:
                 {
-                    string temp = NewTemp();
-                    uint tempOffset = _pool.Intern(temp);
+                    // The function result lives in the function-name slot
+                    // the body assigned. Capture it into its own named
+                    // slot after the call: a __tmp_ declaration would
+                    // name only the accumulator's low byte, silently
+                    // truncating a result above 255, while this Assign
+                    // copies both bytes when the result slot is wide.
+                    // Capturing also keeps the value stable if a later
+                    // operand evaluation calls the same function again.
                     ProcessCallStatement(tree, idx, builder);
-                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+                    uint resultOffset = _pool.Intern($"__call_result_{_callCounter++}");
+                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, resultOffset, node.Payload);
                     isImmediate = false;
-                    return tempOffset;
+                    return resultOffset;
                 }
 
             case HlirNodeKind.BinaryOp:
@@ -599,6 +652,16 @@ public sealed class HlirTreeToMlirTransformer
         return $"__tmp_{_tempCounter++}";
     }
 
+    // A call: evaluate every argument first, then assign the values to
+    // the callee's parameter slots, then Call. Evaluating all arguments
+    // before any parameter assignment keeps an argument that calls the
+    // same function (Add(Add(1, 2), 3)) from clobbering parameters the
+    // outer call has already stored. An argument that merely names a
+    // variable a parameter assignment would overwrite first (the swap
+    // shape G(b, a) into parameters (a, b)) is copied to its own slot
+    // before the assignments, for the same reason. The MLIR Call then
+    // carries only the callee: argument values are already in the
+    // parameter slots the body reads.
     private void ProcessCallStatement(HlirTree tree, int idx, InstListBuilder builder)
     {
         var children = tree.Children(idx);
@@ -610,12 +673,62 @@ public sealed class HlirTreeToMlirTransformer
             argSlots.Add(EvaluateExpression(tree, argIdx, builder, out _));
         }
 
-        var ops = new uint[1 + argSlots.Count];
-        ops[0] = funcOffset;
-        for (int i = 0; i < argSlots.Count; i++)
-            ops[i + 1] = argSlots[i];
+        if (!_signatures.TryGetValue(funcOffset, out uint[]? parameters))
+        {
+            if (argSlots.Count > 0)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"HlirTreeToMlirTransformer cannot pass {argSlots.Count} argument(s) to " +
+                    $"'{_pool.Resolve(funcOffset)}' at tree index {idx}: no declaration of " +
+                    "that callable is in the tree, so its parameter slots are unknown and " +
+                    "the arguments would be silently dropped.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        [TreeIndexKey] = idx,
+                        [HlirKindKey] = nameof(HlirNodeKind.Call),
+                    });
+            }
+            parameters = Array.Empty<uint>();
+        }
 
-        Emit(builder, (byte)MlirInstructionKind.Call, InstructionFlag.None, ops);
+        if (parameters.Length != argSlots.Count)
+        {
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"HlirTreeToMlirTransformer cannot call '{_pool.Resolve(funcOffset)}' with " +
+                $"{argSlots.Count} argument(s) at tree index {idx}: the declaration takes " +
+                $"{parameters.Length} parameter(s).",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    [TreeIndexKey] = idx,
+                    [HlirKindKey] = nameof(HlirNodeKind.Call),
+                });
+        }
+
+        for (int i = 0; i < argSlots.Count; i++)
+        {
+            string argName = _pool.Resolve(argSlots[i]);
+            bool overwrittenBeforeRead = false;
+            for (int j = 0; j < i; j++)
+            {
+                if (string.Equals(_pool.Resolve(parameters[j]), argName, StringComparison.OrdinalIgnoreCase))
+                    overwrittenBeforeRead = true;
+            }
+            if (overwrittenBeforeRead)
+            {
+                uint copyOffset = _pool.Intern($"__call_arg_{_callCounter++}");
+                Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, copyOffset, argSlots[i]);
+                argSlots[i] = copyOffset;
+            }
+        }
+
+        for (int i = 0; i < argSlots.Count; i++)
+            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, parameters[i], argSlots[i]);
+
+        Emit(builder, (byte)MlirInstructionKind.Call, InstructionFlag.None, funcOffset);
     }
 
     private void ProcessVariableDeclaration(HlirTree tree, int idx, InstListBuilder builder)

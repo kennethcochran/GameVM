@@ -134,7 +134,9 @@ Feature: Regression Tests
       """
     When I compile the program
     Then the compilation fails
-    And the error message contains "Undefined procedure 'recursive'"
+    # Parameters and the result live in static slots, so recursion is a
+    # loud diagnostic, not a silent overwrite of the caller's values.
+    And the error message contains "Recursive call to 'recursive' is not supported"
 
   Scenario: Bug #009 - ROM Size
     Given the following Pascal program:

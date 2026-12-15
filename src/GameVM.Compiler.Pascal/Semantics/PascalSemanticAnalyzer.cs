@@ -32,6 +32,12 @@ namespace GameVM.Compiler.Pascal.Semantics
         private readonly Dictionary<uint, string> _declaredTypes = new();
         private readonly HashSet<uint> _constants = new();
         private readonly HashSet<uint> _declaredProcedures = new();
+        /// <summary>Callables whose bodies are currently being walked,
+        /// innermost last. A call naming one of them is recursion: with
+        /// static parameter and result slots a recursive call overwrites
+        /// its caller's parameters, so it must be a loud diagnostic
+        /// (PAS0005), never a silent miscompile.</summary>
+        private readonly List<uint> _enclosingCallables = new();
         /// <summary>Declared variables indexed by name, case-insensitively:
         /// each entry maps a declared variable's name to its canonical pool
         /// offset (the offset the declaration interned). The index is the
@@ -48,6 +54,7 @@ namespace GameVM.Compiler.Pascal.Semantics
         private const string ErrorCodeUndefinedVariable = "PAS0001";
         private const string ErrorCodeTypeMismatch = "PAS0002";
         private const string ErrorCodeUndefinedProcedure = "PAS0003";
+        private const string ErrorCodeRecursiveCall = "PAS0005";
 
         public PascalSemanticAnalyzer(StringPool stringPool)
         {
@@ -65,6 +72,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             _declaredTypes.Clear();
             _constants.Clear();
             _declaredProcedures.Clear();
+            _enclosingCallables.Clear();
             _declaredVariableByName.Clear();
             _errors.Clear();
             _positions = positions ?? throw new ArgumentNullException(nameof(positions));
@@ -152,9 +160,10 @@ namespace GameVM.Compiler.Pascal.Semantics
         private void ProcessMethodDeclaration(AstTree astTree, int stmtIdx)
         {
             // The declaration makes the procedure callable from the enclosing
-            // scope (and recursively from its own body): register its name
-            // — the node payload is the lowercased name's pool offset —
-            // before walking the body.
+            // scope: register its name — the node payload is the
+            // lowercased name's pool offset — before walking the body. A
+            // call to it from inside its own body is recursion and is
+            // reported (PAS0005), not accepted.
             _declaredProcedures.Add(astTree[stmtIdx].Payload);
 
             // Declarations inside a callable are scoped to it: a
@@ -200,8 +209,16 @@ namespace GameVM.Compiler.Pascal.Semantics
             {
                 RegisterChildDeclaration(astTree, mChildren[i]);
             }
-            if (mChildren.Length > 0)
-                ProcessStatement(astTree, mChildren[mChildren.Length - 1]);
+            _enclosingCallables.Add(astTree[stmtIdx].Payload);
+            try
+            {
+                if (mChildren.Length > 0)
+                    ProcessStatement(astTree, mChildren[mChildren.Length - 1]);
+            }
+            finally
+            {
+                _enclosingCallables.RemoveAt(_enclosingCallables.Count - 1);
+            }
 
             _declaredVariables.Clear();
             _declaredVariables.UnionWith(savedVariables);
@@ -234,7 +251,15 @@ namespace GameVM.Compiler.Pascal.Semantics
 
             bool isBuiltInOutput = string.Equals(callee, "write", StringComparison.OrdinalIgnoreCase) ||
                                    string.Equals(callee, "writeln", StringComparison.OrdinalIgnoreCase);
-            if (!isBuiltInOutput && !_declaredProcedures.Contains(calleeOffset))
+            if (!isBuiltInOutput && _enclosingCallables.Contains(calleeOffset))
+            {
+                Report(stmtIdx,
+                    $"Recursive call to '{callee}' is not supported: parameters and the " +
+                    "function result live in static slots, so a recursive call would " +
+                    "overwrite its caller's values. Rewrite the recursion as a loop.",
+                    ErrorCodeRecursiveCall);
+            }
+            else if (!isBuiltInOutput && !_declaredProcedures.Contains(calleeOffset))
             {
                 Report(stmtIdx, $"Undefined procedure '{callee}'", ErrorCodeUndefinedProcedure);
             }
@@ -248,8 +273,31 @@ namespace GameVM.Compiler.Pascal.Semantics
             PascalAstNodeKind childKind = (PascalAstNodeKind)astTree.GetKind(childIdx);
             if (childKind == PascalAstNodeKind.VariableDeclaration)
                 RegisterDeclaration(astTree, childIdx);
+            else if (childKind == PascalAstNodeKind.FunctionParameter)
+                RegisterParameter(astTree, childIdx);
             else if (childKind == PascalAstNodeKind.ConstantDefinition)
                 RegisterConstant(astTree, childIdx);
+        }
+
+        /// <summary>Registers a formal parameter as a variable in the
+        /// callable's scope: the FunctionParameter payload is the name's
+        /// pool offset and its single child is the type, so the body can
+        /// read (and assign) the parameter like a local.</summary>
+        private void RegisterParameter(AstTree astTree, int paramIdx)
+        {
+            uint nameOffset = astTree[paramIdx].Payload;
+            _declaredVariables.Add(nameOffset);
+            string name = _pool.Resolve(nameOffset);
+            if (!string.IsNullOrEmpty(name))
+                _declaredVariableByName[name] = nameOffset;
+
+            var children = astTree.Children(paramIdx);
+            if (children.Length > 0)
+            {
+                string typeName = _pool.Resolve(astTree[children[0]].Payload);
+                if (!string.IsNullOrEmpty(typeName))
+                    _declaredTypes[nameOffset] = typeName;
+            }
         }
 
         private void ProcessBlock(AstTree astTree, int blockIdx)
@@ -488,7 +536,11 @@ namespace GameVM.Compiler.Pascal.Semantics
                         ProcessExpression(astTree, childIdx);
                     return;
                 case PascalAstNodeKind.MethodCall:
-                    // Method calls are structural — no semantic rules apply.
+                    // A function call in an expression takes the same
+                    // checks as a procedure call statement: the callee
+                    // must be declared, must not be an enclosing callable
+                    // (recursion), and its arguments are walked.
+                    ProcessMethodCall(astTree, exprIdx);
                     return;
                 default:
                     return;

@@ -111,14 +111,25 @@ namespace GameVM.Compiler.Pascal.Transformers
             // restore below returns the enclosing constant afterward.
             RemoveShadowedConstant(astTree, fnIdx, isProgramEntry);
 
-            // Pre-register constants and variable declarations declared in the
-            // method header so body expressions can reference them.
+            // Pre-register constants declared in the method header so body
+            // expressions can reference them, and collect the formal
+            // parameters: a parameter shadows an enclosing constant of the
+            // same name inside the body, exactly as the function result
+            // variable does, or body reads would fold to the constant
+            // instead of loading the argument the caller stored.
+            var parameterHlir = new List<int>();
             for (int i = 0; i < fnChildren.Length - 1; i++)
             {
                 int childIdx = fnChildren[i];
                 PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(childIdx);
                 if (kind == PascalAstNodeKind.ConstantDefinition)
                     RegisterConstant(astTree, childIdx);
+                else if (kind == PascalAstNodeKind.FunctionParameter)
+                {
+                    uint paramOffset = astTree[childIdx].Payload;
+                    RemoveShadowedConstantByName(_pool.Resolve(paramOffset));
+                    parameterHlir.Add(_builder.Add((byte)HlirNodeKind.Identifier, 0, paramOffset, HlirPayloadKind.PoolOffset));
+                }
             }
             int bodyHlir = BuildBlock(astTree, bodyIdx);
 
@@ -150,11 +161,18 @@ namespace GameVM.Compiler.Pascal.Transformers
                 PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(childIdx);
                 if (kind == PascalAstNodeKind.VariableDeclaration)
                     RegisterVariableSymbol(astTree, childIdx, parentCtx);
+                else if (kind == PascalAstNodeKind.FunctionParameter)
+                    RegisterParameterSymbol(astTree, childIdx, parentCtx);
                 else if (kind == PascalAstNodeKind.ConstantDefinition)
                     RegisterConstantSymbol(astTree, childIdx, parentCtx);
             }
 
-            int functionHlir = _builder.Add((byte)HlirNodeKind.FunctionDeclaration, 0, nameOffset, HlirPayloadKind.PoolOffset, bodyHlir);
+            // HLIR FunctionDeclaration children: the formal parameters as
+            // Identifiers, then the body last — the shape the MLIR
+            // transformer reads to assign argument values to parameter
+            // slots at each call site.
+            parameterHlir.Add(bodyHlir);
+            int functionHlir = _builder.Add((byte)HlirNodeKind.FunctionDeclaration, 0, nameOffset, HlirPayloadKind.PoolOffset, parameterHlir.ToArray());
 
             _constantValues.Clear();
             foreach (var pair in savedConstants)
@@ -182,9 +200,17 @@ namespace GameVM.Compiler.Pascal.Transformers
             if (isProgramEntry || (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) == 0)
                 return;
 
-            string fnName = _pool.Resolve(astTree[fnIdx].Payload);
+            RemoveShadowedConstantByName(_pool.Resolve(astTree[fnIdx].Payload));
+        }
+
+        /// <summary>Removes every enclosing constant with the given name
+        /// (case-insensitively, every case variant) from the constant map.
+        /// Shared by the function-result shadowing above and formal
+        /// parameters, which shadow enclosing constants the same way.</summary>
+        private void RemoveShadowedConstantByName(string name)
+        {
             List<uint> shadowed = _constantValues.Keys
-                .Where(key => string.Equals(_pool.Resolve(key), fnName, StringComparison.OrdinalIgnoreCase))
+                .Where(key => string.Equals(_pool.Resolve(key), name, StringComparison.OrdinalIgnoreCase))
                 .ToList();
             foreach (uint key in shadowed)
                 _constantValues.Remove(key);
@@ -290,6 +316,15 @@ namespace GameVM.Compiler.Pascal.Transformers
 
             uint nameOffset = astTree[children[0]].Payload;
             uint typeOffset = children.Length > 1 ? astTree[children[1]].Payload : 0;
+
+            _symbolBuilder.Add(nameOffset, SymbolKind.Variable, typeOffset, scopeId, 0, 0, 0, StorageClass.Local);
+        }
+
+        private void RegisterParameterSymbol(AstTree astTree, int paramIdx, uint scopeId)
+        {
+            uint nameOffset = astTree[paramIdx].Payload;
+            var children = astTree.Children(paramIdx);
+            uint typeOffset = children.Length > 0 ? astTree[children[0]].Payload : 0;
 
             _symbolBuilder.Add(nameOffset, SymbolKind.Variable, typeOffset, scopeId, 0, 0, 0, StorageClass.Local);
         }

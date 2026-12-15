@@ -152,7 +152,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                         break;
 
                     case MlirInstructionKind.Call:
-                        ProcessCall(inputSlab, i, builder, stringPool);
+                        ProcessCall(inputSlab, i, builder);
                         break;
 
                     case MlirInstructionKind.Return:
@@ -1093,27 +1093,27 @@ namespace GameVM.Compiler.Backend.Atari2600
                 });
         }
 
-        private void ProcessCall(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool)
+        private static void ProcessCall(InstList inputSlab, int instIdx, InstListBuilder builder)
         {
             ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
-            if (operands.Length < 1) return;
+            if (operands.Length != 1)
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"MidToLowLevelTransformer found a Call with {operands.Length} operands at MLIR index {instIdx}; " +
+                    "a Call carries only the callee, argument values belong in the callee's parameter slots.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        [SlabIndexKey] = instIdx,
+                    });
 
-            uint funcOffset = operands[0];
-
-            // The MLIR Call carries the argument slots after the callee
-            // (HlirTreeToMlirTransformer.ProcessCallStatement). The LLIR
-            // Call is a bare JSR to the callee's label, so each argument
-            // value must be loaded into the accumulator first — otherwise
-            // the argument vanishes from the ROM silently. This only
-            // materializes the values; assigning them to parameter slots
-            // is the parameter-passing slice's job, not this one's.
-            for (int i = 1; i < operands.Length; i++)
-                EmitLoadOperand(builder, stringPool, operands.Slice(i, 1));
-
-            // Function calls are emitted as single-operand Calls carrying the
-            // function's label pool-offset; the codegen resolves it to a ROM
-            // address via labelOffsets, exactly like Jump.
-            builder.Add((byte)LlirInstructionKind.Call, InstructionFlag.None, 0, funcOffset);
+            // Argument values are already in the callee's parameter slots:
+            // HlirTreeToMlirTransformer.ProcessCallStatement assigns them
+            // before the Call, which carries only the callee. The LLIR
+            // Call is a bare JSR to the function's label pool-offset; the
+            // codegen resolves it to a ROM address via labelOffsets,
+            // exactly like Jump.
+            builder.Add((byte)LlirInstructionKind.Call, InstructionFlag.None, 0, operands[0]);
         }
 
         /// <summary>

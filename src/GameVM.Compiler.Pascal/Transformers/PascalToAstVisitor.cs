@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using GameVM.Compiler.Pascal.Ast;
+using GameVM.Compiler.Core.Enums;
+using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR.Soa;
 using GameVM.Compiler.Pascal.ANTLR;
 using GameVM.Compiler.Core.IR.Buffers;
@@ -124,26 +126,24 @@ namespace GameVM.Compiler.Pascal.Transformers
                 var decl = pdp.procedureOrFunctionDeclaration();
                 if (decl == null)
                     continue;
-                // Slice scope: zero-argument procedure and function
-                // declarations. Parameterized declarations are not lowered
-                // yet (known gap, see CONTEXT.md); only parameterless
-                // declarations become MethodDeclarations. A function lowers
-                // through the same shape as a procedure — MethodDeclaration
-                // (payload = name pool offset, single child = the
-                // declaration's Block) — with the function name as the
-                // return target inside its body (see PascalSemanticAnalyzer).
+                // Procedure and function declarations become
+                // MethodDeclarations — payload = name pool offset,
+                // children = one FunctionParameter per formal parameter
+                // followed by the declaration's Block — with the function
+                // name as the return target inside its body (see
+                // PascalSemanticAnalyzer). Dropping a parameterized
+                // declaration here (the old behavior) left its call sites
+                // jumping to the reset entry.
                 var proc = decl.procedureDeclaration();
                 if (proc != null)
                 {
-                    if (proc.formalParameterList() != null)
-                        continue;
                     var procResult = VisitProcedureDeclaration(proc);
                     if (procResult is int pidx)
                         childIndices.Add(pidx);
                     continue;
                 }
                 var func = decl.functionDeclaration();
-                if (func == null || func.formalParameterList() != null)
+                if (func == null)
                     continue;
                 var funcResult = VisitFunctionDeclaration(func);
                 if (funcResult is int fidx)
@@ -161,40 +161,83 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         public override object VisitProcedureDeclaration(PascalParser.ProcedureDeclarationContext context)
         {
-            // procedureDeclaration: PROCEDURE identifier SEMI block (the
-            // formalParameterList case is filtered out by VisitBlock).
-            // Emit MethodDeclaration(payload = name pool offset, single
-            // child = the declaration's Block) — the shape
-            // PascalAstToHlirTransformer.ProcessFunction consumes for a
-            // callable: the Block carries the body's own const/var
-            // declarations plus its compound statement. Before this override
-            // existed, VisitBlock never visited the declaration part at all
-            // and every user procedure was silently dropped. No flags: a
+            // procedureDeclaration: PROCEDURE identifier
+            // (formalParameterList)? SEMI block. Emit
+            // MethodDeclaration(payload = name pool offset, children =
+            // FunctionParameters then the declaration's Block) — the
+            // shape PascalAstToHlirTransformer.ProcessFunction consumes
+            // for a callable: the Block carries the body's own const/var
+            // declarations plus its compound statement. No flags: a
             // procedure has no return value, so the analyzer must not
             // register its name as an assignable variable.
             uint nameOffset = InternIdentifier(context.identifier().GetText());
+            var children = FormalParameters(context.formalParameterList(), context.identifier().GetText());
             var blockResult = VisitBlock(context.block());
             int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
-            return Add((byte)PascalAstNodeKind.MethodDeclaration, 0, nameOffset, context.Start, blockIdx);
+            children.Add(blockIdx);
+            return Add((byte)PascalAstNodeKind.MethodDeclaration, 0, nameOffset, context.Start, children.ToArray());
         }
 
         public override object VisitFunctionDeclaration(PascalParser.FunctionDeclarationContext context)
         {
             // functionDeclaration: FUNCTION identifier (formalParameterList)?
-            // COLON resultType SEMI block (the formalParameterList case is
-            // filtered out by VisitBlock). Same MethodDeclaration shape as a
-            // procedure — payload = name pool offset, single child = the
-            // declaration's Block — so the HLIR transformer lowers it
-            // through the same ProcessFunction path with an implicit Return.
-            // The return type is not carried: caller-side return capture is
-            // a separate slice, and until then the return value stays in the
-            // function-name slot. The node carries the Function flag so the
-            // analyzer can tell it from a procedure: only a function name is
-            // assignable inside its own body.
+            // COLON resultType SEMI block. Same MethodDeclaration shape as a
+            // procedure — payload = name pool offset, children =
+            // FunctionParameters then the declaration's Block — so the HLIR
+            // transformer lowers it through the same ProcessFunction path
+            // with an implicit Return. The return type is not carried: the
+            // return value lives in the function-name slot, which the
+            // caller reads after the call. The node carries the Function
+            // flag so the analyzer can tell it from a procedure: only a
+            // function name is assignable inside its own body.
             uint nameOffset = InternIdentifier(context.identifier().GetText());
+            var children = FormalParameters(context.formalParameterList(), context.identifier().GetText());
             var blockResult = VisitBlock(context.block());
             int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
-            return Add((byte)PascalAstNodeKind.MethodDeclaration, (ushort)PascalAstNodeMarkers.Function, nameOffset, context.Start, blockIdx);
+            children.Add(blockIdx);
+            return Add((byte)PascalAstNodeKind.MethodDeclaration, (ushort)PascalAstNodeMarkers.Function, nameOffset, context.Start, children.ToArray());
+        }
+
+        /// <summary>
+        /// Lowers a formal parameter list to one FunctionParameter node per
+        /// parameter, in declaration order: payload = the parameter name's
+        /// pool offset, single child = a TypeDefinition carrying the type
+        /// name — the same name/type pairing a VariableDeclaration uses, so
+        /// the analyzer and transformer register parameters exactly like
+        /// local variables. Value parameters only: a VAR (by-reference) or
+        /// procedural parameter has no lowering yet, and silently treating
+        /// it as a value parameter would miscompile every call, so it
+        /// fails loudly here.
+        /// </summary>
+        private List<int> FormalParameters(PascalParser.FormalParameterListContext? parameterList, string callableName)
+        {
+            var parameters = new List<int>();
+            if (parameterList == null)
+                return parameters;
+
+            foreach (var section in parameterList.formalParameterSection())
+            {
+                if (section.VAR() != null || section.FUNCTION() != null || section.PROCEDURE() != null)
+                {
+                    throw new GameVmException(
+                        ErrorCode.UnhandledInstruction,
+                        $"PascalToAstVisitor has no lowering for a VAR or procedural " +
+                        $"parameter of '{callableName}'; only value parameters are supported, " +
+                        "and treating a by-reference parameter as a value parameter would " +
+                        "silently discard writes through it.",
+                        ErrorSeverity.Error);
+                }
+
+                var group = section.parameterGroup();
+                string typeText = group.typeIdentifier()?.GetText().ToLowerInvariant() ?? "integer";
+                foreach (var id in group.identifierList().identifier())
+                {
+                    uint nameOffset = _strings.Intern(id.GetText());
+                    int typeIdx = Add((byte)PascalAstNodeKind.TypeDefinition, 0, _strings.Intern(typeText), id.Start);
+                    parameters.Add(Add((byte)PascalAstNodeKind.FunctionParameter, 0, nameOffset, id.Start, typeIdx));
+                }
+            }
+            return parameters;
         }
 
         public override object VisitVariableDeclaration(PascalParser.VariableDeclarationContext context)

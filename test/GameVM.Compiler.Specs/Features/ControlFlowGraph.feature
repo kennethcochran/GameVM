@@ -23,5 +23,8 @@ Feature: Control flow graph construction
       end.
       """
     When I compile the program
-    Then control flow is compiled correctly
-    And the output binary should be 4096 bytes long
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # p := 6 * 6 * 6 = 216 = $D8. x occupies $80-$81 (Integer is two
+    # slots), which puts p's low byte at $82.
+    And MAME execution output should contain "$82: D8"

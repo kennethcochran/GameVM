@@ -64,7 +64,7 @@ public enum HlirNodeKind : byte
     /// <summary>Variable declaration: children [identifier, type]; type payload = pool offset of type name.</summary>
     VariableDeclaration = 12,
 
-    /// <summary>Function declaration: payload = name pool offset, children [function body].</summary>
+    /// <summary>Function declaration: payload = name pool offset, children [parameter Identifiers..., function body].</summary>
     FunctionDeclaration = 13,
 
     /// <summary>Expression statement: child [expression].</summary>

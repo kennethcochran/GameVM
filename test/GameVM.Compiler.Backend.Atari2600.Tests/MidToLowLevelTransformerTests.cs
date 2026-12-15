@@ -275,61 +275,46 @@ public class MidToLowLevelTransformerTests
     }
 
     [Test]
-    public void Transform_FunctionCallWithArguments_MaterializesArgumentsBeforeCall()
+    public void Transform_FunctionCallWithArgumentOperands_FailsLoudly()
     {
-        // Arrange: call Add(5, 3). Each argument value must be loaded
-        // into the accumulator before the JSR — a bare Call carries only
-        // the callee label, so an unloaded argument would vanish from
-        // the ROM silently.
+        // A Call carries only the callee: argument values are assigned
+        // to the callee's parameter slots before the Call by the HLIR
+        // lowering. Argument operands on the Call itself would be
+        // dropped silently by a bare JSR, so they are malformed MLIR
+        // and must fail loudly instead.
         uint functionId = (uint)"Add".GetHashCode();
         uint arg1 = _stringPool.Intern("5");
-        uint arg2 = _stringPool.Intern("3");
-        var mlir = BuildMlirCall(functionId, new[] { arg1, arg2 });
+        var mlir = BuildMlirCall(functionId, new[] { arg1 });
 
-        // Act
-        var result = _transformer.TransformSlab(mlir, _stringPool);
-
-        // Assert: Load 5, Load 3, then the Call.
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.Count, Is.EqualTo(3));
-            Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Load));
-            Assert.That(result.GetArgCount(0), Is.EqualTo(1));
-            Assert.That(result.GetOperand(0, 0), Is.EqualTo(5));
-            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Load));
-            Assert.That(result.GetArgCount(1), Is.EqualTo(1));
-            Assert.That(result.GetOperand(1, 0), Is.EqualTo(3));
-            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Call));
-        }
+        Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
     }
 
     [Test]
-    public void Transform_FunctionCallWithComputedArgument_StoresTempBeforeArgumentLoad()
+    public void Transform_FunctionCallWithComputedArgument_StoresParameterSlotBeforeCall()
     {
         // MLIR for: F(x + 1), as the HLIR lowering emits it: the computed
-        // argument lives in the accumulator after the Add, is assigned to
-        // __tmp_0, and the Call reads it. The Assign to __tmp_0 must store
-        // it to memory before the Call loads it — otherwise the load reads
-        // an unwritten address and the callee receives garbage instead of
-        // x + 1. x + 1 can reach 256, so the argument is a two-byte value
-        // (fix round 15): the wide Add stores both bytes into __tmp_0's
-        // two slots, and the Call loads the low byte.
+        // argument lives in the accumulator after the Add and is assigned
+        // to the callee's parameter slot, then a bare Call. The Assign
+        // must store both bytes (x + 1 can reach 256) before the Call,
+        // otherwise the callee reads an unwritten slot.
         uint functionId = (uint)"F".GetHashCode();
         uint xOffset = _stringPool.Intern("x");
         uint oneOffset = _stringPool.Intern("1");
+        uint paramOffset = _stringPool.Intern("n");
         uint tmpOffset = _stringPool.Intern("__tmp_0");
 
         var mlir = BuildMlirSlab(
             ((byte)LlirInstructionKind.Add, new uint[] { xOffset, oneOffset }),
             ((byte)MlirInstructionKind.Assign, new uint[] { tmpOffset, 0 }),
-            ((byte)MlirInstructionKind.Call, new uint[] { functionId, tmpOffset }));
+            ((byte)MlirInstructionKind.Assign, new uint[] { paramOffset, tmpOffset }),
+            ((byte)MlirInstructionKind.Call, new uint[] { functionId }));
         var result = _transformer.TransformSlab(mlir, _stringPool);
 
-        // Load x, Add 1, Store __tmp_0 low, Load 0, Add 0 with carry,
-        // Store __tmp_0 high, Load __tmp_0, Call F.
+        // Load x, Add 1, Store n low, Load 0, Add 0 with carry,
+        // Store n high, Call F.
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.Count, Is.EqualTo(8));
+            Assert.That(result.Count, Is.EqualTo(7));
             Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Load));
             Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Add));
             Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
@@ -338,15 +323,12 @@ public class MidToLowLevelTransformerTests
             Assert.That((InstructionFlag)result.GetFlags(4), Is.EqualTo(InstructionFlag.CarryIn),
                 "the argument's high byte is computed with the low pair's carry");
             Assert.That(result.GetKind(5), Is.EqualTo((byte)LlirInstructionKind.Store));
-            Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.Load));
-            Assert.That(result.GetKind(7), Is.EqualTo((byte)LlirInstructionKind.Call));
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.Call));
 
-            uint tmpAddr = result.GetOperands(2)[0];
-            Assert.That(tmpAddr, Is.GreaterThanOrEqualTo(0x80u), "__tmp_0 must have a zero-page address");
-            Assert.That(result.GetOperands(5)[0], Is.EqualTo(tmpAddr + 1),
-                "the argument's high byte stores in the temp's second slot");
-            Assert.That(result.GetOperands(6)[0], Is.EqualTo(tmpAddr),
-                "the Call must load the computed argument from the address the materializing store wrote");
+            uint paramAddr = result.GetOperands(2)[0];
+            Assert.That(paramAddr, Is.GreaterThanOrEqualTo(0x80u), "the parameter slot must have a zero-page address");
+            Assert.That(result.GetOperands(5)[0], Is.EqualTo(paramAddr + 1),
+                "the argument's high byte stores in the parameter slot's second byte");
         }
     }
 
