@@ -52,7 +52,7 @@ The shared store of interned identifiers that every pipeline stage references in
 A reference to an identifier in the **StringPool**. Identifiers travel as handles, never as raw strings, between stages.
 
 **Slot**:
-A numbered storage location for a value within a function, named by position rather than by variable name once past the **frontend**.
+A storage location for a value within a function.
 
 **Symbol table**:
 The record of every declared name in a program — what it is, its type, and where it is visible — shared across pipeline stages.
