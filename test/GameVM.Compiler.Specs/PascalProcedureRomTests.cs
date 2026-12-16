@@ -1370,6 +1370,40 @@ public class PascalProcedureRomTests
         "  if x < 5 then x := 1;\n" +
         "end.";
 
+    [Test]
+    public void SignedComparisonWithLongThenArmStaysWithinBranchRange()
+    {
+        // The wide signed compare emits two BCS instructions to the else
+        // label; the first must also skip the second, so a then arm at
+        // the old 127-byte relative-branch boundary pushed its
+        // displacement to 129 and the encoder rejected the program with
+        // BranchOutOfRange. The compare must reach the else block
+        // through a nearby target and an absolute jump instead.
+        string thenArm = string.Join("\n      ",
+            Enumerable.Repeat("x := 1;", 31));
+        string source =
+            "program Probe;\n" +
+            "var a, b, x: Integer;\n" +
+            "begin\n" +
+            "  a := 0;\n" +
+            "  b := 1;\n" +
+            "  if a < b then\n" +
+            "    begin\n" +
+            "      " + thenArm + "\n" +
+            "    end\n" +
+            "  else\n" +
+            "    x := 2;\n" +
+            "end.";
+
+        var result = Compile(source);
+
+        Assert.That(result.Success, Is.True,
+            "a signed comparison whose then arm sits at the relative-branch " +
+            "boundary must compile, not fail with BranchOutOfRange: " +
+            result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Empty);
+    }
+
     private const string EqualityProgram =
         "program Probe;\n" +
         "var x: Integer;\n" +
