@@ -2101,6 +2101,59 @@ public class HlirTreeToMlirTransformerTests
         }
     }
 
+    [Test]
+    public void IndexedAccessComputesBasePlusIndexTimesElementSize()
+    {
+        // Drive the real seam: Pascal source with an indexed access
+        // (a[i]) goes through the frontend to HLIR and then to MLIR.
+        // The indexed access must compute the address as base + index
+        // * element size: the product (index * element size) lowers to
+        // Multiply, the sum (base + product) lowers to Add, and no
+        // comparison may appear.
+        string source = "program Test;\n" +
+            "var a: array[1..10] of Integer;\n" +
+            "var i: Integer;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  i := 1;\n" +
+            "  x := a[i];\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        Assert.That(parsed.Hlir.Count, Is.GreaterThan(0), "frontend must produce HLIR");
+
+        // a[i] must not emit a BinaryOp with '[' as operator.
+        bool foundBracket = false;
+        for (int i = 0; i < parsed.Hlir.Count; i++)
+        {
+            HlirNode node = parsed.Hlir[i];
+            if ((HlirNodeKind)node.Kind == HlirNodeKind.BinaryOp && (char)node.Payload == '[')
+            {
+                foundBracket = true;
+                break;
+            }
+        }
+        Assert.That(foundBracket, Is.False,
+            "a[i] must not produce a BinaryOp with '[' as operator; it must compute base + index * element size");
+
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        // An indexed access is a value computation: no comparison.
+        Assert.That(FindKindIndex(result, (byte)LlirInstructionKind.Cmp), Is.EqualTo(-1),
+            "an indexed access must not lower to a comparison");
+
+        // '*' (index * element size) lowers to Multiply.
+        int mulIdx = FindKindIndex(result, 210);
+        Assert.That(mulIdx, Is.GreaterThanOrEqualTo(0),
+            "'*' (index * element size) must lower to Multiply, not a comparison");
+
+        // '+' (base + product) lowers to Add.
+        int addIdx = FindKindIndex(result, (byte)LlirInstructionKind.Add);
+        Assert.That(addIdx, Is.GreaterThanOrEqualTo(0),
+            "'+' (base plus the product) must lower to Add");
+    }
+
     private static int FindKindIndex(InstList mlir, byte kind) => FindKindIndex(mlir, kind, 0);
 
     private static int FindKindIndex(InstList mlir, byte kind, int startAt)
