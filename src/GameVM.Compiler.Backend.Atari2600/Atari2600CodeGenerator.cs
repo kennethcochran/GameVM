@@ -147,7 +147,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             }
 
             // Set up interrupt vectors at the end of ROM.
-            if (RomSize >= VectorBaseOffset + 4)
+            if (RomSize > VectorBaseOffset)
             {
                 Array.Clear(rom, VectorBaseOffset, 4);
                 rom[VectorBaseOffset]     = 0x00;         // IRQ vector low
