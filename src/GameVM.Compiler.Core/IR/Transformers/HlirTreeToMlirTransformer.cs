@@ -680,57 +680,69 @@ public sealed class HlirTreeToMlirTransformer
     // parameter slots the body reads.
     private void ProcessCallStatement(HlirTree tree, int idx, InstListBuilder builder)
     {
-        var children = tree.Children(idx);
         uint funcOffset = tree[idx].Payload;
+        var argSlots = EvaluateCallArguments(tree, idx, builder);
+        uint[] parameters = ResolveCallParameters(funcOffset, idx, argSlots.Count);
+        CopyArgumentsOverwrittenBeforeRead(argSlots, parameters, builder);
+
+        for (int i = 0; i < argSlots.Count; i++)
+            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, parameters[i], argSlots[i]);
+
+        Emit(builder, (byte)MlirInstructionKind.Call, InstructionFlag.None, funcOffset);
+    }
+
+    private List<uint> EvaluateCallArguments(HlirTree tree, int idx, InstListBuilder builder)
+    {
+        var children = tree.Children(idx);
         var argSlots = new List<uint>();
         for (int i = 0; i < children.Length; i++)
         {
             int argIdx = ChildIndex(tree, idx, i);
             uint argSlot = EvaluateExpression(tree, argIdx, builder, out _);
             if (_pool.Resolve(argSlot).StartsWith("__tmp_", StringComparison.Ordinal))
-            {
-                uint copyOffset = _pool.Intern($"__call_arg_{_callCounter++}");
-                Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, copyOffset, argSlot);
-                argSlot = copyOffset;
-            }
+                argSlot = CopyToCallArgumentSlot(argSlot, builder);
             argSlots.Add(argSlot);
         }
+        return argSlots;
+    }
 
+    private uint[] ResolveCallParameters(uint funcOffset, int idx, int argumentCount)
+    {
         if (!_signatures.TryGetValue(funcOffset, out uint[]? parameters))
         {
-            if (argSlots.Count > 0)
-            {
-                throw new GameVmException(
-                    ErrorCode.UnhandledInstruction,
-                    $"HlirTreeToMlirTransformer cannot pass {argSlots.Count} argument(s) to " +
+            if (argumentCount > 0)
+                throw CallShapeError(idx,
+                    $"HlirTreeToMlirTransformer cannot pass {argumentCount} argument(s) to " +
                     $"'{_pool.Resolve(funcOffset)}' at tree index {idx}: no declaration of " +
                     "that callable is in the tree, so its parameter slots are unknown and " +
-                    "the arguments would be silently dropped.",
-                    ErrorSeverity.Error,
-                    new Dictionary<string, object?>
-                    {
-                        [TreeIndexKey] = idx,
-                        [HlirKindKey] = nameof(HlirNodeKind.Call),
-                    });
-            }
-            parameters = Array.Empty<uint>();
+                    "the arguments would be silently dropped.");
+            return Array.Empty<uint>();
         }
 
-        if (parameters.Length != argSlots.Count)
-        {
-            throw new GameVmException(
-                ErrorCode.UnhandledInstruction,
+        if (parameters.Length != argumentCount)
+            throw CallShapeError(idx,
                 $"HlirTreeToMlirTransformer cannot call '{_pool.Resolve(funcOffset)}' with " +
-                $"{argSlots.Count} argument(s) at tree index {idx}: the declaration takes " +
-                $"{parameters.Length} parameter(s).",
-                ErrorSeverity.Error,
-                new Dictionary<string, object?>
-                {
-                    [TreeIndexKey] = idx,
-                    [HlirKindKey] = nameof(HlirNodeKind.Call),
-                });
-        }
+                $"{argumentCount} argument(s) at tree index {idx}: the declaration takes " +
+                $"{parameters.Length} parameter(s).");
+        return parameters;
+    }
 
+    private static GameVmException CallShapeError(int idx, string message)
+    {
+        return new GameVmException(
+            ErrorCode.UnhandledInstruction,
+            message,
+            ErrorSeverity.Error,
+            new Dictionary<string, object?>
+            {
+                [TreeIndexKey] = idx,
+                [HlirKindKey] = nameof(HlirNodeKind.Call),
+            });
+    }
+
+    private void CopyArgumentsOverwrittenBeforeRead(
+        List<uint> argSlots, uint[] parameters, InstListBuilder builder)
+    {
         for (int i = 0; i < argSlots.Count; i++)
         {
             string argName = _pool.Resolve(argSlots[i]);
@@ -741,17 +753,15 @@ public sealed class HlirTreeToMlirTransformer
                     overwrittenBeforeRead = true;
             }
             if (overwrittenBeforeRead)
-            {
-                uint copyOffset = _pool.Intern($"__call_arg_{_callCounter++}");
-                Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, copyOffset, argSlots[i]);
-                argSlots[i] = copyOffset;
-            }
+                argSlots[i] = CopyToCallArgumentSlot(argSlots[i], builder);
         }
+    }
 
-        for (int i = 0; i < argSlots.Count; i++)
-            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, parameters[i], argSlots[i]);
-
-        Emit(builder, (byte)MlirInstructionKind.Call, InstructionFlag.None, funcOffset);
+    private uint CopyToCallArgumentSlot(uint argSlot, InstListBuilder builder)
+    {
+        uint copyOffset = _pool.Intern($"__call_arg_{_callCounter++}");
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, copyOffset, argSlot);
+        return copyOffset;
     }
 
     private void ProcessVariableDeclaration(HlirTree tree, int idx, InstListBuilder builder)
