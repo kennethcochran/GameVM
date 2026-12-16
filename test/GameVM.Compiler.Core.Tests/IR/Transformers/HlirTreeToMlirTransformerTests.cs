@@ -1141,23 +1141,26 @@ public class HlirTreeToMlirTransformerTests
         }), "the '=' baseline this test compares against must be Cmp + Branch + Assign + Label");
 
         byte[] stream = IfKindStream('<');
-        Assert.That(stream.Length, Is.GreaterThanOrEqualTo(4),
-            "'<' must lower to at least Cmp + Branch + Assign + Label");
-        // Relational operands are biased by 32768 first (signed order:
-        // the carry test alone decides unsigned order, so -5 read as
-        // 65531); the compare reads the biased temps.
-        Assert.That(stream[0], Is.EqualTo((byte)LlirInstructionKind.Add),
-            "'<' must bias its operands before comparing");
-        Assert.That(stream, Does.Contain((byte)LlirInstructionKind.Cmp),
-            "'<' must compare the biased operands");
-        Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Branch),
-            "'<' must emit a conditional Branch");
-        Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Assign),
-            "'<' must keep the then-arm assignment after the branch");
-        Assert.That(stream, Is.Not.EqualTo(equalStream),
-            "'<' must not lower like '='");
-        Assert.That(stream, Is.Not.EqualTo(notEqualStream),
-            "'<' must not lower like '<>'");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stream.Length, Is.GreaterThanOrEqualTo(4),
+                "'<' must lower to at least Cmp + Branch + Assign + Label");
+            // Relational operands are biased by 32768 first (signed order:
+            // the carry test alone decides unsigned order, so -5 read as
+            // 65531); the compare reads the biased temps.
+            Assert.That(stream[0], Is.EqualTo((byte)LlirInstructionKind.Add),
+                "'<' must bias its operands before comparing");
+            Assert.That(stream, Does.Contain((byte)LlirInstructionKind.Cmp),
+                "'<' must compare the biased operands");
+            Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Branch),
+                "'<' must emit a conditional Branch");
+            Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Assign),
+                "'<' must keep the then-arm assignment after the branch");
+            Assert.That(stream, Is.Not.EqualTo(equalStream),
+                "'<' must not lower like '='");
+            Assert.That(stream, Is.Not.EqualTo(notEqualStream),
+                "'<' must not lower like '<>'");
+        }
     }
 
     [Test]
