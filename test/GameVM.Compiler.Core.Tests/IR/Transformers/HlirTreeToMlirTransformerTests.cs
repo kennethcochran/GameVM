@@ -2417,8 +2417,10 @@ public class HlirTreeToMlirTransformerTests
         uint biasOffset = pool.Intern("32768");
         uint endOffset = pool.Intern("__for_end_0");
         uint biasedEndOffset = pool.Intern("__for_end_biased_0");
+        uint initialOffset = pool.Intern("__for_initial_0");
 
-        int initIdx = FindAssign(mlir, iOffset, oneOffset);
+        int initialCaptureIdx = FindAssign(mlir, initialOffset, oneOffset);
+        int initIdx = FindAssign(mlir, iOffset, initialOffset);
         int boundIdx = FindAssign(mlir, endOffset, tenOffset);
         int boundBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, endOffset, biasOffset);
         int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
@@ -2435,10 +2437,12 @@ public class HlirTreeToMlirTransformerTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(initIdx, Is.GreaterThanOrEqualTo(0),
-                "the initial value must be assigned to the control variable");
-            Assert.That(boundIdx, Is.GreaterThan(initIdx),
+            Assert.That(initialCaptureIdx, Is.GreaterThanOrEqualTo(0),
+                "the initial value must be captured before the control variable is written");
+            Assert.That(boundIdx, Is.GreaterThan(initialCaptureIdx),
                 "the final value must be materialized once, before the loop");
+            Assert.That(initIdx, Is.GreaterThan(boundIdx),
+                "the control variable is assigned only after both bounds are captured, so a bound reading it keeps its pre-loop value");
             Assert.That(boundBiasIdx, Is.GreaterThan(boundIdx),
                 "the bound must be biased by 32768 once, before the loop, for the signed head test");
             Assert.That(headBiasIdx, Is.GreaterThan(boundBiasIdx),
@@ -2465,6 +2469,35 @@ public class HlirTreeToMlirTransformerTests
                 }), "reaching the final value exits the loop (BEQ) before the step can wrap past it");
             Assert.That(stepIdx, Is.GreaterThan(equalityIdx),
                 "the control variable must be stepped after the body and the equality exit");
+        }
+    }
+
+    [Test]
+    public void ForLoopCapturesVariableBoundBeforeAssigningControlVariable()
+    {
+        // `i := 3; for i := 1 to i do ...` runs three times: the final
+        // expression reads the control variable's pre-loop value, so the
+        // bound must be captured before the initial value overwrites i.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  i := 3;\n  for i := 1 to i do x := x + 1;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint oneOffset = pool.Intern("1");
+        uint initialOffset = pool.Intern("__for_initial_0");
+        uint endOffset = pool.Intern("__for_end_0");
+
+        int initialCaptureIdx = FindAssign(mlir, initialOffset, oneOffset);
+        int boundIdx = FindAssign(mlir, endOffset, iOffset);
+        int initIdx = FindAssign(mlir, iOffset, initialOffset);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initialCaptureIdx, Is.GreaterThanOrEqualTo(0),
+                "the initial value must be captured in its own slot");
+            Assert.That(boundIdx, Is.GreaterThan(initialCaptureIdx),
+                "the final value is captured after the initial value, in evaluation order");
+            Assert.That(initIdx, Is.GreaterThan(boundIdx),
+                "the control variable is written only after the bound reading it is captured");
         }
     }
 

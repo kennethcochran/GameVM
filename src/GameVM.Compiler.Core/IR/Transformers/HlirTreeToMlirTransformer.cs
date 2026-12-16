@@ -1136,13 +1136,21 @@ public sealed class HlirTreeToMlirTransformer
         }
         uint varOffset = varNode.Payload;
 
+        // Capture both bounds into their own slots, in evaluation
+        // order, before writing the control variable: a bound that
+        // reads the control variable (`for i := 1 to i`) must see its
+        // pre-loop value, and an initial expression returning a live
+        // variable slot must keep its value even if evaluating the
+        // final expression changes that slot.
+        int forIndex = _forCounter++;
         uint initialSlot = EvaluateExpression(tree, initialIdx, builder, out _);
-        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, varOffset, initialSlot);
+        uint initialOffset = _pool.Intern($"__for_initial_{forIndex}");
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, initialOffset, initialSlot);
 
         uint finalSlot = EvaluateExpression(tree, finalIdx, builder, out _);
-        int forIndex = _forCounter++;
         uint endOffset = _pool.Intern($"__for_end_{forIndex}");
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, endOffset, finalSlot);
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, varOffset, initialOffset);
         uint biasedEndOffset = _pool.Intern($"__for_end_biased_{forIndex}");
         uint biasedEndTemp = EmitBiasedValue(endOffset, builder);
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, biasedEndOffset, biasedEndTemp);
