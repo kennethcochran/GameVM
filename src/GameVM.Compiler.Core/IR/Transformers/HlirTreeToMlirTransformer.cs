@@ -670,7 +670,12 @@ public sealed class HlirTreeToMlirTransformer
     // outer call has already stored. An argument that merely names a
     // variable a parameter assignment would overwrite first (the swap
     // shape G(b, a) into parameters (a, b)) is copied to its own slot
-    // before the assignments, for the same reason. The MLIR Call then
+    // before the assignments, for the same reason. A computed argument
+    // is a __tmp_ accumulator value, so it is copied to its own slot
+    // immediately after evaluation: by parameter-assignment time the
+    // accumulator holds only the last argument, and every earlier
+    // computed argument would silently read that value instead. The
+    // MLIR Call then
     // carries only the callee: argument values are already in the
     // parameter slots the body reads.
     private void ProcessCallStatement(HlirTree tree, int idx, InstListBuilder builder)
@@ -681,7 +686,14 @@ public sealed class HlirTreeToMlirTransformer
         for (int i = 0; i < children.Length; i++)
         {
             int argIdx = ChildIndex(tree, idx, i);
-            argSlots.Add(EvaluateExpression(tree, argIdx, builder, out _));
+            uint argSlot = EvaluateExpression(tree, argIdx, builder, out _);
+            if (_pool.Resolve(argSlot).StartsWith("__tmp_", StringComparison.Ordinal))
+            {
+                uint copyOffset = _pool.Intern($"__call_arg_{_callCounter++}");
+                Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, copyOffset, argSlot);
+                argSlot = copyOffset;
+            }
+            argSlots.Add(argSlot);
         }
 
         if (!_signatures.TryGetValue(funcOffset, out uint[]? parameters))

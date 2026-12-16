@@ -1294,6 +1294,51 @@ public class PascalProcedureRomTests
         "  until x = 3;\n" +
         "end.";
 
+    [Test]
+    public void Compile_CallWithComputedArguments_CopiesEachArgumentBeforeNextRuns()
+    {
+        // Both arguments are computed one-byte temps backed by the
+        // accumulator. If the parameter assigns read the temps directly,
+        // the first parameter receives the second argument's value (the
+        // accumulator holds only `not b` by then): a silent miscompile.
+        // Each computed argument must be copied to its own slot as soon
+        // as it is evaluated, and the parameter assigns read those slots.
+        const string program =
+            "program Probe;\n" +
+            "var a, b, x: Integer;\n" +
+            "procedure P(p, q: Integer);\n" +
+            "begin\n" +
+            "  x := p;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  a := 12;\n" +
+            "  b := 10;\n" +
+            "  P(not a, not b);\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(program);
+        var mlir = new HlirTreeToMlirTransformer(frontend.StringPool!)
+            .Transform(parsed.Hlir);
+
+        uint pOffset = frontend.StringPool!.Intern("__param$p$p");
+        uint qOffset = frontend.StringPool!.Intern("__param$p$q");
+        var parameterSources = new List<string>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if ((MlirInstructionKind)mlir.GetKind(i) != MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            if (ops.Length >= 2 && (ops[0] == pOffset || ops[0] == qOffset))
+                parameterSources.Add(frontend.StringPool!.Resolve(ops[1]));
+        }
+
+        Assert.That(parameterSources, Has.Count.EqualTo(2),
+            "both parameters are assigned at the call site");
+        Assert.That(parameterSources,
+            Has.All.StartsWith("__call_arg_"),
+            "parameter assigns must read per-argument slots copied at evaluation time, not accumulator temps");
+    }
+
     private const string WhileLoopProgram =
         "program Probe;\n" +
         "var x: Integer;\n" +
