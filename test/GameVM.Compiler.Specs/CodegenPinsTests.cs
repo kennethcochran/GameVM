@@ -184,7 +184,11 @@ public class CodegenPinsTests
     public void Compile_LessThanAbove255_ComparesHighByteFirst()
     {
         var rom = Compile("program Probe;\nvar x, y: Integer;\nbegin\n  x := 256;\n  if x < 1 then\n    y := 1;\nend.");
-        AssertContainsSequence(rom, "A9 00 85 80 A9 01 85 81 A5 81 C9 00 D0 06 A5 80 C9 01 B0 06 B0 04 A9 01 85 82");
+        // After storing 256 in both bytes, the signed less-than bias
+        // adds 32768 to each operand into its own temp pair (adding
+        // $8000 flips the sign bit), then the wide compare decides
+        // high byte first and guards the then-arm assignment.
+        AssertContainsSequence(rom, "A9 00 85 80 A9 01 85 81 A5 80 18 69 00 85 83 A5 81 69 80 85 84 A9 01 18 69 00 85 85 A9 00 69 80 85 86 A5 84 C5 86 D0 06 A5 83 C5 85 B0 06 B0 04 A9 01 85 82");
     }
 
     [Test]

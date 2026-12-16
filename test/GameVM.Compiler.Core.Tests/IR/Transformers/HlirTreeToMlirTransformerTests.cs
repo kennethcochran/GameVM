@@ -1143,8 +1143,13 @@ public class HlirTreeToMlirTransformerTests
         byte[] stream = IfKindStream('<');
         Assert.That(stream.Length, Is.GreaterThanOrEqualTo(4),
             "'<' must lower to at least Cmp + Branch + Assign + Label");
-        Assert.That(stream[0], Is.EqualTo((byte)LlirInstructionKind.Cmp),
-            "'<' must start with a compare");
+        // Relational operands are biased by 32768 first (signed order:
+        // the carry test alone decides unsigned order, so -5 read as
+        // 65531); the compare reads the biased temps.
+        Assert.That(stream[0], Is.EqualTo((byte)LlirInstructionKind.Add),
+            "'<' must bias its operands before comparing");
+        Assert.That(stream, Does.Contain((byte)LlirInstructionKind.Cmp),
+            "'<' must compare the biased operands");
         Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Branch),
             "'<' must emit a conditional Branch");
         Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Assign),
@@ -1292,16 +1297,23 @@ public class HlirTreeToMlirTransformerTests
         char op, byte markerKind, bool branchOnTrue, bool swapOperands)
     {
         // Every comparison in value position lowers to the same shape:
-        // Cmp, an optional polarity marker, a conditional Branch to one
-        // arm, each arm loading its literal and declaring the result
-        // temp, an unconditional Branch over the target arm, the end
-        // label, and the store into x. The branch must sit immediately
-        // after the Cmp (and marker), or the MLIR-to-LLIR lowering reads
-        // it as an unconditional jump.
+        // for a relational op, both operands biased by 32768 first
+        // (signed order — the carry encoding alone decides unsigned
+        // order, so -5 read as 65531); then Cmp, an optional polarity
+        // marker, a conditional Branch to one arm, each arm loading its
+        // literal and declaring the result temp, an unconditional
+        // Branch over the target arm, the end label, and the store
+        // into x. Equality is sign-agnostic and skips the bias. The
+        // branch must sit immediately after the Cmp (and marker), or
+        // the MLIR-to-LLIR lowering reads it as an unconditional jump.
         uint xOffset = _pool.Intern("x");
         uint yOffset = _pool.Intern("y");
         uint zOffset = _pool.Intern("z");
         uint tmpOffset = _pool.Intern("__tmp_0");
+        bool relational = op is '<' or '>' or 'L' or 'G';
+        uint biasedY = _pool.Intern("__tmp_1");
+        uint biasedZ = _pool.Intern("__tmp_2");
+        uint biasOffset = _pool.Intern("32768");
         uint armLabelOffset = _pool.Intern(branchOnTrue ? "L_cmp_true_0" : "L_cmp_false_0");
         uint endLabelOffset = _pool.Intern("L_cmp_end_1");
         uint zeroOffset = _pool.Intern("0");
@@ -1311,13 +1323,37 @@ public class HlirTreeToMlirTransformerTests
         int i = 0;
         using (Assert.EnterMultipleScope())
         {
+            if (relational)
+            {
+                // Each operand is biased into its own temp first; those
+                // biased temps are what the compare below reads.
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Add),
+                    $"'{op}' must bias the left operand first");
+                Assert.That(result.GetOperands(i)[0], Is.EqualTo(yOffset));
+                Assert.That(result.GetOperands(i)[1], Is.EqualTo(biasOffset));
+                i++;
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign));
+                Assert.That(result.GetOperands(i)[0], Is.EqualTo(biasedY));
+                i++;
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Add),
+                    $"'{op}' must bias the right operand");
+                Assert.That(result.GetOperands(i)[0], Is.EqualTo(zOffset));
+                Assert.That(result.GetOperands(i)[1], Is.EqualTo(biasOffset));
+                i++;
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign));
+                Assert.That(result.GetOperands(i)[0], Is.EqualTo(biasedZ));
+                i++;
+            }
+
             Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Cmp),
-                $"'{op}' must start with a compare");
+                $"'{op}' must compare after any bias");
             var cmpOps = result.GetOperands(i);
             Assert.That(cmpOps.Length, Is.EqualTo(2));
-            Assert.That(cmpOps[0], Is.EqualTo(swapOperands ? zOffset : yOffset),
+            uint leftOperand = relational ? biasedY : yOffset;
+            uint rightOperand = relational ? biasedZ : zOffset;
+            Assert.That(cmpOps[0], Is.EqualTo(swapOperands ? rightOperand : leftOperand),
                 $"'{op}' Cmp left operand");
-            Assert.That(cmpOps[1], Is.EqualTo(swapOperands ? yOffset : zOffset),
+            Assert.That(cmpOps[1], Is.EqualTo(swapOperands ? leftOperand : rightOperand),
                 $"'{op}' Cmp right operand");
             i++;
 
@@ -1702,10 +1738,10 @@ public class HlirTreeToMlirTransformerTests
         // with flipped polarity; it is not a nested comparison operand
         // of a compound condition.
         var mlir = CompilePascal(ConditionProgram("if not (a < b) then x := 1;"), out var pool);
-        uint aOffset = pool.Intern("a");
-        uint bOffset = pool.Intern("b");
         uint xOffset = pool.Intern("x");
-        int cmpIdx = FindCmpIndex(mlir, aOffset, bOffset);
+        // Relational operands are biased by 32768 first, for signed
+        // order; the compare reads the biased temps, not the raw pair.
+        int cmpIdx = FindCmpIndex(mlir, pool.Intern("__tmp_0"), pool.Intern("__tmp_1"));
         int assignIdx = FindAssign(mlir, xOffset, pool.Intern("1"));
 
         using (Assert.EnterMultipleScope())
@@ -1766,40 +1802,80 @@ public class HlirTreeToMlirTransformerTests
             (byte)MlirInstructionKind.Label,
         };
 
-        // (statement, compare operands swapped, expected kind slice
-        // from the Cmp). The skip branch fires when the statement's
-        // condition is false in every row.
-        (string Statement, bool Swapped, byte[] Slice)[] cases =
+        // (statement, compare operands swapped, relational, expected
+        // kind slice from the Cmp). The skip branch fires when the
+        // statement's condition is false in every row. Relational rows
+        // compare the operands biased by 32768 (__tmp_0 for a, __tmp_1
+        // for b) so the carry test decides signed order; equality is
+        // sign-agnostic and compares a and b raw.
+        (string Statement, bool Swapped, bool Relational, byte[] Slice)[] cases =
         {
-            ("if a = b then x := 1;", false, directBne),
-            ("if not (a = b) then x := 1;", false, directBeq),
-            ("if a <> b then x := 1;", false, directBeq),
-            ("if not (a <> b) then x := 1;", false, directBne),
-            ("if a < b then x := 1;", false, directBcs),
-            ("if not (a < b) then x := 1;", false, skipOver),
-            ("if a > b then x := 1;", true, directBcs),
-            ("if not (a > b) then x := 1;", true, skipOver),
-            ("if a <= b then x := 1;", true, skipOver),
-            ("if not (a <= b) then x := 1;", true, directBcs),
-            ("if a >= b then x := 1;", false, skipOver),
-            ("if not (a >= b) then x := 1;", false, directBcs),
+            ("if a = b then x := 1;", false, false, directBne),
+            ("if not (a = b) then x := 1;", false, false, directBeq),
+            ("if a <> b then x := 1;", false, false, directBeq),
+            ("if not (a <> b) then x := 1;", false, false, directBne),
+            ("if a < b then x := 1;", false, true, directBcs),
+            ("if not (a < b) then x := 1;", false, true, skipOver),
+            ("if a > b then x := 1;", true, true, directBcs),
+            ("if not (a > b) then x := 1;", true, true, skipOver),
+            ("if a <= b then x := 1;", true, true, skipOver),
+            ("if not (a <= b) then x := 1;", true, true, directBcs),
+            ("if a >= b then x := 1;", false, true, skipOver),
+            ("if not (a >= b) then x := 1;", false, true, directBcs),
         };
 
         using (Assert.EnterMultipleScope())
         {
-            foreach (var (statement, swapped, slice) in cases)
+            foreach (var (statement, swapped, relational, slice) in cases)
             {
                 var mlir = CompilePascal(ConditionProgram(statement), out var pool);
-                uint aOffset = pool.Intern("a");
-                uint bOffset = pool.Intern("b");
+                uint leftOffset = relational ? pool.Intern("__tmp_0") : pool.Intern("a");
+                uint rightOffset = relational ? pool.Intern("__tmp_1") : pool.Intern("b");
                 int cmpIdx = swapped
-                    ? FindCmpIndex(mlir, bOffset, aOffset)
-                    : FindCmpIndex(mlir, aOffset, bOffset);
+                    ? FindCmpIndex(mlir, rightOffset, leftOffset)
+                    : FindCmpIndex(mlir, leftOffset, rightOffset);
                 Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
-                    $"{statement} must emit Cmp({(swapped ? "b, a" : "a, b")})");
+                    $"{statement} must emit the {(relational ? "biased" : "raw")} compare");
                 if (cmpIdx >= 0)
                     Assert.That(KindSlice(mlir, cmpIdx, slice.Length), Is.EqualTo(slice),
                         $"{statement} skip branch must fire exactly when its condition is false");
+            }
+        }
+    }
+
+    [Test]
+    public void RelationalComparisonsBiasBothOperandsForSignedOrder()
+    {
+        // `Integer` is signed, but the carry encoding decides unsigned
+        // order: with a = -5 (stored 65531) and b = 3, `if a > b`
+        // ran its then-arm and `x := a < b` materialized 0. Biasing
+        // both operands by 32768 (adding $8000 flips the sign bit, as
+        // the `for` head test does) makes unsigned order on the
+        // biased values signed order on the originals, in condition
+        // position and in value position alike. The raw operands must
+        // never be compared against each other for a relational op.
+        foreach (string statement in new[] { "if a > b then x := 1;", "x := a < b;" })
+        {
+            var mlir = CompilePascal(ConditionProgram(statement), out var pool);
+            uint aOffset = pool.Intern("a");
+            uint bOffset = pool.Intern("b");
+            uint biasOffset = pool.Intern("32768");
+            int leftBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, aOffset, biasOffset);
+            int rightBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, bOffset, biasOffset);
+            int cmpIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(leftBiasIdx, Is.GreaterThanOrEqualTo(0),
+                    $"{statement} must bias the left operand by 32768");
+                Assert.That(rightBiasIdx, Is.GreaterThan(leftBiasIdx),
+                    $"{statement} must bias the right operand by 32768");
+                Assert.That(cmpIdx, Is.GreaterThan(rightBiasIdx),
+                    $"{statement} must compare only after both operands are biased");
+                Assert.That(FindCmpIndex(mlir, aOffset, bOffset), Is.EqualTo(-1),
+                    $"{statement} must never compare the raw operands unsigned");
+                Assert.That(FindCmpIndex(mlir, bOffset, aOffset), Is.EqualTo(-1),
+                    $"{statement} must never compare the raw operands unsigned, swapped either");
             }
         }
     }
@@ -2217,9 +2293,10 @@ public class HlirTreeToMlirTransformerTests
     {
         // Guard: routing value conditions through evaluation must not
         // disturb genuine comparisons. `a = b` and `a < b` keep the
-        // established encodings — Cmp(a, b) + Branch for '=', with the
-        // Bcs marker for '<' — even though both operands are variables,
-        // the exact shape the and/or defect mimics.
+        // established encodings — Cmp(a, b) + Branch for '=', and for
+        // '<' the Bcs marker over the operands biased by 32768 (signed
+        // order) — even though both operands are variables, the exact
+        // shape the and/or defect mimics.
         var eqMlir = CompilePascal(ConditionProgram("if (a = b) then x := 1;"), out var eqPool);
         var ltMlir = CompilePascal(ConditionProgram("if (a < b) then x := 1;"), out var ltPool);
 
@@ -2254,8 +2331,8 @@ public class HlirTreeToMlirTransformerTests
                     (byte)MlirInstructionKind.Label,
                 }), "'<' with variable operands keeps Cmp + Bcs + Branch + then-arm + end label");
                 var ltOps = ltMlir.GetOperands(ltCmp);
-                Assert.That(ltOps[0], Is.EqualTo(ltPool.Intern("a")), "'<' Cmp left operand = a");
-                Assert.That(ltOps[1], Is.EqualTo(ltPool.Intern("b")), "'<' Cmp right operand = b");
+                Assert.That(ltOps[0], Is.EqualTo(ltPool.Intern("__tmp_0")), "'<' Cmp left operand = a biased by 32768");
+                Assert.That(ltOps[1], Is.EqualTo(ltPool.Intern("__tmp_1")), "'<' Cmp right operand = b biased by 32768");
             }
         }
     }

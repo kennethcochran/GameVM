@@ -386,11 +386,10 @@ namespace GameVM.Compiler.Backend.Atari2600
         ///    the high-equal path, the second (after the fresh label) the
         ///    high-differ path; the flags survive the label untouched, so
         ///    a fall-through from the first can never re-fire the second.
-        /// The `&gt;`, `&lt;=` and `&gt;=` relations have no branch encoding
-        /// yet (they lower as `=`, a separate slice — see
-        /// LessThanEmitsCorrectBranch): the wide compare still compares
-        /// both bytes, but their branch decision keeps the narrow `=`
-        /// semantics until their encodings land.
+        /// Every relation reaches this path through the same Bcs shape:
+        /// the HLIR-to-MLIR lowering swaps operands for `&gt;` and
+        /// `&lt;=` and biases both operands for signed order, so the
+        /// wide compare only has to decide carry on both bytes.
         /// A one-slot operand has no high byte: its high contribution is
         /// immediate 0, which is exact — the missing byte is zero.</summary>
         private bool TryEmitWideCmp(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, ReadOnlySpan<uint> operands, HashSet<int> consumed)

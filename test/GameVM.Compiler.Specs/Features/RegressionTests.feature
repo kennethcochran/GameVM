@@ -276,3 +276,35 @@ Feature: Regression Tests
     # bare >, so x = 2 + 8 + 16 + 64 = 90 = $5A at $80. Treating
     # >, <=, or >= as equality under not ran the wrong arms.
     And MAME execution output should contain "$80: 5A"
+
+  Scenario: Negative comparisons branch on signed order
+    Given the following Pascal program:
+      """
+      program NegativeComparisons;
+      var x, a, b: Integer;
+      begin
+          a := -5;
+          b := 3;
+          x := a < b;
+          if a > b then
+              x := x + 2;
+          if b > a then
+              x := x + 4;
+          if a >= b then
+              x := x + 8;
+          if a <= b then
+              x := x + 16;
+          if b <= a then
+              x := x + 32;
+          if b >= a then
+              x := x + 64;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # Signed order with a = -5, b = 3: a < b materializes 1, and the
+    # true arms are b > a, a <= b, and b >= a, so x = 1 + 4 + 16 + 64
+    # = 85 = $55 at $80. The unsigned carry encoding read -5 as 65531
+    # and chose the opposite arm for every relation here.
+    And MAME execution output should contain "$80: 55"

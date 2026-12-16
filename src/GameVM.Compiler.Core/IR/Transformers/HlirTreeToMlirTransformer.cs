@@ -579,11 +579,22 @@ public sealed class HlirTreeToMlirTransformer
     /// right` is false exactly when `right &gt;= left`, and `left &lt;=
     /// right` is true exactly when `right &gt;= left` — so every op
     /// needs only the one branch the marker set provides (BEQ, BNE, or
-    /// BCS; there is no BCC). The Cmp, marker, and Branch stay adjacent
-    /// so the backend's wide-compare path still recognizes the group and
-    /// decides on both bytes for 16-bit operands.</summary>
+    /// BCS; there is no BCC). The relational ops bias both operands by
+    /// 32768 before the compare (see EmitBiasedValue): the carry test
+    /// decides unsigned order, and `Integer` is signed, so an unbiased
+    /// compare reads -5 (stored 65531) as greater than 3. Equality is
+    /// sign-agnostic and compares the operands raw. The Cmp, marker,
+    /// and Branch stay adjacent so the backend's wide-compare path
+    /// still recognizes the group and decides on both bytes for 16-bit
+    /// operands.</summary>
     private void EmitComparisonValue(uint leftSlot, uint rightSlot, char op, uint tempOffset, InstListBuilder builder)
     {
+        if (op is '<' or '>' or 'L' or 'G')
+        {
+            leftSlot = EmitBiasedValue(leftSlot, builder);
+            rightSlot = EmitBiasedValue(rightSlot, builder);
+        }
+
         // `&gt;` and `&lt;=` compare swapped operands (see above).
         bool swapOperands = op is '>' or 'L';
         uint cmpLeft = swapOperands ? rightSlot : leftSlot;
@@ -1276,9 +1287,13 @@ public sealed class HlirTreeToMlirTransformer
     // there is no branch-on-carry-clear marker, so BCS branches over
     // an unconditional branch to the target. Treating `>`, `<=`, or
     // `>=` as equality instead chose the wrong arm (`if not (a > b)`
-    // with a = 5, b = 3 ran its then-arm). The Cmp, marker, and
-    // Branch stay adjacent so the backend's wide-compare path still
-    // recognizes the group.
+    // with a = 5, b = 3 ran its then-arm). The relational ops bias
+    // both operands by 32768 before the compare (see EmitBiasedValue):
+    // the carry test decides unsigned order, and `Integer` is signed,
+    // so an unbiased compare reads -5 (stored 65531) as greater than 3
+    // and runs the wrong arm. Equality is sign-agnostic and compares
+    // the operands raw. The Cmp, marker, and Branch stay adjacent so
+    // the backend's wide-compare path still recognizes the group.
     private void EmitComparisonBranch(HlirTree tree, int condIdx, InstListBuilder builder, uint labelOffset, bool branchWhenTrue)
     {
         var children = tree.Children(condIdx);
@@ -1288,6 +1303,11 @@ public sealed class HlirTreeToMlirTransformer
         char op = (char)tree[condIdx].Payload;
         uint leftSlot = EvaluateExpression(tree, ChildIndex(tree, condIdx, 0), builder, out _);
         uint rightSlot = EvaluateExpression(tree, ChildIndex(tree, condIdx, 1), builder, out _);
+        if (op is '<' or '>' or 'L' or 'G')
+        {
+            leftSlot = EmitBiasedValue(leftSlot, builder);
+            rightSlot = EmitBiasedValue(rightSlot, builder);
+        }
         bool swapOperands = op is '>' or 'L';
 
 #pragma warning disable S1135

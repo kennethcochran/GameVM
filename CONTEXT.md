@@ -312,7 +312,11 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   branches on the comparison's own truth for every relation:
   `>`/`<=` compare swapped operands so the one carry branch decides
   them, branching over an unconditional branch where carry fires on
-  the opposite truth value from the one needed.
+  the opposite truth value from the one needed. Relational
+  comparisons bias both operands by 32768 before the carry test, in
+  condition position and in value position alike, so the unsigned
+  carry decides signed `Integer` order (a negative operand does not
+  read as a large unsigned value); equality compares raw.
 - **Known remaining gaps (not lowered yet):** by-reference (`var`) and
   procedural parameters (loud diagnostic, above), and recursion (loud
   diagnostic, above).
