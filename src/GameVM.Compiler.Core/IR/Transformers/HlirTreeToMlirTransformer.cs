@@ -452,11 +452,30 @@ public sealed class HlirTreeToMlirTransformer
                         return 0;
                     }
 
+                    char op = (char)node.Payload;
+                    if (op is '/' or '%')
+                    {
+                        // Div/mod have no lowering in value position
+                        // either: '/' used to map to Sub, so `x := a
+                        // div b` silently stored a - b, and '%' fell
+                        // through to the comparison path's constant.
+                        // Reject before evaluating the operands, the
+                        // way div/mod in conditions and selectors
+                        // already fail loudly. Literal division never
+                        // reaches here: the frontend folds it.
+                        throw new GameVmException(
+                            ErrorCode.UnhandledInstruction,
+                            $"HlirTreeToMlirTransformer has no MLIR lowering for div/mod in a value position " +
+                            $"at tree index {idx}: operator '{op}' would silently evaluate as a different operation " +
+                            $"and the consumer would store the wrong value.",
+                            ErrorSeverity.Error,
+                            ConditionOperatorContext(idx, op));
+                    }
+
                     int leftIdx = ChildIndex(tree, idx, 0);
                     int rightIdx = ChildIndex(tree, idx, 1);
                     uint leftSlot = EvaluateExpression(tree, leftIdx, builder, out _);
                     uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
-                    char op = (char)node.Payload;
 
                     string temp = NewTemp();
                     uint tempOffset = _pool.Intern(temp);
@@ -479,15 +498,14 @@ public sealed class HlirTreeToMlirTransformer
                     }
                     else
                     {
-                        // '%' has no lowering: it used to fall through
-                        // to the comparison path and silently evaluate
-                        // as a constant. Fail loudly instead, the way
-                        // div/mod in conditions and selectors already do.
+                        // No other operator has a value lowering:
+                        // fail loudly rather than silently evaluating
+                        // as a different operation.
                         throw new GameVmException(
                             ErrorCode.UnhandledInstruction,
-                            $"HlirTreeToMlirTransformer has no MLIR lowering for mod in a value position " +
-                            $"at tree index {idx}: operator '{op}' would silently evaluate as a different operation " +
-                            $"and the assignment would store the wrong value.",
+                            $"HlirTreeToMlirTransformer has no MLIR lowering for operator '{op}' in a value position " +
+                            $"at tree index {idx}: it would silently evaluate as a different operation " +
+                            $"and the consumer would store the wrong value.",
                             ErrorSeverity.Error,
                             ConditionOperatorContext(idx, op));
                     }
@@ -637,10 +655,11 @@ public sealed class HlirTreeToMlirTransformer
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
     }
 
-    // Maps an arithmetic operator to the MLIR kind emitted for it. '/' has
-    // no lowering and maps to Sub; ValidateBranchCondition and
-    // ValidateCaseSelector reject div/mod rather than letting that
-    // substitution silently evaluate a different operation.
+    // Maps an arithmetic operator to the MLIR kind emitted for it.
+    // Div/mod have no lowering and no mapping: EvaluateExpression,
+    // ValidateBranchCondition and ValidateCaseSelector reject them
+    // rather than letting a substitution silently evaluate a
+    // different operation.
 #pragma warning disable S1135
     // TODO (MLIR-own-types): Add, Sub, Multiply, BitwiseAnd and BitwiseOr are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
 #pragma warning restore S1135
@@ -651,7 +670,6 @@ public sealed class HlirTreeToMlirTransformer
             '+' => (byte)LlirInstructionKind.Add,
             '-' => (byte)LlirInstructionKind.Sub,
             '*' => (byte)LlirInstructionKind.Multiply,
-            '/' => (byte)LlirInstructionKind.Sub,
             '&' => (byte)LlirInstructionKind.BitwiseAnd,
             '|' => (byte)LlirInstructionKind.BitwiseOr,
             _ => (byte)MlirInstructionKind.Nop
@@ -1373,8 +1391,8 @@ public sealed class HlirTreeToMlirTransformer
 
     // Two condition shapes have no correct lowering yet and must fail
     // loudly rather than miscompile. Div/mod anywhere in a condition:
-    // division has no lowering (ArithToMlirKind maps '/' to Sub), so the
-    // branch would silently test a subtraction result. A comparison
+    // division has no lowering, so the
+    // branch would silently test a wrong value. A comparison
     // nested inside a compound condition is still rejected even though
     // EvaluateExpression now materializes comparisons as 0/1 values:
     // the compound-condition path has not been verified end to end with
@@ -1384,8 +1402,8 @@ public sealed class HlirTreeToMlirTransformer
     // operators at the root, where EmitConditionalBranch gives it its
     // comparison encoding with the polarity flipped per `not`.
     // A case selector has no correct lowering for div/mod either:
-    // division has no lowering (ArithToMlirKind maps '/' to Sub), so
-    // the dispatch would silently test a subtraction result. The check
+    // division has no lowering, so
+    // the dispatch would silently test a wrong value. The check
     // mirrors ValidateBranchCondition but names the case selector, so
     // the diagnostic points at the construct that must change.
     // A comparison in a selector is likewise still rejected even though

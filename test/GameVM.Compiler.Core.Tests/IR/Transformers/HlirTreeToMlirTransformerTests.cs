@@ -2102,6 +2102,56 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void DivUsedAsValueFailsLoudly()
+    {
+        // Same defect as div in a condition, in value position:
+        // ArithToMlirKind mapped '/' to Sub, so `x := a div b`
+        // silently stored a - b (with a=6, b=2 that is 4, not 3).
+        // Until division has a lowering, the assignment must fail
+        // loudly, the way mod in value position already does.
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram("x := a div b;"), out _));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex!.Message, Does.Contain("value position"));
+        }
+    }
+
+    [Test]
+    public void DivInCallArgumentFailsLoudly()
+    {
+        // A call argument is a value position too: `Take(a div b)`
+        // reached the same '/' => Sub mapping, so the parameter
+        // silently received a - b.
+        const string program =
+            "program Test;\n" +
+            "var a, b, x: Integer;\n" +
+            "procedure Take(v: Integer);\n" +
+            "begin\n" +
+            "  x := v;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Take(a div b);\n" +
+            "end.";
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(program, out _));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+    }
+
+    [TestCase("for a := b div c to 10 do x := x + 1;")]
+    [TestCase("for a := 1 to b div c do x := x + 1;")]
+    public void DivInLoopBoundFailsLoudly(string statement)
+    {
+        // Both loop bounds are value positions: a div in either
+        // bound silently lowered to a subtraction, so the loop ran
+        // over the wrong range.
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram(statement), out _));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+    }
+
+    [Test]
     public void DivUsedAsCaseSelectorFailsLoudly()
     {
         // `case a div b of 1: ...` has no correct lowering either:
