@@ -31,6 +31,14 @@ public sealed class HlirTreeToMlirTransformer
     private int _callCounter;
     private int _functionDepth;
 
+    // The two scratch slots signed-comparison biasing writes into,
+    // allocated once per Transform and reused by every comparison:
+    // a biased pair is consumed by the compare immediately after it
+    // is written, so no comparison's pair is live across another's.
+    // A fresh pair per comparison retained two two-byte slots per
+    // statement in the backend slab until zero page exhausted.
+    private readonly uint[] _biasScratchOffsets = new uint[2];
+
     // Callable signatures by name pool offset: the formal parameter
     // slots of every FunctionDeclaration in the tree, collected before
     // lowering so a call site can assign argument values to the
@@ -74,6 +82,7 @@ public sealed class HlirTreeToMlirTransformer
         _tempCounter = 0;
         _forCounter = 0;
         _callCounter = 0;
+        Array.Clear(_biasScratchOffsets);
         CollectSignatures(tree);
         _nextBlockId = 1;
         _blockIdByLabelOffset.Clear();
@@ -609,8 +618,8 @@ public sealed class HlirTreeToMlirTransformer
     {
         if (op is '<' or '>' or 'L' or 'G')
         {
-            leftSlot = EmitBiasedValue(leftSlot, builder);
-            rightSlot = EmitBiasedValue(rightSlot, builder);
+            leftSlot = EmitBiasedValue(leftSlot, builder, scratch: 0);
+            rightSlot = EmitBiasedValue(rightSlot, builder, scratch: 1);
         }
 
         // `&gt;` and `&lt;=` compare swapped operands (see above).
@@ -1152,7 +1161,7 @@ public sealed class HlirTreeToMlirTransformer
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, endOffset, finalSlot);
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, varOffset, initialOffset);
         uint biasedEndOffset = _pool.Intern($"__for_end_biased_{forIndex}");
-        uint biasedEndTemp = EmitBiasedValue(endOffset, builder);
+        uint biasedEndTemp = EmitBiasedValue(endOffset, builder, scratch: 0);
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, biasedEndOffset, biasedEndTemp);
 
         uint loopLabelOffset = CreateLabel("L_for");
@@ -1160,7 +1169,7 @@ public sealed class HlirTreeToMlirTransformer
         uint endLabelOffset = CreateLabel("L_for_end");
 
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
-        uint biasedVarTemp = EmitBiasedValue(varOffset, builder);
+        uint biasedVarTemp = EmitBiasedValue(varOffset, builder, scratch: 0);
 #pragma warning disable S1135
         // TODO (MLIR-own-types): this Cmp and the Bcs marker below are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
 #pragma warning restore S1135
@@ -1203,14 +1212,20 @@ public sealed class HlirTreeToMlirTransformer
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabelOffset);
     }
 
-    // Biases a 16-bit value by 32768 into a fresh temp: adding $8000
-    // flips the sign bit, so unsigned comparison of biased values
-    // decides signed order of the originals. The wide literal makes
-    // the backend lower the Add as two byte pairs and record the
-    // temp at two slots, so a following compare reads both bytes.
-    private uint EmitBiasedValue(uint slot, InstListBuilder builder)
+    // Biases a 16-bit value by 32768 into one of the two reusable
+    // scratch temps: adding $8000 flips the sign bit, so unsigned
+    // comparison of biased values decides signed order of the
+    // originals. The wide literal makes the backend lower the Add as
+    // two byte pairs and record the temp at two slots, so a following
+    // compare reads both bytes. Callers pass scratch 0 and 1 for a
+    // pair that must stay distinct while its compare is live; a lone
+    // bias (the for-loop head test, whose biased bound is copied to
+    // its own slot first) uses scratch 0.
+    private uint EmitBiasedValue(uint slot, InstListBuilder builder, int scratch)
     {
-        uint tempOffset = _pool.Intern(NewTemp());
+        uint tempOffset = _biasScratchOffsets[scratch];
+        if (tempOffset == 0)
+            tempOffset = _biasScratchOffsets[scratch] = _pool.Intern(NewTemp());
         uint biasOffset = _pool.Intern("32768");
 #pragma warning disable S1135
         // TODO (MLIR-own-types): this Add is an LLIR kind borrowed into MLIR; give MLIR its own kind with language-level semantics instead of borrowing the LLIR value.
@@ -1353,8 +1368,8 @@ public sealed class HlirTreeToMlirTransformer
         uint rightSlot = EvaluateExpression(tree, ChildIndex(tree, condIdx, 1), builder, out _);
         if (op is '<' or '>' or 'L' or 'G')
         {
-            leftSlot = EmitBiasedValue(leftSlot, builder);
-            rightSlot = EmitBiasedValue(rightSlot, builder);
+            leftSlot = EmitBiasedValue(leftSlot, builder, scratch: 0);
+            rightSlot = EmitBiasedValue(rightSlot, builder, scratch: 1);
         }
         bool swapOperands = op is '>' or 'L';
 

@@ -1884,6 +1884,40 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void SequentialRelationalComparisonsReuseBiasScratchSlots()
+    {
+        // Each relational comparison biases both operands into scratch
+        // temps the compare consumes immediately, so the same two slots
+        // serve every comparison. Minting a fresh pair per condition
+        // retained two two-byte slots per statement in the backend slab:
+        // 32 sequential `if a < b` statements requested 128 bytes of bias
+        // temporaries alone and failed with ZeroPageExhausted.
+        string statements = string.Join("\n  ",
+            Enumerable.Repeat("if a < b then x := 1;", 32));
+        var mlir = CompilePascal(ConditionProgram(statements), out _);
+
+        var scratchSlots = new HashSet<uint>();
+        int comparisons = 0;
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)LlirInstructionKind.Cmp) continue;
+            var ops = mlir.GetOperands(i);
+            comparisons++;
+            Assert.That(ops[0], Is.Not.EqualTo(ops[1]),
+                "the two biased operands must stay in distinct slots while the compare is live");
+            scratchSlots.Add(ops[0]);
+            scratchSlots.Add(ops[1]);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(comparisons, Is.EqualTo(32));
+            Assert.That(scratchSlots.Count, Is.EqualTo(2),
+                "every sequential comparison must reuse the same two bias scratch slots");
+        }
+    }
+
+    [Test]
     public void NotCompoundValueConditionBranchesOnNonZero()
     {
         // `if not (a or b) then x := 1` skips the then-arm exactly

@@ -305,9 +305,12 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   unsigned carry branch decides signed order (negative bounds run),
   and an equality test after the body exits on reaching the final
   value before the step can wrap past it (`downto 0` finishes).
-  `not` in a condition is logical negation at any nesting depth: the
-  branch polarity flips per `not` instead of complementing a value
-  bitwise, so `not not a` branches on `a` itself.
+  `not` at the root of a condition is logical negation: the branch
+  polarity flips per `not` in a root `not` chain instead of
+  complementing a value bitwise, so `not not a` branches on `a`
+  itself. Inside a compound condition (`if a or not b`) the `not`
+  takes the value-expression path and complements bitwise; only the
+  root chain flips polarity.
   A comparison condition — bare or under a root `not` chain —
   branches on the comparison's own truth for every relation:
   `>`/`<=` compare swapped operands so the one carry branch decides
