@@ -483,4 +483,72 @@ public class PascalSemanticAnalyzerTests
         Assert.That(errors, Is.Empty,
             "F is a Boolean function — assigning true to its result is not a type mismatch, even though a global Integer f shares the name");
     }
+
+    [Test]
+    public void Analyze_ParameterDeclaredWithUndeclaredType_ReportsUndefinedType()
+    {
+        // A procedure parameter with a type name that is neither built in
+        // nor declared in a type section must be a loud diagnostic,
+        // exactly like a variable declaration — not silently accepted.
+        var errors = Analyze("program Test;\nprocedure P(x: TMissing);\nbegin\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'tmissing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
+
+    [Test]
+    public void Analyze_ParameterWithAliasedIntegerType_RejectsStringLiteral()
+    {
+        // A parameter declared with a named type that resolves to Integer
+        // (e.g., type T = Integer; procedure P(x: T)) must trigger the
+        // string-to-Integer check exactly as a plain Integer parameter does.
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\n  x := 'hello';\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_ParameterWithAliasedIntegerType_RejectsBooleanLiteral()
+    {
+        // Same as above but with a boolean literal (true/false) — the
+        // mismatch must name the boolean value, not the alias.
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\n  x := true;\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'true' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_ParameterWithIntegerType_AcceptsIntegerLiteral()
+    {
+        // Guard: a valid integer assignment to an Integer parameter must
+        // still compile without errors.
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\n  x := 42;\nend;\nbegin\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_ParameterAliasToUndeclaredType_ReportsUndefinedType()
+    {
+        // An alias chain in a parameter type that ends at an undeclared
+        // name is the same defect as naming it directly — reported once,
+        // naming the undeclared type at the end of the chain.
+        var errors = Analyze("program Test;\ntype A = Missing;\nprocedure P(x: A);\nbegin\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'missing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
 }

@@ -352,9 +352,10 @@ namespace GameVM.Compiler.Pascal.Semantics
             var children = astTree.Children(paramIdx);
             if (children.Length > 0)
             {
-                string typeName = _pool.Resolve(astTree[children[0]].Payload);
+                int typeIdx = children[0];
+                string typeName = _pool.Resolve(astTree[typeIdx].Payload);
                 if (!string.IsNullOrEmpty(typeName))
-                    _declaredTypes[nameOffset] = typeName;
+                    _declaredTypes[nameOffset] = ResolveDeclaredType(typeIdx, typeName);
             }
         }
 
