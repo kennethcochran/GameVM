@@ -62,8 +62,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             // Reset entry: the vectors point at $F000, so execution starts here.
             Array.Copy(ResetPrologue, rom, ResetPrologue.Length);
             int currentAddress = ResetPrologue.Length; // Offset within ROM (0 = $F000)
-            bool lastWasTransition = false; // pending polarity inversion
-            bool lastWasBcs = false; // pending carry-set branch marker
+            var branchMarkers = new BranchMarkers(); // pending polarity/carry markers for the next branch
             // Positions of Return placeholders to patch to JMP <halt-loop> once
             // the self-loop address is known.
             var returnPatchPositions = new List<int>();
@@ -112,13 +111,13 @@ namespace GameVM.Compiler.Backend.Atari2600
                     LlirInstructionKind.BitwiseAnd => EmitBitwiseAnd(rom, ref currentAddress, operands),
                     LlirInstructionKind.BitwiseOr => EmitBitwiseOr(rom, ref currentAddress, operands),
                     LlirInstructionKind.BitwiseNot => EmitBitwiseNot(rom, ref currentAddress),
-                    LlirInstructionKind.Cmp => EmitCmp(rom, ref currentAddress, operands, ref lastWasTransition, ref lastWasBcs),
+                    LlirInstructionKind.Cmp => EmitCmp(rom, ref currentAddress, operands, branchMarkers),
                     LlirInstructionKind.Assign => EmitAssign(rom, ref currentAddress, operands),
                     LlirInstructionKind.Label => EmitLabel(),
                     LlirInstructionKind.Jump => EmitJump(rom, ref currentAddress, operands, labelOffsets),
-                    LlirInstructionKind.Branch => EmitBranch(rom, ref currentAddress, operands, labelOffsets, insnAddr[i], expandedBranches.Contains(i), ref lastWasTransition, ref lastWasBcs),
-                    LlirInstructionKind.Transition => EmitTransition(ref lastWasTransition),
-                    LlirInstructionKind.Bcs => EmitBcs(ref lastWasBcs),
+                    LlirInstructionKind.Branch => EmitBranch(rom, ref currentAddress, operands, labelOffsets, insnAddr[i], expandedBranches.Contains(i), branchMarkers),
+                    LlirInstructionKind.Transition => EmitTransition(branchMarkers),
+                    LlirInstructionKind.Bcs => EmitBcs(branchMarkers),
                     LlirInstructionKind.Return => EmitReturn(rom, ref currentAddress, returnPatchPositions, (InstructionFlag)llirSlab.GetFlags(i)),
                     LlirInstructionKind.Call => EmitCall(rom, ref currentAddress, operands, labelOffsets),
                     LlirInstructionKind.Syscall => EmitCall(rom, ref currentAddress, operands, labelOffsets),
@@ -448,7 +447,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             return 22;
         }
 
-        private static int EmitCmp(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands, ref bool lastWasTransition, ref bool lastWasBcs)
+        private static int EmitCmp(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands, BranchMarkers branchMarkers)
         {
             // Two operands [addr, 0]: variable — CMP zp (compare VALUE at address)
             // One operand [val]: immediate — CMP #imm (compare literal value)
@@ -475,8 +474,8 @@ namespace GameVM.Compiler.Backend.Atari2600
             {
                 written = 0;
             }
-            lastWasTransition = false;
-            lastWasBcs = false;
+            branchMarkers.Transition = false;
+            branchMarkers.Bcs = false;
             return written;
         }
 
@@ -549,8 +548,19 @@ namespace GameVM.Compiler.Backend.Atari2600
             return 0;
         }
 
+        /// <summary>The pending branch-marker state: whether a
+        /// Transition (polarity inversion) or Bcs (carry-set) marker
+        /// immediately precedes the next conditional branch, which
+        /// selects its opcode. Grouped so EmitBranch stays within the
+        /// parameter limit (S107).</summary>
+        private sealed class BranchMarkers
+        {
+            public bool Transition { get; set; }
+            public bool Bcs { get; set; }
+        }
+
         private static int EmitBranch(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands,
-            Dictionary<uint, int> labelOffsets, int insnAddress, bool expanded, ref bool lastWasTransition, ref bool lastWasBcs)
+            Dictionary<uint, int> labelOffsets, int insnAddress, bool expanded, BranchMarkers branchMarkers)
         {
             // Conditional branch. The opcode is selected from the preceding
             // Cmp + Transition/Bcs marker. Branch-to-target-when-true.
@@ -565,9 +575,9 @@ namespace GameVM.Compiler.Backend.Atari2600
                 // Bcs takes precedence: the two markers are alternatives and
                 // never accompany each other from the HLIR lowering.
                 byte opcode;
-                if (lastWasBcs)
+                if (branchMarkers.Bcs)
                     opcode = 0xB0; // BCS
-                else if (lastWasTransition)
+                else if (branchMarkers.Transition)
                     opcode = 0xF0; // BEQ
                 else
                     opcode = 0xD0; // BNE
@@ -622,22 +632,22 @@ namespace GameVM.Compiler.Backend.Atari2600
                     written = 2;
                 }
             }
-            lastWasTransition = false;
-            lastWasBcs = false;
+            branchMarkers.Transition = false;
+            branchMarkers.Bcs = false;
             return written;
         }
 
-        private static int EmitTransition(ref bool lastWasTransition)
+        private static int EmitTransition(BranchMarkers branchMarkers)
         {
             // Marks polarity inversion for the next branch. No bytes.
-            lastWasTransition = true;
+            branchMarkers.Transition = true;
             return -1;
         }
 
-        private static int EmitBcs(ref bool lastWasBcs)
+        private static int EmitBcs(BranchMarkers branchMarkers)
         {
             // Marks the next branch as carry-set (BCS). No bytes.
-            lastWasBcs = true;
+            branchMarkers.Bcs = true;
             return -1;
         }
 
