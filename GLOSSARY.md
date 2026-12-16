@@ -38,18 +38,21 @@ A compilation that succeeds but produces a program that behaves differently from
 
 **Capability profile**:
 The set of hardware abilities a target console offers, against which a game is compiled. A game written for a profile recompiles for any console meeting that profile, with identical function on same or stronger hardware; targeting a weaker profile requires redesign, not recompilation.
-_Avoid_: Capability tier, level (older names for the same idea)
+_Avoid_: Capability tier (older name for the same idea)
+
+**Capability level**:
+One named rung of hardware capability that a game targets. A capability profile is described by its base level; the level is the rung, the profile is the set of abilities at that rung.
 
 ### Shared structures
 
 **InstList**:
-The instruction container that carries **MLIR** and **LLIR** programs between pipeline stages.
+The instruction container that holds an **MLIR** or **LLIR** program.
 
 **StringPool**:
-The shared store of interned identifiers that every pipeline stage references instead of passing strings around.
+The shared store of interned identifiers.
 
 **String handle**:
-A reference to an identifier in the **StringPool**. Identifiers travel as handles, never as raw strings, between stages.
+A reference to an identifier in the **StringPool**.
 
 **Slot**:
 A storage location for a value within a function.
@@ -59,7 +62,7 @@ A type declared under a name in a program — an alias, an enumerated type, or a
 _Avoid_: Type alias (an alias is one kind of named type, not the whole of it)
 
 **Symbol table**:
-The record of every declared name in a program — what it is, its type, and where it is visible — shared across pipeline stages.
+The record of every declared name in a program — what it is, its type, and where it is visible.
 
 **Declaration context**:
 The container a declaration belongs to, such as a function, a block, or the module. It records structural ownership, not language-specific visibility rules.

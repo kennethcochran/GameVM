@@ -7,14 +7,15 @@ loudly when implementation detail creeps back in — code fences, hex
 byte values, tables, or headings beyond the title, the Language
 section, and term-group subheadings.
 
-Usage: check-glossary.py [path]  (default: GLOSSARY.md at repo root)
+Usage: check-glossary.py [path]  (default: GLOSSARY.md in the current
+directory — run from the repository root, or pass the path explicitly)
 Exit 0 = clean, 1 = violations listed on stderr, 2 = bad path.
 """
 import pathlib
 import re
 import sys
 
-_HEADING = re.compile(r"^(#{1,6})[ \t]+(\S.*)$")
+_HEADING = re.compile(r"^(#{1,6})(?:[ \t]+(\S.*))?$")
 _HEX = re.compile(r"\b0x[0-9a-fA-F]{2,}\b")
 def _is_table_separator(stripped):
     """A table separator row, with or without leading/trailing pipes:
@@ -67,34 +68,48 @@ def _content_problems(number, line, stripped):
     return problems
 
 
-def _line_heading_problem(number, stripped, previous, state):
+def _line_heading_problem(number, stripped, paragraph, state):
     """The heading problem this line raises, if it is or underlines one."""
     heading = _HEADING.match(stripped)
     if heading:
-        text = _strip_atx_closing(heading.group(2))
+        text = _strip_atx_closing(heading.group(2) or "")
+        if not text:
+            return f"{number}: empty heading — headings carry their text"
         return _heading_problem(number, len(heading.group(1)), text, state)
-    if (stripped and set(stripped) in ({"="}, {"-"}) and previous
-            and not _HEADING.match(previous)
+    if (stripped and set(stripped) in ({"="}, {"-"}) and paragraph
             and not _is_table_separator(stripped)):
-        # Text underlined with === or --- is a heading too; a --- after
-        # a blank line is only a thematic break.
+        # A paragraph underlined with === or --- is a heading too, and
+        # its text is the whole paragraph, not just its last line; a ---
+        # after a blank line is only a thematic break.
         level = 1 if stripped.startswith("=") else 2
-        return _heading_problem(number - 1, level, previous, state)
+        return _heading_problem(
+            number - len(paragraph), level, " ".join(paragraph), state)
     return None
+
+
+def _unquote(stripped):
+    """The line with blockquote markers removed: quoted markup counts."""
+    while stripped.startswith(">"):
+        stripped = stripped[1:].strip()
+    return stripped
 
 
 def check_lines(lines):
     """Return the list of glossary-format problems in these lines."""
     problems = []
     state = {"title": False, "language": False}
-    previous = ""
+    paragraph = []
     for number, line in enumerate(lines, 1):
-        stripped = line.strip()
+        stripped = _unquote(line.strip())
         problems.extend(_content_problems(number, line, stripped))
-        problem = _line_heading_problem(number, stripped, previous, state)
+        problem = _line_heading_problem(number, stripped, paragraph, state)
         if problem:
             problems.append(problem)
-        previous = stripped
+        if stripped and not _HEADING.match(stripped) and not (
+                set(stripped) in ({"="}, {"-"})):
+            paragraph.append(stripped)
+        else:
+            paragraph = []
 
     if not state["title"]:
         problems.append("missing '# {Context Name}' title")

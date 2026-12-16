@@ -79,6 +79,25 @@ class CheckLinesTests(unittest.TestCase):
     def test_second_title_is_rejected(self):
         self.assertTrue(any("heading" in p for p in problems("# Again")))
 
+    def test_empty_atx_heading_is_rejected(self):
+        self.assertTrue(any("empty heading" in p for p in problems("", "####")))
+
+    def test_hash_number_is_prose_not_a_heading(self):
+        self.assertEqual([], problems("", "See issue #123 for the history."))
+
+    def test_multiline_setext_heading_text_is_validated_whole(self):
+        lines = ["# GameVM", "", "Architecture", "Language", "---"]
+        found = check_glossary.check_lines(lines)
+        self.assertTrue(any("Architecture Language" in p for p in found))
+
+    def test_blockquoted_fence_is_rejected(self):
+        found = problems("", "> ```csharp", "> var x = 1;", "> ```")
+        self.assertTrue(any("code fence" in p for p in found))
+
+    def test_blockquoted_table_is_rejected(self):
+        found = problems("", "> | Term | Meaning |")
+        self.assertTrue(any("table" in p for p in found))
+
     def test_missing_title_and_language_are_reported(self):
         found = check_glossary.check_lines(["Just prose."])
         self.assertTrue(any("title" in p for p in found))
