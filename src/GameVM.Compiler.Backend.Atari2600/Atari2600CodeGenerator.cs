@@ -147,14 +147,13 @@ namespace GameVM.Compiler.Backend.Atari2600
             }
 
             // Set up interrupt vectors at the end of ROM.
-            if (RomSize > VectorBaseOffset)
-            {
-                Array.Clear(rom, VectorBaseOffset, 4);
-                rom[VectorBaseOffset]     = 0x00;         // IRQ vector low
-                rom[VectorBaseOffset + 1] = 0xF0;         // IRQ vector high
-                rom[VectorBaseOffset + 2] = 0x00;         // Reset vector low
-                rom[VectorBaseOffset + 3] = 0xF0;         // Reset vector high
-            }
+            // The 4-byte vector table (offsets 0x0FFC..0x0FFF) always fits:
+            // VectorBaseOffset + 4 == RomSize by definition.
+            Array.Clear(rom, VectorBaseOffset, 4);
+            rom[VectorBaseOffset]     = 0x00;         // IRQ vector low
+            rom[VectorBaseOffset + 1] = 0xF0;         // IRQ vector high
+            rom[VectorBaseOffset + 2] = 0x00;         // Reset vector low
+            rom[VectorBaseOffset + 3] = 0xF0;         // Reset vector high
 
             return rom;
         }
