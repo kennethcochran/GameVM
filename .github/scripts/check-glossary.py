@@ -105,8 +105,7 @@ def check_lines(lines):
         problem = _line_heading_problem(number, stripped, paragraph, state)
         if problem:
             problems.append(problem)
-        if stripped and not _HEADING.match(stripped) and not (
-                set(stripped) in ({"="}, {"-"})):
+        if stripped and not _HEADING.match(stripped) and set(stripped) not in ({"="}, {"-"}):
             paragraph.append(stripped)
         else:
             paragraph = []
