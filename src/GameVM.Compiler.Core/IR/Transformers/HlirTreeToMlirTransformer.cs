@@ -453,75 +453,7 @@ public sealed class HlirTreeToMlirTransformer
                 }
 
             case HlirNodeKind.BinaryOp:
-                {
-                    var children = tree.Children(idx);
-                    if (children.Length < 2)
-                    {
-                        isImmediate = true;
-                        return 0;
-                    }
-
-                    char op = (char)node.Payload;
-                    if (op is '/' or '%')
-                    {
-                        // Div/mod have no lowering in value position
-                        // either: '/' used to map to Sub, so `x := a
-                        // div b` silently stored a - b, and '%' fell
-                        // through to the comparison path's constant.
-                        // Reject before evaluating the operands, the
-                        // way div/mod in conditions and selectors
-                        // already fail loudly. Literal division never
-                        // reaches here: the frontend folds it.
-                        throw new GameVmException(
-                            ErrorCode.UnhandledInstruction,
-                            $"HlirTreeToMlirTransformer has no MLIR lowering for div/mod in a value position " +
-                            $"at tree index {idx}: operator '{op}' would silently evaluate as a different operation " +
-                            $"and the consumer would store the wrong value.",
-                            ErrorSeverity.Error,
-                            ConditionOperatorContext(idx, op));
-                    }
-
-                    int leftIdx = ChildIndex(tree, idx, 0);
-                    int rightIdx = ChildIndex(tree, idx, 1);
-                    uint leftSlot = EvaluateExpression(tree, leftIdx, builder, out _);
-                    uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
-
-                    string temp = NewTemp();
-                    uint tempOffset = _pool.Intern(temp);
-                    byte kind = ArithToMlirKind(op);
-                    if (kind != (byte)MlirInstructionKind.Nop)
-                    {
-                        Emit(builder, kind, InstructionFlag.None, leftSlot, rightSlot);
-                        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
-                    }
-                    else if (IsComparisonOp(op))
-                    {
-                        // A comparison in value position materializes
-                        // its 0/1 result (see EmitComparisonValue). The
-                        // old path emitted Cmp and then Assign(temp, 1):
-                        // the constant 1 whatever the outcome — and the
-                        // temp Assign was a no-op declaration, so the
-                        // consumer stored the accumulator, which still
-                        // held the left operand.
-                        EmitComparisonValue(leftSlot, rightSlot, op, tempOffset, builder);
-                    }
-                    else
-                    {
-                        // No other operator has a value lowering:
-                        // fail loudly rather than silently evaluating
-                        // as a different operation.
-                        throw new GameVmException(
-                            ErrorCode.UnhandledInstruction,
-                            $"HlirTreeToMlirTransformer has no MLIR lowering for operator '{op}' in a value position " +
-                            $"at tree index {idx}: it would silently evaluate as a different operation " +
-                            $"and the consumer would store the wrong value.",
-                            ErrorSeverity.Error,
-                            ConditionOperatorContext(idx, op));
-                    }
-
-                    isImmediate = false;
-                    return tempOffset;
-                }
+                return EvaluateBinaryOp(tree, idx, (char)node.Payload, builder, out isImmediate);
 
             case HlirNodeKind.UnaryOp:
                 {
@@ -585,6 +517,81 @@ public sealed class HlirTreeToMlirTransformer
                 return 0;
         }
     }
+    // A binary operator in value position: arithmetic lowers through
+    // its MLIR kind into a fresh temp, a comparison materializes its
+    // 0/1 result, and div/mod or any other operator fails loudly
+    // rather than silently evaluating as a different operation.
+    private uint EvaluateBinaryOp(HlirTree tree, int idx, char op, InstListBuilder builder, out bool isImmediate)
+    {
+        var children = tree.Children(idx);
+        if (children.Length < 2)
+        {
+            isImmediate = true;
+            return 0;
+        }
+
+        
+        if (op is '/' or '%')
+        {
+            // Div/mod have no lowering in value position
+            // either: '/' used to map to Sub, so `x := a
+            // div b` silently stored a - b, and '%' fell
+            // through to the comparison path's constant.
+            // Reject before evaluating the operands, the
+            // way div/mod in conditions and selectors
+            // already fail loudly. Literal division never
+            // reaches here: the frontend folds it.
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"HlirTreeToMlirTransformer has no MLIR lowering for div/mod in a value position " +
+                $"at tree index {idx}: operator '{op}' would silently evaluate as a different operation " +
+                $"and the consumer would store the wrong value.",
+                ErrorSeverity.Error,
+                ConditionOperatorContext(idx, op));
+        }
+
+        int leftIdx = ChildIndex(tree, idx, 0);
+        int rightIdx = ChildIndex(tree, idx, 1);
+        uint leftSlot = EvaluateExpression(tree, leftIdx, builder, out _);
+        uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
+
+        string temp = NewTemp();
+        uint tempOffset = _pool.Intern(temp);
+        byte kind = ArithToMlirKind(op);
+        if (kind != (byte)MlirInstructionKind.Nop)
+        {
+            Emit(builder, kind, InstructionFlag.None, leftSlot, rightSlot);
+            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+        }
+        else if (IsComparisonOp(op))
+        {
+            // A comparison in value position materializes
+            // its 0/1 result (see EmitComparisonValue). The
+            // old path emitted Cmp and then Assign(temp, 1):
+            // the constant 1 whatever the outcome — and the
+            // temp Assign was a no-op declaration, so the
+            // consumer stored the accumulator, which still
+            // held the left operand.
+            EmitComparisonValue(leftSlot, rightSlot, op, tempOffset, builder);
+        }
+        else
+        {
+            // No other operator has a value lowering:
+            // fail loudly rather than silently evaluating
+            // as a different operation.
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"HlirTreeToMlirTransformer has no MLIR lowering for operator '{op}' in a value position " +
+                $"at tree index {idx}: it would silently evaluate as a different operation " +
+                $"and the consumer would store the wrong value.",
+                ErrorSeverity.Error,
+                ConditionOperatorContext(idx, op));
+        }
+
+        isImmediate = false;
+        return tempOffset;
+    }
+
 
     /// <summary>Materializes a comparison as a 0/1 value in
     /// <paramref name="tempOffset"/>: Cmp, then a conditional branch —
