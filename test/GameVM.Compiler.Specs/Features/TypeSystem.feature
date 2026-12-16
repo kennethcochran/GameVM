@@ -34,3 +34,44 @@ Feature: Type System
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     # arr[1] := 42, so the element must hold $2A
     And MAME execution output should contain "$81: 2A"
+
+  Scenario: Named type resolves to its underlying type for type checking
+    Given the following Pascal program:
+      """
+      program Test;
+      type TScore = Integer;
+      var s: TScore;
+      begin
+        s := 'hello';
+      end.
+      """
+    When I compile the program
+    Then the compilation fails
+    And the error message contains "Type mismatch"
+
+  Scenario: Variable declared with an undeclared type fails compilation
+    Given the following Pascal program:
+      """
+      program Test;
+      var s: TMissing;
+      begin
+        s := 42;
+      end.
+      """
+    When I compile the program
+    Then the compilation fails
+    And the error message contains "Undefined type"
+
+  Scenario: Variable declared with a named type compiles and stores its value
+    Given the following Pascal program:
+      """
+      program Test;
+      type TScore = Integer;
+      var s: TScore;
+      begin
+        s := 42;
+      end.
+      """
+    When I compile the program
+    Then the output binary should contain the hex sequence "a9 2a 85 80"
+
