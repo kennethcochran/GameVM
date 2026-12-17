@@ -1365,11 +1365,11 @@ namespace GameVM.Compiler.Backend.Atari2600
         {
             if (_addressMap.ContainsKey(name))
                 return name;
-            const string localPrefix = "__local$";
-            if (!name.StartsWith(localPrefix, StringComparison.OrdinalIgnoreCase))
+            const string LOCAL_PREFIX = "__local$";
+            if (!name.StartsWith(LOCAL_PREFIX, StringComparison.OrdinalIgnoreCase))
                 return null;
             int separator = name.LastIndexOf('$');
-            if (separator < localPrefix.Length)
+            if (separator < LOCAL_PREFIX.Length)
                 return null;
             string declared = name.Substring(separator + 1);
             return _addressMap.ContainsKey(declared) ? declared : null;
