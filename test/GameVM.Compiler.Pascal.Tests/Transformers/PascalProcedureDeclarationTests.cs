@@ -819,6 +819,49 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void ParseToHlir_UnusedProgramLevelProcedureNamedMain_DoesNotCollideWithProgramEntry()
+        {
+            // The called-Main case above is not the whole finding: an
+            // unused top-level parameterless procedure named Main must
+            // also compile. The global signature check keys every
+            // callable declaration, called or not, so if the procedure
+            // shared the synthetic entry's identity the whole program
+            // would be rejected before code generation even though
+            // execution never reaches the unused body.
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "var x: Integer;\n" +
+                "procedure Main;\n" +
+                "begin\n" +
+                "  x := 42;\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+            var pool = frontend.StringPool!;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            var identities = functions.Select(i => hlir[i].Payload).ToList();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "an unused program-level procedure named Main is valid Pascal");
+                Assert.That(functions, Has.Count.EqualTo(2),
+                    "HLIR must contain the program entry plus the declared procedure");
+                Assert.That(identities.Distinct().Count(), Is.EqualTo(2),
+                    "the unused procedure Main needs an identity distinct from the program entry's");
+                Assert.That(
+                    () => new HlirTreeToMlirTransformer(pool).Transform(hlir),
+                    Throws.Nothing,
+                    "lowering must accept the program instead of refusing duplicate callable names");
+            }
+        }
+
+        [Test]
         public void ParseToHlir_ProcedureBodyUsingUndeclaredVariable_ReportsUndefinedVariable()
         {
             var frontend = new PascalFrontend();
