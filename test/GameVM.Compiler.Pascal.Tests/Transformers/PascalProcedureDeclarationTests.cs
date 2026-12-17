@@ -464,8 +464,12 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             var hlir = result.Hlir;
 
             var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            // Seven is declared inside P, so its declaration carries
+            // the scoped callable identity; the enclosing constants
+            // of the same name do not swallow that binding.
             int fIdx = functions.First(i =>
-                string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase));
+                frontend.StringPool!.Resolve(hlir[i].Payload)
+                    .EndsWith("$seven", StringComparison.OrdinalIgnoreCase));
             var fSubtree = Subtree(hlir, fIdx).ToList();
 
             using (Assert.EnterMultipleScope())
@@ -474,7 +478,9 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     "the program must be accepted: the function name is the result variable inside its own body");
                 Assert.That(fSubtree.Count(i =>
                     hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
-                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "__result$seven", StringComparison.OrdinalIgnoreCase)),
+                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload),
+                        "__result$" + frontend.StringPool!.Resolve(hlir[fIdx].Payload),
+                        StringComparison.OrdinalIgnoreCase)),
                     Is.EqualTo(4),
                     "both assignment targets (Seven := 41, SEVEN := 42) and both reads (Seven + SEVEN) must lower as the result slot, not fold to either enclosing constant");
             }
@@ -768,6 +774,69 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     () => new HlirTreeToMlirTransformer(pool).Transform(hlir),
                     Throws.Nothing,
                     "lowering must accept the program instead of refusing duplicate callable names");
+            }
+        }
+
+        [Test]
+        public void ParseToHlir_NestedProcedureSharingEnclosingFunctionName_CallTargetsNestedCallable()
+        {
+            // A function may declare a nested procedure with its own
+            // name: inside the body, `Q;` calls the nested procedure
+            // while `Q := 9;` assigns the function's result variable.
+            // The result slot and the callable binding are separate
+            // declarations of one name — registering the result first
+            // must not swallow the nested callable, or the call
+            // silently targets the enclosing function itself.
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "var x: Integer;\n" +
+                "function Q: Integer;\n" +
+                "  procedure Q;\n" +
+                "  begin\n" +
+                "    x := 7;\n" +
+                "  end;\n" +
+                "begin\n" +
+                "  Q;\n" +
+                "  Q := 9;\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+            var pool = frontend.StringPool!;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            var identities = functions.Select(i => pool.Resolve(hlir[i].Payload)).ToList();
+            var calls = FindByKind(hlir, HlirNodeKind.Call)
+                .Select(i => pool.Resolve(hlir[i].Payload)).ToList();
+            var identifiers = FindByKind(hlir, HlirNodeKind.Identifier)
+                .Select(i => pool.Resolve(hlir[i].Payload)).ToList();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "a nested procedure sharing its enclosing function's name is ordinary Pascal and must be accepted");
+                Assert.That(identities, Does.Contain("q"),
+                    "the enclosing function keeps its own identity");
+                Assert.That(identities.Count(name => name != "q" && name != "main"),
+                    Is.EqualTo(1),
+                    "the nested procedure needs an identity distinct from the enclosing function and its result slot");
+                Assert.That(identities, Does.Not.Contain("__result$q"),
+                    "no callable may carry the result slot as its identity");
+                Assert.That(calls, Has.Count.EqualTo(1),
+                    "the one statement call is the nested procedure call");
+                Assert.That(calls.Count(name => name != "q"), Is.EqualTo(1),
+                    "the call inside the function must target the nested procedure, not recurse into the enclosing function");
+                Assert.That(identities, Does.Contain(calls.First(name => name != "q")),
+                    "the inner call target must be the nested procedure's declared identity");
+                Assert.That(identifiers, Does.Contain("__result$q"),
+                    "the result assignment still names the function's private result slot");
+                Assert.That(
+                    () => new HlirTreeToMlirTransformer(pool).Transform(hlir),
+                    Throws.Nothing,
+                    "lowering must accept the program");
             }
         }
 

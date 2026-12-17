@@ -300,7 +300,12 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   the transformer's identifier scopes (innermost declaration wins;
   globals, constants, nested callables, and the result enter as
   identity entries, so a global read inside a callable still names
-  the global).
+  the global). Callable bindings resolve through separate scopes of
+  their own, because one name can declare both in a single scope: a
+  function `Q` declaring a nested procedure `Q` binds `Q := 9` to its
+  result slot and `Q;` to the nested callable, whose identity is
+  distinct from the enclosing function and from the result slot
+  (`PascalProcedureDeclarationTests.ParseToHlir_NestedProcedureSharingEnclosingFunctionName_CallTargetsNestedCallable`).
   Parameters and the result live in static slots, so a recursive call
   would overwrite its caller's values: the semantic analyzer rejects
   recursion with a loud diagnostic instead. A `var` (by-reference) or

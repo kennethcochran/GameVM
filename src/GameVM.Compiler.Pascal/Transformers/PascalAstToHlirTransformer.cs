@@ -60,6 +60,15 @@ namespace GameVM.Compiler.Pascal.Transformers
         // from capturing references that belong to the inner
         // declaration.
         private readonly List<Dictionary<string, uint>> _identifierScopes = new();
+
+        // Callable bindings, innermost callable last: source name ->
+        // callable identity pool offset. Kept apart from the
+        // identifier scopes because one name can declare both in a
+        // single scope: a function Q that declares a nested
+        // procedure Q binds `Q := 9` to its result slot and `Q;` to
+        // the nested callable. One shared map lets whichever entry
+        // registers first swallow the other declaration.
+        private readonly List<Dictionary<string, uint>> _callableScopes = new();
         private readonly SymbolTableBuilder _symbolBuilder = new();
         private readonly DeclarationContextBuilder _contextBuilder = new();
         private int _currentContextId;
@@ -77,6 +86,7 @@ namespace GameVM.Compiler.Pascal.Transformers
 
             _constantValues.Clear();
             _identifierScopes.Clear();
+            _callableScopes.Clear();
             _currentContextId = _contextBuilder.Add(0, 0, ContextKind.Module);
 
             int programIdx = FindProgramRoot(astTree);
@@ -163,7 +173,8 @@ namespace GameVM.Compiler.Pascal.Transformers
             // no enclosing scope and keeps its own name.
             uint identityOffset = isProgramEntry
                 ? astTree[fnIdx].Payload
-                : ResolveIdentifierSlot(astTree[fnIdx].Payload);
+                : ResolveCallableIdentity(astTree[fnIdx].Payload)
+                    ?? ResolveIdentifierSlot(astTree[fnIdx].Payload);
             string callableIdentity = _pool.Resolve(identityOffset);
             var scope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             var parameterHlir = new List<int>();
@@ -186,7 +197,10 @@ namespace GameVM.Compiler.Pascal.Transformers
             }
             AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, callableIdentity, scope);
             CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
+            var callableScope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            CollectCallableBindings(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, callableScope);
             _identifierScopes.Add(scope);
+            _callableScopes.Add(callableScope);
             int bodyHlir;
             try
             {
@@ -195,6 +209,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             finally
             {
                 _identifierScopes.RemoveAt(_identifierScopes.Count - 1);
+                _callableScopes.RemoveAt(_callableScopes.Count - 1);
             }
 
             if (!isProgramEntry)
@@ -293,6 +308,62 @@ namespace GameVM.Compiler.Pascal.Transformers
                 AddDeclarationShadow(astTree, bodyChildren[i], isProgramEntry, callableIdentity, scope);
         }
 
+        /// <summary>
+        /// Adds a callable binding for every callable this scope
+        /// declares, under the same identity its declaration will
+        /// carry. These bindings live apart from the identifier
+        /// scope, so a nested callable sharing its enclosing
+        /// function's name registers here even though that name
+        /// already names the function's result slot there.
+        /// </summary>
+        private void CollectCallableBindings(
+            AstTree astTree, int fnIdx, int bodyIdx, bool isProgramEntry,
+            string callableIdentity, Dictionary<string, uint> callableScope)
+        {
+            var fnChildren = astTree.Children(fnIdx);
+            for (int i = 0; i < fnChildren.Length - 1; i++)
+                AddCallableBinding(astTree, fnChildren[i], isProgramEntry, callableIdentity, callableScope);
+
+            var bodyChildren = astTree.Children(bodyIdx);
+            for (int i = 0; i < bodyChildren.Length; i++)
+                AddCallableBinding(astTree, bodyChildren[i], isProgramEntry, callableIdentity, callableScope);
+        }
+
+        private void AddCallableBinding(
+            AstTree astTree, int declIdx, bool isProgramEntry,
+            string callableIdentity, Dictionary<string, uint> callableScope)
+        {
+            if ((PascalAstNodeKind)astTree.GetKind(declIdx) != PascalAstNodeKind.MethodDeclaration)
+                return;
+
+            string name = _pool.Resolve(astTree[declIdx].Payload);
+            if (name.Length > 0 && !callableScope.ContainsKey(name))
+                callableScope[name] = CallableIdentityOffset(astTree, declIdx, isProgramEntry, callableIdentity);
+        }
+
+        // A program-level callable keeps its bare name, except one
+        // named Main: it shares the program entry's identity
+        // ("main"), so it takes a scoped identity exactly as a
+        // nested callable does — otherwise two FunctionDeclarations
+        // carry one payload and lowering refuses them as duplicates.
+        // A callable declared inside another callable gets a scoped
+        // identity naming its enclosing callable, so a same-named
+        // declaration in a sibling scope is a distinct callable
+        // downstream — distinct label, signature, result slot, and
+        // parameter/local slots (those mangle with this identity).
+        // The `$` separators cannot appear in a Pascal identifier.
+        private uint CallableIdentityOffset(
+            AstTree astTree, int declIdx, bool isProgramEntry, string callableIdentity)
+        {
+            string name = _pool.Resolve(astTree[declIdx].Payload);
+            if (isProgramEntry &&
+                !string.Equals(name, callableIdentity, StringComparison.OrdinalIgnoreCase))
+                return astTree[declIdx].Payload;
+
+            return _pool.Intern(
+                $"__callable${callableIdentity.ToLowerInvariant()}${name.ToLowerInvariant()}");
+        }
+
         private void AddDeclarationShadow(
             AstTree astTree, int declIdx, bool isProgramEntry,
             string callableIdentity, Dictionary<string, uint> scope)
@@ -300,32 +371,11 @@ namespace GameVM.Compiler.Pascal.Transformers
             PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(declIdx);
             if (kind == PascalAstNodeKind.MethodDeclaration)
             {
-                if (isProgramEntry &&
-                    !string.Equals(
-                        _pool.Resolve(astTree[declIdx].Payload),
-                        callableIdentity,
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    AddShadow(scope, astTree[declIdx].Payload);
-                    return;
-                }
-                // A program-level callable named Main shares the program
-                // entry's identity ("main"), so it takes the scoped
-                // identity below exactly as a nested callable does —
-                // otherwise two FunctionDeclarations carry one payload
-                // and lowering refuses them as duplicates.
-                // A callable declared inside another callable gets a
-                // scoped identity naming its enclosing callable, so a
-                // same-named declaration in a sibling scope is a
-                // distinct callable downstream — distinct label,
-                // signature, result slot, and parameter/local slots
-                // (those mangle with this identity). The `$`
-                // separators cannot appear in a Pascal identifier.
                 string nestedName = _pool.Resolve(astTree[declIdx].Payload);
                 if (nestedName.Length > 0 && !scope.ContainsKey(nestedName))
                 {
-                    scope[nestedName] = _pool.Intern(
-                        $"__callable${callableIdentity.ToLowerInvariant()}${nestedName.ToLowerInvariant()}");
+                    scope[nestedName] = CallableIdentityOffset(
+                        astTree, declIdx, isProgramEntry, callableIdentity);
                 }
                 return;
             }
@@ -385,6 +435,24 @@ namespace GameVM.Compiler.Pascal.Transformers
                     return slotOffset;
             }
             return nameOffset;
+        }
+
+        /// <summary>Resolves a call target (or a nested declaration's
+        /// own identity) through the callable bindings: the innermost
+        /// scope declaring a callable of the name decides, so a call
+        /// inside a function to a nested callable sharing the
+        /// function's name targets the nested callable, never the
+        /// result slot the identifier scope binds that name to. Null
+        /// when no enclosing scope declares such a callable.</summary>
+        private uint? ResolveCallableIdentity(uint nameOffset)
+        {
+            string name = _pool.Resolve(nameOffset);
+            for (int i = _callableScopes.Count - 1; i >= 0; i--)
+            {
+                if (_callableScopes[i].TryGetValue(name, out uint identityOffset))
+                    return identityOffset;
+            }
+            return null;
         }
 
         /// <summary>
@@ -860,14 +928,19 @@ namespace GameVM.Compiler.Pascal.Transformers
                 return _builder.Add((byte)HlirNodeKind.Output, 0, outputPayload, HlirPayloadKind.Immediate, argIndices.ToArray());
             }
 
-            // The call targets the declaration this scope resolves
-            // the name to: a nested callable's scoped identity, a
-            // program-level callable's bare name. Inside a function
-            // body the name resolves to the result slot instead
-            // (`__result$helper`); a call there targets the callable
-            // itself, so strip the result prefix back to the
+            // The call targets the callable this scope binds the
+            // name to: a nested callable's scoped identity, a
+            // program-level callable's bare name. Callable bindings
+            // are separate from identifier slots, so a call inside
+            // a function to a nested callable sharing the function's
+            // name reaches the nested callable while an assignment
+            // to that name still names the result slot. A name no
+            // scope binds as a callable (an undeclared callee the
+            // analyzer reports) keeps its identifier resolution,
+            // with a result-slot prefix stripped back to the
             // identity the declaration carries.
-            uint targetOffset = ResolveIdentifierSlot(nameOffset);
+            uint targetOffset = ResolveCallableIdentity(nameOffset)
+                ?? ResolveIdentifierSlot(nameOffset);
             string targetName = _pool.Resolve(targetOffset);
             const string RESULT_PREFIX = "__result$";
             if (targetName.StartsWith(RESULT_PREFIX, StringComparison.Ordinal))
