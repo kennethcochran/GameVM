@@ -32,6 +32,14 @@ public sealed class HlirTreeToMlirTransformer
     private int _callResultCounter;
     private int _functionDepth;
 
+    // The callable bodies currently being lowered, outermost first.
+    // Argument capture slots are namespaced by the innermost body:
+    // a capture stays live across the calls its later arguments make,
+    // and a callee body lowered separately starts its own argument
+    // evaluation at depth zero, so depth and position alone would
+    // let the callee's captures overwrite the caller's saved values.
+    private readonly List<uint> _enclosingCallables = new();
+
     // The two scratch slots signed-comparison biasing writes into,
     // allocated once per Transform and reused by every comparison:
     // a biased pair is consumed by the compare immediately after it
@@ -84,6 +92,8 @@ public sealed class HlirTreeToMlirTransformer
         _forCounter = 0;
         _callArgDepth = 0;
         _callResultCounter = 0;
+        _functionDepth = 0;
+        _enclosingCallables.Clear();
         Array.Clear(_biasScratchOffsets);
         CollectSignatures(tree);
         _nextBlockId = 1;
@@ -283,12 +293,14 @@ public sealed class HlirTreeToMlirTransformer
                 if (bodyChildren.Length > 0)
                 {
                     _functionDepth++;
+                    _enclosingCallables.Add(node.Payload);
                     try
                     {
                         ProcessNode(tree, ChildIndex(tree, idx, bodyChildren.Length - 1), builder);
                     }
                     finally
                     {
+                        _enclosingCallables.RemoveAt(_enclosingCallables.Count - 1);
                         _functionDepth--;
                     }
                 }
@@ -779,16 +791,25 @@ public sealed class HlirTreeToMlirTransformer
             });
     }
 
-    // Capture slots are named by argument-evaluation nesting depth
-    // and position, not minted fresh per argument: a capture is
-    // consumed by its parameter assignment before the Call, so
-    // sequential calls reuse the same slots, while a nested call's
-    // captures (live alongside the outer call's earlier ones) get
-    // the next depth. A fresh slot per argument retained one
-    // two-byte zero-page slot per call site until RAM exhausted.
+    // Capture slots are named by enclosing body, argument-evaluation
+    // nesting depth, and position, not minted fresh per argument: a
+    // capture is consumed by its parameter assignment before the
+    // Call, so sequential calls in one body reuse the same slots,
+    // while a nested call's captures (live alongside the outer
+    // call's earlier ones) get the next depth. The body segment
+    // keeps a callee's captures — lowered separately, again from
+    // depth zero — from overwriting a caller's capture that is
+    // still live across the call. A fresh slot per argument
+    // retained one two-byte zero-page slot per call site until RAM
+    // exhausted.
     private uint CopyToCallArgumentSlot(uint argSlot, int depth, int position, InstListBuilder builder)
     {
-        uint copyOffset = _pool.Intern($"__call_arg_{depth}_{position}");
+        // The fallback carries a '$', which no source identifier can
+        // contain, so it can never collide with a callable named Main.
+        string body = _enclosingCallables.Count > 0
+            ? _pool.Resolve(_enclosingCallables[^1])
+            : "$main";
+        uint copyOffset = _pool.Intern($"__call_arg_{body}_{depth}_{position}");
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, copyOffset, argSlot);
         return copyOffset;
     }

@@ -1784,9 +1784,30 @@ public class HlirTreeToMlirTransformerTests
             "begin\n  F := v\nend;\n" +
             "begin\n  a := 1;\n  x := F(a, Bump(0));\nend.";
         var mlir = CompilePascal(program, out var pool);
-        int captureIdx = FindAssign(mlir, pool.Intern("__call_arg_0_0"), pool.Intern("a"));
+        int captureIdx = -1;
+        int paramIdx = -1;
+        string? captureSlot = null;
+        string? paramSource = null;
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            string dest = pool.Resolve(ops[0]);
+            string source = pool.Resolve(ops[1]);
+            if (dest.StartsWith("__call_arg_", System.StringComparison.Ordinal) && source == "a")
+            {
+                captureIdx = i;
+                captureSlot = dest;
+            }
+            if (dest == "__param$f$v" &&
+                source.StartsWith("__call_arg_", System.StringComparison.Ordinal))
+            {
+                paramIdx = i;
+                paramSource = source;
+            }
+        }
         int bumpCallIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Call);
-        int paramIdx = FindAssign(mlir, pool.Intern("__param$f$v"), pool.Intern("__call_arg_0_0"));
 
         using (Assert.EnterMultipleScope())
         {
@@ -1796,6 +1817,8 @@ public class HlirTreeToMlirTransformerTests
                 "the capture must precede the later argument's call, which writes a");
             Assert.That(paramIdx, Is.GreaterThan(bumpCallIdx),
                 "the parameter receives the captured value, not the slot Bump overwrote");
+            Assert.That(paramSource, Is.EqualTo(captureSlot),
+                "the parameter reads the slot the first argument was captured into");
         }
     }
 
@@ -1832,6 +1855,55 @@ public class HlirTreeToMlirTransformerTests
         Assert.That(captureSlots, Has.Count.EqualTo(3),
             "two sequential F calls and G's first argument share one slot; " +
             "G's second argument and the nested F argument each need their own");
+    }
+
+    [Test]
+    public void CalleeBodyCallDoesNotReuseCallersLiveCaptureSlot()
+    {
+        // `F(a, Bump(0))` saves `a` in a capture slot that stays live
+        // across the Bump call. Bump's body is lowered separately, so
+        // its own call `H(9)` starts again at argument depth zero; if
+        // capture slots are named by depth and position alone, H's
+        // argument lands in the same slot and F receives 9 instead of
+        // the saved `a` — a silent miscompile with no recursion.
+        // Capture slots must also be separated by enclosing body.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function H(v: Integer): Integer;\n" +
+            "begin\n  H := v\nend;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  Bump := H(9)\nend;\n" +
+            "function F(v, w: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n  a := 1;\n  x := F(a, Bump(0));\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        string? savedA = null;
+        string? savedNine = null;
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            string dest = pool.Resolve(ops[0]);
+            if (!dest.StartsWith("__call_arg_", System.StringComparison.Ordinal))
+                continue;
+            string source = pool.Resolve(ops[1]);
+            if (source == "a")
+                savedA = dest;
+            if (source == "9")
+                savedNine = dest;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(savedA, Is.Not.Null,
+                "the first argument must be captured before Bump evaluates");
+            Assert.That(savedNine, Is.Not.Null,
+                "Bump's call to H must capture its argument");
+            Assert.That(savedNine, Is.Not.EqualTo(savedA),
+                "H's argument capture must not overwrite the caller's live saved argument");
+        }
     }
 
     [Test]
