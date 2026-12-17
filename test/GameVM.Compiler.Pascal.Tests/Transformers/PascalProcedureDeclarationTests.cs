@@ -931,6 +931,77 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void ParseToHlir_CallBeforeLaterSiblingDeclaration_BindsToVisibleOuterProcedure()
+        {
+            // Declarations take effect in order: Early is declared
+            // before Bar's nested Foo, so the Foo Early calls is the
+            // visible parameterless outer Foo, not the later sibling
+            // Foo(v). Lowering must bind the call to the same
+            // declaration semantic analysis accepted it against, or
+            // the zero-argument call is checked against the sibling's
+            // one-argument signature and the valid program is
+            // rejected. A call after the sibling declaration binds
+            // to the sibling.
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "var x: Integer;\n" +
+                "procedure Foo;\n" +
+                "begin\n" +
+                "  x := 1;\n" +
+                "end;\n" +
+                "procedure Bar;\n" +
+                "  procedure Early;\n" +
+                "  begin\n" +
+                "    Foo;\n" +
+                "  end;\n" +
+                "  procedure Foo(v: Integer);\n" +
+                "  begin\n" +
+                "    x := v;\n" +
+                "  end;\n" +
+                "begin\n" +
+                "  Early;\n" +
+                "  Foo(2);\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "  Bar;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+            var pool = frontend.StringPool!;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            var identities = functions.Select(i => hlir[i].Payload).ToList();
+            int earlyIdx = functions.First(i =>
+                pool.Resolve(hlir[i].Payload).Contains("early"));
+            var earlyCalls = Subtree(hlir, earlyIdx)
+                .Where(i => hlir.GetKind(i) == (byte)HlirNodeKind.Call)
+                .ToList();
+            var argumentCalls = FindByKind(hlir, HlirNodeKind.Call)
+                .Where(i => hlir.Children(i).Length == 1)
+                .ToList();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "calling the visible outer Foo before the sibling is declared is valid Pascal");
+                Assert.That(earlyCalls, Has.Count.EqualTo(1));
+                Assert.That(pool.Resolve(hlir[earlyCalls[0]].Payload), Is.EqualTo("foo"),
+                    "Early's zero-argument call must target the outer Foo");
+                Assert.That(argumentCalls, Has.Count.EqualTo(1));
+                Assert.That(pool.Resolve(hlir[argumentCalls[0]].Payload), Is.Not.EqualTo("foo"),
+                    "the call after the sibling declaration must target the sibling Foo(v)");
+                Assert.That(identities, Does.Contain(hlir[argumentCalls[0]].Payload),
+                    "the sibling call target must be a declared callable's identity");
+                Assert.That(
+                    () => new HlirTreeToMlirTransformer(pool).Transform(hlir),
+                    Throws.Nothing,
+                    "lowering must accept the zero-argument call against the outer Foo's signature");
+            }
+        }
+
+        [Test]
         public void ParseToHlir_ProcedureBodyUsingUndeclaredVariable_ReportsUndefinedVariable()
         {
             var frontend = new PascalFrontend();

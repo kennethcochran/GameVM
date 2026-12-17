@@ -67,8 +67,20 @@ namespace GameVM.Compiler.Pascal.Transformers
         // single scope: a function Q that declares a nested
         // procedure Q binds `Q := 9` to its result slot and `Q;` to
         // the nested callable. One shared map lets whichever entry
-        // registers first swallow the other declaration.
+        // registers first swallow the other declaration. A binding
+        // registers when its declaration is reached in walk order,
+        // never precollected for the whole scope: semantic analysis
+        // registers declarations in that same order, so a call in an
+        // earlier nested procedure to a visible outer callable binds
+        // to the outer declaration even when a later sibling declares
+        // the same name — precollecting the sibling would retarget
+        // the call to a declaration the analyzer never selected.
         private readonly List<Dictionary<string, uint>> _callableScopes = new();
+
+        // The callable each scope belongs to, innermost last, parallel
+        // to _callableScopes: a declaration's identity is computed
+        // from its enclosing callable when the declaration is reached.
+        private readonly List<(bool IsProgramEntry, string CallableIdentity)> _callableScopeContexts = new();
         private readonly SymbolTableBuilder _symbolBuilder = new();
         private readonly DeclarationContextBuilder _contextBuilder = new();
         private int _currentContextId;
@@ -87,6 +99,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             _constantValues.Clear();
             _identifierScopes.Clear();
             _callableScopes.Clear();
+            _callableScopeContexts.Clear();
             _currentContextId = _contextBuilder.Add(0, 0, ContextKind.Module);
 
             int programIdx = FindProgramRoot(astTree);
@@ -167,10 +180,10 @@ namespace GameVM.Compiler.Pascal.Transformers
             // reads and assignment targets name the parameter slot.
             string callableName = _pool.Resolve(astTree[fnIdx].Payload);
             // This callable's identity was registered in the enclosing
-            // scope when the enclosing callable collected its
-            // declarations: the bare name at program level, the scoped
-            // identity inside another callable. The program entry has
-            // no enclosing scope and keeps its own name.
+            // scope when the walk reached its declaration: the bare
+            // name at program level, the scoped identity inside
+            // another callable. The program entry has no enclosing
+            // scope and keeps its own name.
             uint identityOffset = isProgramEntry
                 ? astTree[fnIdx].Payload
                 : ResolveCallableIdentity(astTree[fnIdx].Payload)
@@ -198,9 +211,9 @@ namespace GameVM.Compiler.Pascal.Transformers
             AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, callableIdentity, scope);
             CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
             var callableScope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
-            CollectCallableBindings(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, callableScope);
             _identifierScopes.Add(scope);
             _callableScopes.Add(callableScope);
+            _callableScopeContexts.Add((isProgramEntry, callableIdentity));
             int bodyHlir;
             try
             {
@@ -210,6 +223,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             {
                 _identifierScopes.RemoveAt(_identifierScopes.Count - 1);
                 _callableScopes.RemoveAt(_callableScopes.Count - 1);
+                _callableScopeContexts.RemoveAt(_callableScopeContexts.Count - 1);
             }
 
             if (!isProgramEntry)
@@ -284,16 +298,18 @@ namespace GameVM.Compiler.Pascal.Transformers
         }
 
         /// <summary>
-        /// Adds entries to a callable's identifier scope for every
-        /// other name it declares — ordinary locals with their own
-        /// mangled slots, constants as identity entries, nested
-        /// callables under their scoped identity, and the function
-        /// result variable naming its own result slot — so a
-        /// reference to one of those names resolves to its own slot
-        /// and is never captured by an enclosing callable's parameter
-        /// or local of the same name. Parameters already in the scope win: a
-        /// same-scope redeclaration is not legal Pascal, and the
-        /// parameter is the declaration the body was written against.
+        /// Adds entries to a callable's identifier scope for the
+        /// variable and constant names it declares — ordinary locals
+        /// with their own mangled slots, constants as identity
+        /// entries — so a reference to one of those names resolves to
+        /// its own slot and is never captured by an enclosing
+        /// callable's parameter or local of the same name. Nested
+        /// callables are not collected here: their bindings register
+        /// in declaration order (RegisterCallableDeclaration), as
+        /// semantic analysis registers them. Parameters already in
+        /// the scope win: a same-scope redeclaration is not legal
+        /// Pascal, and the parameter is the declaration the body was
+        /// written against.
         /// </summary>
         private void CollectDeclarationShadows(
             AstTree astTree, int fnIdx, int bodyIdx, bool isProgramEntry,
@@ -309,36 +325,42 @@ namespace GameVM.Compiler.Pascal.Transformers
         }
 
         /// <summary>
-        /// Adds a callable binding for every callable this scope
-        /// declares, under the same identity its declaration will
-        /// carry. These bindings live apart from the identifier
+        /// Registers a callable declaration in the enclosing scope at
+        /// the point the walk reaches it, before its body lowers —
+        /// the order semantic analysis registers declarations in, so
+        /// both passes resolve every call to the same declaration. A
+        /// later sibling of the same name therefore cannot capture a
+        /// call an earlier nested procedure made to a visible outer
+        /// callable. The binding lives apart from the identifier
         /// scope, so a nested callable sharing its enclosing
         /// function's name registers here even though that name
-        /// already names the function's result slot there.
+        /// already names the function's result slot there; the
+        /// identifier shadow registers alongside it, so identifier
+        /// references after the declaration resolve to this callable
+        /// and earlier ones still resolve outward.
         /// </summary>
-        private void CollectCallableBindings(
-            AstTree astTree, int fnIdx, int bodyIdx, bool isProgramEntry,
-            string callableIdentity, Dictionary<string, uint> callableScope)
+        private void RegisterCallableDeclaration(AstTree astTree, int declIdx)
         {
-            var fnChildren = astTree.Children(fnIdx);
-            for (int i = 0; i < fnChildren.Length - 1; i++)
-                AddCallableBinding(astTree, fnChildren[i], isProgramEntry, callableIdentity, callableScope);
+            if (_callableScopes.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    "Callable declaration reached outside any callable scope; " +
+                    "declarations lower only inside an enclosing callable body.");
+            }
 
-            var bodyChildren = astTree.Children(bodyIdx);
-            for (int i = 0; i < bodyChildren.Length; i++)
-                AddCallableBinding(astTree, bodyChildren[i], isProgramEntry, callableIdentity, callableScope);
-        }
-
-        private void AddCallableBinding(
-            AstTree astTree, int declIdx, bool isProgramEntry,
-            string callableIdentity, Dictionary<string, uint> callableScope)
-        {
-            if ((PascalAstNodeKind)astTree.GetKind(declIdx) != PascalAstNodeKind.MethodDeclaration)
+            var context = _callableScopeContexts[_callableScopeContexts.Count - 1];
+            string name = _pool.Resolve(astTree[declIdx].Payload);
+            if (name.Length == 0)
                 return;
 
-            string name = _pool.Resolve(astTree[declIdx].Payload);
-            if (name.Length > 0 && !callableScope.ContainsKey(name))
-                callableScope[name] = CallableIdentityOffset(astTree, declIdx, isProgramEntry, callableIdentity);
+            uint identityOffset = CallableIdentityOffset(
+                astTree, declIdx, context.IsProgramEntry, context.CallableIdentity);
+            var callableScope = _callableScopes[_callableScopes.Count - 1];
+            if (!callableScope.ContainsKey(name))
+                callableScope[name] = identityOffset;
+            var identifierScope = _identifierScopes[_identifierScopes.Count - 1];
+            if (!identifierScope.ContainsKey(name))
+                identifierScope[name] = identityOffset;
         }
 
         // A program-level callable keeps its bare name, except one
@@ -369,16 +391,6 @@ namespace GameVM.Compiler.Pascal.Transformers
             string callableIdentity, Dictionary<string, uint> scope)
         {
             PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(declIdx);
-            if (kind == PascalAstNodeKind.MethodDeclaration)
-            {
-                string nestedName = _pool.Resolve(astTree[declIdx].Payload);
-                if (nestedName.Length > 0 && !scope.ContainsKey(nestedName))
-                {
-                    scope[nestedName] = CallableIdentityOffset(
-                        astTree, declIdx, isProgramEntry, callableIdentity);
-                }
-                return;
-            }
             if (kind != PascalAstNodeKind.VariableDeclaration &&
                 kind != PascalAstNodeKind.ConstantDefinition)
                 return;
@@ -555,10 +567,13 @@ namespace GameVM.Compiler.Pascal.Transformers
                 case PascalAstNodeKind.MethodCall:
                     return ProcessMethodCall(astTree, stmtIdx);
                 case PascalAstNodeKind.MethodDeclaration:
-                    // A user procedure declaration nested in a block: lower it
-                    // as a callable FunctionDeclaration (body + implicit
-                    // return) so HLIR->MLIR branches over it on the entry path
-                    // and emits its label for Call sites to target.
+                    // A user procedure declaration nested in a block: register
+                    // it in the enclosing scope now — declaration order is
+                    // visibility order — then lower it as a callable
+                    // FunctionDeclaration (body + implicit return) so
+                    // HLIR->MLIR branches over it on the entry path and emits
+                    // its label for Call sites to target.
+                    RegisterCallableDeclaration(astTree, stmtIdx);
                     return ProcessFunction(astTree, stmtIdx, isProgramEntry: false);
                 case PascalAstNodeKind.Nop:
                     return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
