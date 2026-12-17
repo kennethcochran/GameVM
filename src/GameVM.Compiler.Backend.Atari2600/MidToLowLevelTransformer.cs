@@ -49,7 +49,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         private int _maxCallDepth = 1;
 
         // Sentinel naming the implicit program entry in the call graph.
-        private const uint ProgramEntry = uint.MaxValue;
+        private const uint PROGRAM_ENTRY = uint.MaxValue;
 
         // Width in zero-page slots of each variable in the slab being
         // transformed (1 or 2), inferred up front by InferWidths.
@@ -1472,7 +1472,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                 if (inputSlab.GetKind(i) != (byte)MlirInstructionKind.Call
                     || inputSlab.GetArgCount(i) < 1)
                     continue;
-                uint caller = ProgramEntry;
+                uint caller = PROGRAM_ENTRY;
                 int innermostStart = -1;
                 foreach ((int start, int end, uint callee) in bodies)
                 {
@@ -1490,7 +1490,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                 targets.Add(inputSlab.GetOperand(i, 0));
             }
 
-            int depth = LongestCallChain(edges, ProgramEntry,
+            int depth = LongestCallChain(edges, PROGRAM_ENTRY,
                 new Dictionary<uint, int>(), new HashSet<uint>());
             return Math.Max(1, depth);
         }
