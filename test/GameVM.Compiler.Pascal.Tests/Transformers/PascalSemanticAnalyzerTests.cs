@@ -671,4 +671,73 @@ public class PascalSemanticAnalyzerTests
         var errors = Analyze("program Test;\nprocedure P(s: string; b: Boolean);\nbegin\nend;\nbegin\n  P('hello', true);\nend.");
         Assert.That(errors, Is.Empty);
     }
+
+    [Test]
+    public void Analyze_CallToNestedCallableSharingEnclosingName_NoError()
+    {
+        // The inner Q shadows the outer Q in the outer body, so the
+        // call there targets the inner declaration and is not
+        // recursion, even though both declarations share the name.
+        var errors = Analyze(
+            "program Test;\n" +
+            "procedure Q;\n" +
+            "  procedure Q;\n" +
+            "  begin\n" +
+            "  end;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_InnerCallableCallingItself_ReportsRecursiveCall()
+    {
+        // Guard: shadowing does not license true recursion — inside
+        // the inner Q, the name binds to the inner declaration, so a
+        // call there is a recursive call to itself.
+        var errors = Analyze(
+            "program Test;\n" +
+            "procedure Q;\n" +
+            "  procedure Q;\n" +
+            "  begin\n" +
+            "    Q;\n" +
+            "  end;\n" +
+            "begin\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Recursive call to 'q'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0005"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallableCallingItself_ReportsRecursiveCall()
+    {
+        // Guard: with no shadowing declaration, a call naming the
+        // enclosing callable is still recursion.
+        var errors = Analyze(
+            "program Test;\n" +
+            "procedure Q;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Recursive call to 'q'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0005"));
+        }
+    }
 }

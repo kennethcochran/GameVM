@@ -56,11 +56,24 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// call sites validate arguments against the declaration in scope.</summary>
         private readonly Dictionary<uint, List<(string Name, string? Type)>> _procedureParameterTypes = new();
         /// <summary>Callables whose bodies are currently being walked,
-        /// innermost last. A call naming one of them is recursion: with
-        /// static parameter and result slots a recursive call overwrites
-        /// its caller's parameters, so it must be a loud diagnostic
-        /// (PAS0005), never a silent miscompile.</summary>
-        private readonly List<uint> _enclosingCallables = new();
+        /// innermost last, each with the scope depth at which it was
+        /// declared. A call whose innermost visible declaration is one
+        /// of them is recursion: with static parameter and result slots
+        /// a recursive call overwrites its caller's parameters, so it
+        /// must be a loud diagnostic (PAS0005), never a silent
+        /// miscompile. The depth is what tells declarations apart when
+        /// a nested callable shares its enclosing callable's name —
+        /// both carry the same payload, so the name alone cannot say
+        /// which declaration a call binds to.</summary>
+        private readonly List<(uint Payload, int Depth)> _enclosingCallables = new();
+        /// <summary>Callable declarations currently in scope, each with
+        /// the scope depth at which it was declared. The innermost
+        /// visible declaration of a name is the one with the greatest
+        /// depth, and a call binds to it. Scoped like
+        /// <see cref="_declaredProcedures"/>: snapshot/restored around a
+        /// callable body in ProcessMethodDeclaration, with the
+        /// callable's own entry kept.</summary>
+        private readonly List<(uint Payload, int Depth)> _visibleCallables = new();
         /// <summary>Declared variables indexed by name, case-insensitively:
         /// each entry maps a declared variable's name to its canonical pool
         /// offset (the offset the declaration interned). The index is the
@@ -130,6 +143,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             _declaredProcedures.Clear();
             _procedureParameterTypes.Clear();
             _enclosingCallables.Clear();
+            _visibleCallables.Clear();
             _declaredVariableByName.Clear();
             _typeDefinitions.Clear();
             _reportedUndefinedTypes.Clear();
@@ -227,6 +241,13 @@ namespace GameVM.Compiler.Pascal.Semantics
             // call to it from inside its own body is recursion and is
             // reported (PAS0005), not accepted.
             _declaredProcedures.Add(astTree[stmtIdx].Payload);
+            // The declaration's scope depth is the number of callables
+            // enclosing the declaration itself: a callable declared
+            // inside another is one level deeper than its enclosing
+            // callable, so a same-named inner declaration is the
+            // innermost visible one in the enclosing body.
+            int declarationDepth = _enclosingCallables.Count;
+            _visibleCallables.Add((astTree[stmtIdx].Payload, declarationDepth));
 
             // Declarations inside a callable are scoped to it: a
             // procedure-local constant or variable must not become visible
@@ -238,6 +259,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             var savedConstants = new HashSet<uint>(_constants);
             var savedConstantKinds = new Dictionary<string, PascalAstNodeKind>(_constantKinds, StringComparer.OrdinalIgnoreCase);
             var savedProcedures = new HashSet<uint>(_declaredProcedures);
+            var savedVisibleCallables = new List<(uint Payload, int Depth)>(_visibleCallables);
             var savedNames = new Dictionary<string, uint>(_declaredVariableByName, StringComparer.OrdinalIgnoreCase);
             var savedTypeDefinitions = new Dictionary<string, string?>(_typeDefinitions, StringComparer.OrdinalIgnoreCase);
 
@@ -283,7 +305,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             // as savedProcedures, which is taken after this callable's name
             // is registered.
             var savedParameterTypes = new Dictionary<uint, List<(string Name, string? Type)>>(_procedureParameterTypes);
-            _enclosingCallables.Add(astTree[stmtIdx].Payload);
+            _enclosingCallables.Add((astTree[stmtIdx].Payload, declarationDepth));
             try
             {
                 if (mChildren.Length > 0)
@@ -306,6 +328,8 @@ namespace GameVM.Compiler.Pascal.Semantics
                 _constantKinds[pair.Key] = pair.Value;
             _declaredProcedures.Clear();
             _declaredProcedures.UnionWith(savedProcedures);
+            _visibleCallables.Clear();
+            _visibleCallables.AddRange(savedVisibleCallables);
             _procedureParameterTypes.Clear();
             foreach (var pair in savedParameterTypes)
                 _procedureParameterTypes[pair.Key] = pair.Value;
@@ -334,7 +358,26 @@ namespace GameVM.Compiler.Pascal.Semantics
 
             bool isBuiltInOutput = string.Equals(callee, "write", StringComparison.OrdinalIgnoreCase) ||
                                    string.Equals(callee, "writeln", StringComparison.OrdinalIgnoreCase);
-            bool isRecursive = !isBuiltInOutput && _enclosingCallables.Contains(calleeOffset);
+            // A call binds to the innermost visible declaration of the
+            // name — the visible declaration at the greatest scope
+            // depth — and is recursive only when that declaration is
+            // an enclosing callable. A nested callable sharing its
+            // enclosing callable's name shadows it in the enclosing
+            // body, so a call there targets the inner declaration and
+            // is not recursion; inside the inner body the same name
+            // binds to the inner declaration itself, which is.
+            bool isRecursive = false;
+            if (!isBuiltInOutput)
+            {
+                int innermostDepth = -1;
+                foreach (var visible in _visibleCallables)
+                {
+                    if (visible.Payload == calleeOffset && visible.Depth > innermostDepth)
+                        innermostDepth = visible.Depth;
+                }
+                isRecursive = innermostDepth >= 0 &&
+                    _enclosingCallables.Contains((calleeOffset, innermostDepth));
+            }
             bool isUndefined = !isBuiltInOutput && !_declaredProcedures.Contains(calleeOffset);
             if (isRecursive)
             {
