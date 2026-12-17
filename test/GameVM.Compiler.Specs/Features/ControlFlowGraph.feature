@@ -3,10 +3,7 @@ Feature: Control flow graph construction
   I want the compiler to build the control-flow structure of my program as it compiles
   So that the loops and branches I write keep working exactly as written
 
-  # Guard: wiring the control-flow graph into the pipeline must not
-  # change what a program does. A loop that computes a product by
-  # repeated multiplication must still compile to a working ROM.
-  Scenario: A loop that computes a product keeps working
+  Background:
     Given the following Pascal program:
       """
       program Test;
@@ -23,7 +20,17 @@ Feature: Control flow graph construction
       end.
       """
     When I compile the program
-    And I run the program in MAME
+
+  # Compilation is verified whether or not MAME is available to run
+  # the ROM; the runtime scenario below adds the execution check.
+  Scenario: A loop that computes a product compiles
+    Then the compilation succeeds
+
+  # Guard: wiring the control-flow graph into the pipeline must not
+  # change what a program does. A loop that computes a product by
+  # repeated multiplication must still compile to a working ROM.
+  Scenario: A loop that computes a product keeps working
+    When I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     # p := 6 * 6 * 6 = 216 = $D8. x holds only 6, so it earns one
     # slot at $80, which puts p's low byte at $81.
