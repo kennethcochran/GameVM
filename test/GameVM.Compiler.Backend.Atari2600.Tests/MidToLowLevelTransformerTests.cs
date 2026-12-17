@@ -2640,6 +2640,130 @@ public class MidToLowLevelTransformerTests
             }
         }
 
+        // MLIR for entry -> outer -> inner without branch-over markers:
+        // each callable body opens with its Label and ends with a
+        // CalleeReturn-flagged Return; the entry body calls outer last.
+        // Two JSR frames are live at the deepest point, so the stack
+        // occupies $FC-$FF and static storage must stop at $FB.
+        private InstList BuildNestedCallSlab(int variableCount)
+        {
+            var builder = new InstListBuilder();
+            uint outer = _stringPool.Intern("outer");
+            uint inner = _stringPool.Intern("inner");
+            uint value = _stringPool.Intern("1");
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, outer);
+            builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 0, inner);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.CalleeReturn, 0);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, inner);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.CalleeReturn, 0);
+            for (int v = 0; v < variableCount; v++)
+            {
+                uint target = _stringPool.Intern("var" + v);
+                builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, target, value);
+            }
+            builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 0, outer);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.None, 0);
+            return builder.Build();
+        }
+
+        [Test]
+        public void Transform_NestedCalls_125thVariable_ThrowsZeroPageExhausted()
+        {
+            // 124 variables fill $80-$FB; the 125th would land at $FC,
+            // which the inner JSR's return address overwrites (and a
+            // store there would corrupt where RTS returns). The combined
+            // static-plus-stack use must fail loudly instead.
+            var mlir = BuildNestedCallSlab(125);
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.ZeroPageExhausted));
+                Assert.That(ex.Message, Does.Contain("var124"));
+            }
+        }
+
+        [Test]
+        public void Transform_NestedCalls_124Variables_SucceedsBelowStack()
+        {
+            // Boundary: 124 variables fill $80-$FB, exactly below the
+            // two live JSR frames at $FC-$FF. This must still compile.
+            var mlir = BuildNestedCallSlab(124);
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            Assert.That(result.Count, Is.GreaterThan(0));
+        }
+
+        [Test]
+        public void Transform_SequentialCalls_126Variables_SucceedsBelowStack()
+        {
+            // Depth, not call count, reserves stack: entry calling two
+            // leaf procedures in sequence never has more than one frame
+            // live, so the full $80-$FD stays available for variables.
+            var builder = new InstListBuilder();
+            uint first = _stringPool.Intern("first");
+            uint second = _stringPool.Intern("second");
+            uint value = _stringPool.Intern("1");
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, first);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.CalleeReturn, 0);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 0, second);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.CalleeReturn, 0);
+            for (int v = 0; v < 126; v++)
+            {
+                uint target = _stringPool.Intern("var" + v);
+                builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, target, value);
+            }
+            builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 0, first);
+            builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 0, second);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.None, 0);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            Assert.That(result.Count, Is.GreaterThan(0));
+        }
+
+        [Test]
+        public void Transform_BranchOverNestedCalls_125thVariable_ThrowsZeroPageExhausted()
+        {
+            // The shape the HLIR lowering emits: an unconditional branch
+            // over each callable body to its after-label. Entry -> outer
+            // -> inner keeps two JSR frames live ($FC-$FF), so the 125th
+            // variable at $FC must fail loudly, exactly as without the
+            // branch-over markers.
+            var builder = new InstListBuilder();
+            uint outer = _stringPool.Intern("outer");
+            uint inner = _stringPool.Intern("inner");
+            uint afterOuter = _stringPool.Intern("L_after_outer");
+            uint afterInner = _stringPool.Intern("L_after_inner");
+            uint value = _stringPool.Intern("1");
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 1, 10u);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 11, outer);
+            builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 11, inner);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.CalleeReturn, 11);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 10, afterOuter);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 10, 12u);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 13, inner);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.CalleeReturn, 13);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 12, afterInner);
+            for (int v = 0; v < 125; v++)
+            {
+                uint target = _stringPool.Intern("var" + v);
+                builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 12, target, value);
+            }
+            builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 12, outer);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.None, 12);
+            var mlir = builder.Build();
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.ZeroPageExhausted));
+                Assert.That(ex.Message, Does.Contain("var124"));
+            }
+        }
+
         [Test]
         public void Transform_BranchWithoutOperand_Throws()
         {
