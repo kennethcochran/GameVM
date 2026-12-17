@@ -1912,7 +1912,7 @@ public class HlirTreeToMlirTransformerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(comparisons, Is.EqualTo(32));
-            Assert.That(scratchSlots.Count, Is.EqualTo(2),
+            Assert.That(scratchSlots, Has.Count.EqualTo(2),
                 "every sequential comparison must reuse the same two bias scratch slots");
         }
     }
