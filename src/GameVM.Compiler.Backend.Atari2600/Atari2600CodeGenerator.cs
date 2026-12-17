@@ -723,14 +723,8 @@ namespace GameVM.Compiler.Backend.Atari2600
             return kind switch
             {
                 LlirInstructionKind.Label => 0,
-                LlirInstructionKind.Load when op.Length >= 2 => (int)(op[0] | (op[1] << 8)) < 0x100 ? 2 : 3,
-                LlirInstructionKind.Load => 2,
-                LlirInstructionKind.Store when op.Length >= 3 => (int)(op[1] | (op[2] << 8)) < 0x100 ? 2 : 3,
-                // Two-operand Store is [addrLow, addrHigh] (see EmitStore):
-                // size by the full 16-bit address, not the high byte alone.
-                LlirInstructionKind.Store when op.Length >= 2 => (int)(op[0] | (op[1] << 8)) < 0x100 ? 2 : 3,
-                LlirInstructionKind.Store when op.Length == 0 => 0,
-                LlirInstructionKind.Store => (int)op[0] < 0x100 ? 2 : 3,
+                LlirInstructionKind.Load => LoadSize(op),
+                LlirInstructionKind.Store => StoreSize(op),
                 // ADC/SBC are 3 bytes with their CLC/SEC setup, 2 when
                 // CarryIn omits it (the high byte of a 16-bit op).
                 LlirInstructionKind.Add or LlirInstructionKind.Sub => flags.HasFlag(InstructionFlag.CarryIn) ? 2 : 3,
@@ -761,6 +755,35 @@ namespace GameVM.Compiler.Backend.Atari2600
                             ["LlirKindByte"] = k,
                         }),
             };
+        }
+
+        private static int LoadSize(ReadOnlySpan<uint> op)
+        {
+            return op.Length >= 2 ? AddressSize(op[0], op[1]) : 2;
+        }
+
+        private static int StoreSize(ReadOnlySpan<uint> op)
+        {
+            if (op.Length >= 3)
+            {
+                return AddressSize(op[1], op[2]);
+            }
+            if (op.Length >= 2)
+            {
+                // Two-operand Store is [addrLow, addrHigh] (see EmitStore):
+                // size by the full 16-bit address, not the high byte alone.
+                return AddressSize(op[0], op[1]);
+            }
+            if (op.Length == 0)
+            {
+                return 0;
+            }
+            return (int)op[0] < 0x100 ? 2 : 3;
+        }
+
+        private static int AddressSize(uint addrLow, uint addrHigh)
+        {
+            return (int)(addrLow | (addrHigh << 8)) < 0x100 ? 2 : 3;
         }
 
         // ICapabilityProvider implementation
