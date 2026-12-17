@@ -1404,6 +1404,32 @@ public class PascalProcedureRomTests
         Assert.That(result.Code, Is.Not.Empty);
     }
 
+
+    [Test]
+    public void Compile_ProcedureLocalNamedAsHardwareRegister_WritesTheRegister()
+    {
+        // Declaring COLUBK inside a procedure names the TIA register,
+        // exactly as declaring it at program level does. Separating
+        // ordinary locals by callable must not turn that declaration
+        // into a RAM slot: the background colour would never change.
+        const string program =
+            "program Probe;\n" +
+            "procedure Paint;\n" +
+            "var COLUBK: Integer;\n" +
+            "begin\n" +
+            "  COLUBK := 10;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Paint;\n" +
+            "end.";
+        var result = Compile(program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(ContainsSequence(result.Code!, 0xA9, 0x0A, 0x85, 0x09),
+            Is.True,
+            "the ROM must store 10 to COLUBK at $09 (LDA #10; STA $09), not to a RAM slot");
+    }
+
     private const string EqualityProgram =
         "program Probe;\n" +
         "var x: Integer;\n" +

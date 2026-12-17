@@ -1123,7 +1123,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// </summary>
         private int WidthOf(string name)
         {
-            if (_addressMap.ContainsKey(name))
+            if (HardwareRegisterName(name) != null)
                 return 1;
             return _variableWidths.TryGetValue(name, out int width) ? width : 1;
         }
@@ -1346,9 +1346,41 @@ namespace GameVM.Compiler.Backend.Atari2600
             return true;
         }
 
+        /// <summary>
+        /// The TIA register a variable name denotes, or null for an
+        /// ordinary RAM variable. A bare register name denotes the
+        /// register, and so does a callable-separated slot whose
+        /// declared name is a register (`__local$paint$colubk`,
+        /// `__param$paint$colubk`): declaring COLUBK inside a
+        /// procedure names the hardware exactly as declaring it at
+        /// program level does, so separating locals and parameters
+        /// by callable must not hide the register behind a RAM slot.
+        /// The backend owns the register names; the frontend's
+        /// mangling stays target-agnostic.
+        /// </summary>
+        private string? HardwareRegisterName(string name)
+        {
+            if (_addressMap.ContainsKey(name))
+                return name;
+            foreach (string prefix in new[] { "__local$", "__param$" })
+            {
+                if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                int separator = name.LastIndexOf('$');
+                if (separator < prefix.Length)
+                    return null;
+                string declared = name.Substring(separator + 1);
+                return _addressMap.ContainsKey(declared) ? declared : null;
+            }
+            return null;
+        }
+
         private ushort GetAddressForVariable(string name)
         {
-            bool isTia = _addressMap.TryGetValue(name, out string? addrStr);
+            string? registerName = HardwareRegisterName(name);
+            string? addrStr = null;
+            bool isTia = registerName != null &&
+                _addressMap.TryGetValue(registerName, out addrStr);
             if (isTia && addrStr != null)
             {
                 if (addrStr.Length > 0 && addrStr[0] == '$')
