@@ -597,6 +597,92 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void ParseToHlir_LocalsShadowingGlobalAndCalleeLocal_GetOwnSlots()
+        {
+            // An ordinary local is storage of its callable, exactly as
+            // a parameter is: F's local x is live across the call to G,
+            // so G's local x must not replace it, and neither may share
+            // the global x. The declaration identifier (which lowers
+            // to the initializing store) and every reference name the
+            // callable's own slot. A global read inside a callable
+            // still names the global: only declared locals separate.
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "var x, bias, result: Integer;\n" +
+                "function G(a: Integer): Integer;\n" +
+                "var x: Integer;\n" +
+                "begin\n" +
+                "  x := 100;\n" +
+                "  G := x + bias;\n" +
+                "end;\n" +
+                "function F(a: Integer): Integer;\n" +
+                "var x, y: Integer;\n" +
+                "begin\n" +
+                "  x := 7;\n" +
+                "  y := G(a);\n" +
+                "  F := X + y;\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 9;\n" +
+                "  bias := 1;\n" +
+                "  result := F(0);\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+            var pool = frontend.StringPool!;
+            uint globalX = pool.Intern("x");
+            uint globalBias = pool.Intern("bias");
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            int fIdx = functions.First(i => pool.Resolve(hlir[i].Payload) == "f");
+            int gIdx = functions.First(i => pool.Resolve(hlir[i].Payload) == "g");
+            var fBody = Subtree(hlir, hlir.Children(fIdx)[^1]).ToList();
+            var gBody = Subtree(hlir, hlir.Children(gIdx)[^1]).ToList();
+
+            // Each body's first variable declaration is the local
+            // under test, and its identifier child names the slot
+            // that declaration initializes.
+            uint LocalSlot(List<int> body) => hlir[hlir.Children(
+                body.First(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.VariableDeclaration))[0]].Payload;
+            uint fLocal = LocalSlot(fBody);
+            uint gLocal = LocalSlot(gBody);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "locals shadowing a global and a callee's local are ordinary Pascal and must be accepted");
+                Assert.That(fLocal, Is.Not.EqualTo(globalX),
+                    "F's local x must not be the global x's slot");
+                Assert.That(gLocal, Is.Not.EqualTo(globalX),
+                    "G's local x must not be the global x's slot");
+                Assert.That(gLocal, Is.Not.EqualTo(fLocal),
+                    "a caller's local x and its callee's local x must not share a slot");
+                Assert.That(fBody.Count(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    hlir[i].Payload == fLocal),
+                    Is.EqualTo(3),
+                    "the declaration, the assignment target, and the read of X in F's body name F's local slot");
+                Assert.That(gBody.Count(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    hlir[i].Payload == gLocal),
+                    Is.EqualTo(3),
+                    "the declaration, the assignment target, and the read of x in G's body name G's local slot");
+                Assert.That(fBody.Any(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    hlir[i].Payload == globalX),
+                    Is.False,
+                    "no reference in F's body may name the global x");
+                Assert.That(gBody.Any(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
+                    hlir[i].Payload == globalBias),
+                    Is.True,
+                    "the read of the global bias in G's body still names the global");
+            }
+        }
+
+        [Test]
         public void ParseToHlir_ProcedureBodyUsingUndeclaredVariable_ReportsUndefinedVariable()
         {
             var frontend = new PascalFrontend();

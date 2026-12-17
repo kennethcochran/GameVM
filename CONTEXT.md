@@ -287,16 +287,22 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   carries only the callee). Expression-position calls capture the
   function-name result slot into a `__call_result_N` slot after the call.
   Each parameter's storage slot is mangled with its declaring callable's
-  name (`__param$f$x`), so a parameter never shares storage with a
-  same-named global or another callable's parameter; body references
-  resolve through the transformer's identifier scopes (innermost
-  declaration wins, other declarations enter as identity entries).
+  name (`__param$f$x`), and each ordinary local's likewise
+  (`__local$f$x`), so neither shares storage with a same-named global
+  or another callable's parameter or local — a caller's local stays
+  live across a call whose callee declares the same name. Body
+  references and the declaration's initializing store resolve through
+  the transformer's identifier scopes (innermost declaration wins;
+  globals, constants, nested callables, and the result enter as
+  identity entries, so a global read inside a callable still names
+  the global).
   Parameters and the result live in static slots, so a recursive call
   would overwrite its caller's values: the semantic analyzer rejects
   recursion with a loud diagnostic instead. A `var` (by-reference) or
   procedural parameter likewise fails loudly in the visitor rather than
   silently lowering as a value parameter. Regression-tested in
-  `PascalProcedureDeclarationTests.ParseToHlir_ParameterShadowingGlobal_GetsItsOwnSlot`
+  `PascalProcedureDeclarationTests.ParseToHlir_ParameterShadowingGlobal_GetsItsOwnSlot`,
+  `PascalProcedureDeclarationTests.ParseToHlir_LocalsShadowingGlobalAndCalleeLocal_GetOwnSlots`,
   and the MAME scenarios for variable scope, function calls in
   expressions, and Bug #008 (recursion).
 - **`for` loops lower with a signed head test and an equality exit.**
