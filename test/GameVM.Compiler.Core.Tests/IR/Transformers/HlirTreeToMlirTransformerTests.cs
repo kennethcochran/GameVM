@@ -1747,7 +1747,7 @@ public class HlirTreeToMlirTransformerTests
             "begin\n  if not F(a) then x := 1;\nend.";
         var mlir = CompilePascal(program, out var pool);
         int callIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Call);
-        int cmpIdx = FindCmpIndex(mlir, pool.Intern("__call_result_0"), 0);
+        int cmpIdx = FindCmpIndex(mlir, pool.Intern("__call_result_$main_0"), 0);
         int assignIdx = FindAssign(mlir, pool.Intern("x"), pool.Intern("1"));
 
         using (Assert.EnterMultipleScope())
@@ -1855,6 +1855,58 @@ public class HlirTreeToMlirTransformerTests
         Assert.That(captureSlots, Has.Count.EqualTo(3),
             "two sequential F calls and G's first argument share one slot; " +
             "G's second argument and the nested F argument each need their own");
+    }
+
+    [Test]
+    public void SequentialCallResultsReuseCaptureSlotButLiveResultsStayDistinct()
+    {
+        // A call-result capture is dead once its consumer has read it,
+        // so sequential `x := F(a)` assignments reuse one slot instead
+        // of retaining a fresh zero-page slot per call site. Results
+        // that are live at once (`F(a) + F(a)`) must stay distinct,
+        // a callee body's own capture must not reuse a slot a caller
+        // holds live across the call, and a plain variable read is
+        // never a capture slot to hand out: reusing `a` itself would
+        // let the next call overwrite the variable.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function H(v: Integer): Integer;\n" +
+            "begin\n  H := v\nend;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  Bump := H(9)\nend;\n" +
+            "function F(v: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n  a := 1; x := a; x := F(a); x := F(a);\n" +
+            "  x := F(a) + F(a); x := F(a) + Bump(0);\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        var captures = new System.Collections.Generic.List<string>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            string source = pool.Resolve(ops[1]);
+            if (source.StartsWith("__result$", System.StringComparison.Ordinal))
+                captures.Add(pool.Resolve(ops[0]));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(7),
+                "Bump's inner call plus six main-body calls each capture a result");
+            Assert.That(captures, Does.Not.Contain("a"),
+                "a variable read must never be handed out as a capture slot");
+            if (captures.Count == 7)
+            {
+                Assert.That(captures[2], Is.EqualTo(captures[1]),
+                    "sequential assignments reuse the dead capture slot");
+                Assert.That(captures[4], Is.Not.EqualTo(captures[3]),
+                    "both results of F(a) + F(a) are live across the addition");
+                Assert.That(captures[0], Is.Not.EqualTo(captures[5]),
+                    "Bump's inner capture must not overwrite the caller's live result");
+            }
+        }
     }
 
     [Test]

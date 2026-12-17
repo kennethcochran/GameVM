@@ -29,8 +29,25 @@ public sealed class HlirTreeToMlirTransformer
     private int _tempCounter;
     private int _forCounter;
     private int _callArgDepth;
-    private int _callResultCounter;
+    private int _nextCallResultSlot;
     private int _functionDepth;
+
+    // Call-result capture slots are reused once the value they hold
+    // is no longer live: a sequential run of `x := F(1)` assigns
+    // reuses a single slot instead of minting one per call and
+    // exhausting zero page, while `F(2) + F(3)` keeps two because
+    // both results are live across the addition. Slots are
+    // namespaced by the enclosing body, like argument captures: a
+    // result held live across a call must not be overwritten by a
+    // capture inside the callee's separately lowered body. Only a
+    // slot this transformer minted as a capture can be released —
+    // a variable, literal, or temp slot handed back by a consumer
+    // is ignored, never handed out as a capture — and a slot
+    // already free is not freed twice, which would hand the same
+    // slot to two live results.
+    private readonly Dictionary<string, Stack<uint>> _freeCallResultSlotsByBody = new();
+    private readonly Dictionary<uint, string> _callResultSlotBodies = new();
+    private readonly HashSet<uint> _freeCallResultSlots = new();
 
     // The callable bodies currently being lowered, outermost first.
     // Argument capture slots are namespaced by the innermost body:
@@ -91,7 +108,10 @@ public sealed class HlirTreeToMlirTransformer
         _tempCounter = 0;
         _forCounter = 0;
         _callArgDepth = 0;
-        _callResultCounter = 0;
+        _nextCallResultSlot = 0;
+        _freeCallResultSlotsByBody.Clear();
+        _callResultSlotBodies.Clear();
+        _freeCallResultSlots.Clear();
         _functionDepth = 0;
         _enclosingCallables.Clear();
         Array.Clear(_biasScratchOffsets);
@@ -265,7 +285,8 @@ public sealed class HlirTreeToMlirTransformer
         // result — the semantics of an expression statement.
         if (IsExpressionKind((HlirNodeKind)node.Kind))
         {
-            EvaluateExpression(tree, idx, builder, out _);
+            uint slot = EvaluateExpression(tree, idx, builder, out _);
+            ReleaseCallResultSlot(slot);
             return;
         }
 
@@ -356,7 +377,10 @@ public sealed class HlirTreeToMlirTransformer
             case HlirNodeKind.ExpressionStatement:
                 var ch = tree.Children(idx);
                 if (ch.Length > 0)
-                    EvaluateExpression(tree, ChildIndex(tree, idx, 0), builder, out _);
+                {
+                    uint slot = EvaluateExpression(tree, ChildIndex(tree, idx, 0), builder, out _);
+                    ReleaseCallResultSlot(slot);
+                }
                 break;
 
             case HlirNodeKind.Output:
@@ -433,7 +457,44 @@ public sealed class HlirTreeToMlirTransformer
 
         uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, targetOffset, valueSlot);
+        ReleaseCallResultSlot(valueSlot);
     }
+
+    private uint AcquireCallResultSlot()
+    {
+        // The outermost declaration is the program entry, not a
+        // callable, so its captures take the '$main' namespace: the
+        // '$' no source identifier can contain keeps it apart from
+        // every callable body, including one sharing the program's
+        // name.
+        string body = _functionDepth > 1 && _enclosingCallables.Count > 0
+            ? _pool.Resolve(_enclosingCallables[^1])
+            : "$main";
+        if (_freeCallResultSlotsByBody.TryGetValue(body, out var free) && free.Count > 0)
+        {
+            uint reused = free.Pop();
+            _freeCallResultSlots.Remove(reused);
+            return reused;
+        }
+        uint slot = _pool.Intern($"__call_result_{body}_{_nextCallResultSlot++}");
+        _callResultSlotBodies[slot] = body;
+        return slot;
+    }
+
+    private void ReleaseCallResultSlot(uint slot)
+    {
+        if (!_callResultSlotBodies.TryGetValue(slot, out string? body))
+            return;
+        if (!_freeCallResultSlots.Add(slot))
+            return;
+        if (!_freeCallResultSlotsByBody.TryGetValue(body, out var free))
+        {
+            free = new Stack<uint>();
+            _freeCallResultSlotsByBody[body] = free;
+        }
+        free.Push(slot);
+    }
+
     private uint EvaluateExpression(HlirTree tree, int idx, InstListBuilder builder, out bool isImmediate)
     {
         var node = tree[idx];
@@ -470,7 +531,7 @@ public sealed class HlirTreeToMlirTransformer
                     // Capturing also keeps the value stable if a later
                     // operand evaluation calls the same function again.
                     ProcessCallStatement(tree, idx, builder);
-                    uint resultOffset = _pool.Intern($"__call_result_{_callResultCounter++}");
+                    uint resultOffset = AcquireCallResultSlot();
                     uint resultSlotOffset = _pool.Intern($"__result${_pool.Resolve(node.Payload)}");
                     Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, resultOffset, resultSlotOffset);
                     isImmediate = false;
@@ -532,6 +593,7 @@ public sealed class HlirTreeToMlirTransformer
                         Emit(builder, (byte)LlirInstructionKind.Sub, InstructionFlag.WideResult, zeroSlot, operandSlot);
                     }
                     Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+                    ReleaseCallResultSlot(operandSlot);
 
                     isImmediate = false;
                     return tempOffset;
@@ -612,6 +674,8 @@ public sealed class HlirTreeToMlirTransformer
                 ErrorSeverity.Error,
                 ConditionOperatorContext(idx, op));
         }
+        ReleaseCallResultSlot(leftSlot);
+        ReleaseCallResultSlot(rightSlot);
 
         isImmediate = false;
         return tempOffset;
@@ -759,6 +823,7 @@ public sealed class HlirTreeToMlirTransformer
                 int argIdx = ChildIndex(tree, idx, i);
                 uint argSlot = EvaluateExpression(tree, argIdx, builder, out _);
                 argSlots.Add(CopyToCallArgumentSlot(argSlot, depth, i, builder));
+                ReleaseCallResultSlot(argSlot);
             }
         }
         finally
@@ -854,6 +919,7 @@ public sealed class HlirTreeToMlirTransformer
         int valueIdx = ChildIndex(tree, idx, 0);
         uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);
         Emit(builder, (byte)MlirInstructionKind.Return, flags, valueSlot);
+        ReleaseCallResultSlot(valueSlot);
     }
 
     private void ProcessIf(HlirTree tree, int idx, InstListBuilder builder)
@@ -985,6 +1051,7 @@ public sealed class HlirTreeToMlirTransformer
             ProcessNode(tree, elseIdx, builder);
             Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, endLabel);
         }
+        ReleaseCallResultSlot(selectorSlot);
     }
 
     /// <summary>Emits one label test: Cmp(selector, label) + a Branch to
@@ -1013,6 +1080,7 @@ public sealed class HlirTreeToMlirTransformer
         // TODO (MLIR-own-types): this Cmp is an LLIR kind borrowed into MLIR; give MLIR its own comparison kind with language-level semantics instead of borrowing the LLIR value.
 #pragma warning restore S1135
         Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, selectorSlot, labelSlot);
+        ReleaseCallResultSlot(labelSlot);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(skipLabelOffset));
     }
 
@@ -1189,10 +1257,12 @@ public sealed class HlirTreeToMlirTransformer
         uint initialSlot = EvaluateExpression(tree, initialIdx, builder, out _);
         uint initialOffset = _pool.Intern($"__for_initial_{forIndex}");
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, initialOffset, initialSlot);
+        ReleaseCallResultSlot(initialSlot);
 
         uint finalSlot = EvaluateExpression(tree, finalIdx, builder, out _);
         uint endOffset = _pool.Intern($"__for_end_{forIndex}");
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, endOffset, finalSlot);
+        ReleaseCallResultSlot(finalSlot);
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, varOffset, initialOffset);
         uint biasedEndOffset = _pool.Intern($"__for_end_biased_{forIndex}");
         uint biasedEndTemp = EmitBiasedValue(endOffset, builder, scratch: 0);
@@ -1346,6 +1416,7 @@ public sealed class HlirTreeToMlirTransformer
                     // against each other (for and/or).
                     uint resultSlot = EvaluateExpression(tree, condIdx, builder, out _);
                     EmitBranchOnTruth(builder, resultSlot, labelOffset, branchWhenTrue);
+                    ReleaseCallResultSlot(resultSlot);
                 }
                 break;
 
@@ -1413,6 +1484,8 @@ public sealed class HlirTreeToMlirTransformer
 #pragma warning restore S1135
         Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None,
             swapOperands ? rightSlot : leftSlot, swapOperands ? leftSlot : rightSlot);
+        ReleaseCallResultSlot(leftSlot);
+        ReleaseCallResultSlot(rightSlot);
 
         if (op is '=' or '!')
         {
