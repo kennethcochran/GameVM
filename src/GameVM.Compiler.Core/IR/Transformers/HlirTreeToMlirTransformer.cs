@@ -509,7 +509,7 @@ public sealed class HlirTreeToMlirTransformer
 
             case HlirNodeKind.LiteralBool:
                 isImmediate = true;
-                return node.Payload;
+                return _pool.Intern(node.Payload != 0 ? "1" : "0");
 
             case HlirNodeKind.LiteralString:
             case HlirNodeKind.Identifier:

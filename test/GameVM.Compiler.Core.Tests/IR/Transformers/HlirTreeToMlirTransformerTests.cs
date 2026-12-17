@@ -1064,6 +1064,29 @@ public class HlirTreeToMlirTransformerTests
         }
     }
 
+    [Test]
+    public void LiteralBoolValueLowersToInternedNumericLiteral()
+    {
+        // A Boolean literal in value position must lower to the interned
+        // numeric literal "1"/"0", like LiteralInt, not its raw 0/1
+        // payload. The backend resolver classifies operands by resolving
+        // them in the pool: a raw payload of 1 resolves to whatever string
+        // sits at pool offset 1, takes the one-byte assignment fallback,
+        // and leaves a stale high byte when the destination is a reused
+        // wide call capture (Wide(300) then Check(true) received 257).
+        foreach (var (literal, numeric) in new[] { ("true", "1"), ("false", "0") })
+        {
+            var frontend = new PascalFrontend();
+            var parsed = frontend.ParseToHlir(
+                $"program Test;\nvar flag: Boolean;\nbegin\n  flag := {literal};\nend.");
+            var mlir = new HlirTreeToMlirTransformer(frontend.StringPool!).Transform(parsed.Hlir);
+            uint flagOffset = frontend.StringPool!.Intern("flag");
+            uint numericOffset = frontend.StringPool.Intern(numeric);
+            Assert.That(FindAssign(mlir, flagOffset, numericOffset), Is.GreaterThanOrEqualTo(0),
+                $"flag := {literal} must assign the interned numeric literal \"{numeric}\"");
+        }
+    }
+
     private static InstList ToMlir(string source, out uint xOffset, out uint oneOffset)
     {
         var frontend = new PascalFrontend();

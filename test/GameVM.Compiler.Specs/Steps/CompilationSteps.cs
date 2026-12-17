@@ -348,6 +348,8 @@ public class CompilationSteps
         Assert.That(_context.CompilationResult, Is.Not.Null);
         Assert.That(_context.CompilationResult!.Success, Is.True,
             $"Compilation was expected to succeed, but it failed: {_context.CompilationResult.ErrorMessage}");
+        Assert.That(_context.CompilationResult.Code, Is.Not.Null.And.Not.Empty,
+            "Compilation reported success but produced no output");
     }
 
     [Then(@"the compilation fails")]
