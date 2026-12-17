@@ -1430,6 +1430,32 @@ public class PascalProcedureRomTests
             "the ROM must store 10 to COLUBK at $09 (LDA #10; STA $09), not to a RAM slot");
     }
 
+    [Test]
+    public void Compile_ParameterNamedAsHardwareRegister_KeepsItsValueInRam()
+    {
+        // A value parameter is a RAM variable initialized from the
+        // argument, whatever it is named. Mapping a parameter named
+        // COLUBK onto the write-only TIA register would drop the
+        // argument's high byte, change the background colour as a
+        // side effect of the call, and read back garbage.
+        const string program =
+            "program Probe;\n" +
+            "function F(COLUBK: Integer): Integer;\n" +
+            "begin\n" +
+            "  F := COLUBK;\n" +
+            "end;\n" +
+            "var result: Integer;\n" +
+            "begin\n" +
+            "  result := F(300);\n" +
+            "end.";
+        var result = Compile(program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(ContainsSequence(result.Code!, 0x85, 0x09),
+            Is.False,
+            "passing the argument must not store to COLUBK at $09 (STA $09); the parameter lives in RAM");
+    }
+
     private const string EqualityProgram =
         "program Probe;\n" +
         "var x: Integer;\n" +
