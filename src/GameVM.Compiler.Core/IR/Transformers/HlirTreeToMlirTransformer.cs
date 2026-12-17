@@ -1310,8 +1310,9 @@ public sealed class HlirTreeToMlirTransformer
 
             case HlirNodeKind.BinaryOp:
             case HlirNodeKind.UnaryOp:
+            case HlirNodeKind.Call:
                 {
-                    // A value condition (and/or, arithmetic, or a nested
+                    // A value condition (and/or, arithmetic, a call, or a nested
                     // expression): evaluate it through the expression
                     // lowering and branch on the result's truth. Treating
                     // it as a comparison instead would compare the operands

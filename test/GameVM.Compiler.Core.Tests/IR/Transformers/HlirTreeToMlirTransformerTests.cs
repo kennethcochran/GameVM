@@ -1731,6 +1731,41 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void CallUsedAsConditionIsEvaluatedAndTested()
+    {
+        // `if not F(a) then x := 1` must call F and branch on its
+        // result: the skip branch fires exactly when the result is
+        // nonzero. A call condition used to fall into the default
+        // case, which emitted an unconditional branch — F never ran
+        // (losing its side effects) and the then-arm was always
+        // skipped under `not`, always taken bare.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function F(v: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n  if not F(a) then x := 1;\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        int callIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Call);
+        int cmpIdx = FindCmpIndex(mlir, pool.Intern("__call_result_0"), 0);
+        int assignIdx = FindAssign(mlir, pool.Intern("x"), pool.Intern("1"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(callIdx, Is.GreaterThanOrEqualTo(0),
+                "the call in condition position must be evaluated");
+            Assert.That(cmpIdx, Is.GreaterThan(callIdx),
+                "the call result must be compared against zero");
+            if (cmpIdx >= 0 && cmpIdx + 1 < mlir.Count)
+                Assert.That(mlir.GetKind(cmpIdx + 1),
+                    Is.EqualTo((byte)MlirInstructionKind.Branch),
+                    "negated call condition skips on nonzero (BNE, no Transition marker)");
+            Assert.That(assignIdx, Is.GreaterThan(cmpIdx),
+                "the then-arm assignment follows the condition test");
+        }
+    }
+
+    [Test]
     public void NotLessThanConditionBranchesOnOppositePolarity()
     {
         // `if not (a < b) then x := 1` runs the then-arm exactly when
