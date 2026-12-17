@@ -1,6 +1,7 @@
 using Antlr4.Runtime;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Hlir;
+using GameVM.Compiler.Core.IR.Transformers;
 using GameVM.Compiler.Pascal.ANTLR;
 using GameVM.Compiler.Pascal.Ast;
 using GameVM.Compiler.Pascal.Transformers;
@@ -409,8 +410,12 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             var hlir = result.Hlir;
 
             var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            // Seven is declared inside Holder inside Outer, so its
+            // declaration carries the scoped callable identity; the
+            // result references in its body name that same identity.
             int fIdx = functions.First(i =>
-                string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase) &&
+                frontend.StringPool!.Resolve(hlir[i].Payload)
+                    .EndsWith("$seven", StringComparison.OrdinalIgnoreCase) &&
                 Subtree(hlir, i).Any(j => hlir.GetKind(j) == (byte)HlirNodeKind.Assign));
             var fSubtree = Subtree(hlir, fIdx).ToList();
 
@@ -420,7 +425,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     "the program must be accepted: the function name is the result variable inside its own body");
                 Assert.That(fSubtree.Count(i =>
                     hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
-                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase)),
+                    hlir[i].Payload == hlir[fIdx].Payload),
                     Is.EqualTo(3),
                     "the assignment target (Seven := SEVEN), the read of SEVEN, and the read in (Seven + 1) must all lower as the identifier, not fold to an enclosing constant");
             }
@@ -679,6 +684,88 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     hlir[i].Payload == globalBias),
                     Is.True,
                     "the read of the global bias in G's body still names the global");
+            }
+        }
+
+        [Test]
+        public void ParseToHlir_SameNamedHelpersInSeparateScopes_GetDistinctIdentities()
+        {
+            // Pascal admits a declaration in each lexical scope: two
+            // enclosing procedures may each declare a Helper, and each
+            // Helper is a distinct callable. Its label, signature,
+            // parameter and local slots, and function-result slot must
+            // not alias the other scope's Helper — keying any of them
+            // by the bare name either rejects this program before
+            // lowering or silently calls and stores into the wrong
+            // callable.
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "var a, b: Integer;\n" +
+                "procedure OuterA;\n" +
+                "  function Helper(x: Integer): Integer;\n" +
+                "  var y: Integer;\n" +
+                "  begin\n" +
+                "    y := x + 1;\n" +
+                "    Helper := y;\n" +
+                "  end;\n" +
+                "begin\n" +
+                "  a := Helper(1);\n" +
+                "end;\n" +
+                "procedure OuterB;\n" +
+                "  function Helper(x: Integer): Integer;\n" +
+                "  var y: Integer;\n" +
+                "  begin\n" +
+                "    y := x + 2;\n" +
+                "    Helper := y;\n" +
+                "  end;\n" +
+                "begin\n" +
+                "  b := Helper(10);\n" +
+                "end;\n" +
+                "begin\n" +
+                "  OuterA;\n" +
+                "  OuterB;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+            var pool = frontend.StringPool!;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            int outerAIdx = functions.First(i => pool.Resolve(hlir[i].Payload) == "outera");
+            int outerBIdx = functions.First(i => pool.Resolve(hlir[i].Payload) == "outerb");
+            int HelperIn(int outerIdx) => Subtree(hlir, outerIdx).First(i =>
+                i != outerIdx &&
+                hlir.GetKind(i) == (byte)HlirNodeKind.FunctionDeclaration);
+            int helperAIdx = HelperIn(outerAIdx);
+            int helperBIdx = HelperIn(outerBIdx);
+            uint helperA = hlir[helperAIdx].Payload;
+            uint helperB = hlir[helperBIdx].Payload;
+            uint paramA = hlir[hlir.Children(helperAIdx)[0]].Payload;
+            uint paramB = hlir[hlir.Children(helperBIdx)[0]].Payload;
+            uint LocalSlot(int helperIdx) => hlir[hlir.Children(
+                Subtree(hlir, helperIdx).First(i =>
+                    hlir.GetKind(i) == (byte)HlirNodeKind.VariableDeclaration))[0]].Payload;
+            uint CallTarget(int outerIdx) => hlir[Subtree(hlir, outerIdx).First(i =>
+                hlir.GetKind(i) == (byte)HlirNodeKind.Call)].Payload;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "same-named helpers in separate scopes are ordinary Pascal and must be accepted");
+                Assert.That(helperB, Is.Not.EqualTo(helperA),
+                    "each scope's Helper needs its own callable identity (label and result slot)");
+                Assert.That(paramB, Is.Not.EqualTo(paramA),
+                    "each Helper's parameter x needs its own slot");
+                Assert.That(LocalSlot(helperBIdx), Is.Not.EqualTo(LocalSlot(helperAIdx)),
+                    "each Helper's local y needs its own slot");
+                Assert.That(CallTarget(outerAIdx), Is.EqualTo(helperA),
+                    "OuterA's call must target OuterA's Helper");
+                Assert.That(CallTarget(outerBIdx), Is.EqualTo(helperB),
+                    "OuterB's call must target OuterB's Helper");
+                Assert.That(
+                    () => new HlirTreeToMlirTransformer(pool).Transform(hlir),
+                    Throws.Nothing,
+                    "lowering must accept the program instead of refusing duplicate callable names");
             }
         }
 

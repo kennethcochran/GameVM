@@ -43,8 +43,13 @@ namespace GameVM.Compiler.Pascal.Transformers
         // (the backend allocates one slot per name, and a caller's
         // local is live across the call that would replace it).
         // Program-level variables are the globals and keep their own
-        // name's slot, as do constants, nested callables, and the
-        // function result; those identity entries also stop an
+        // name's slot, as do constants and program-level callables.
+        // A callable declared inside another callable instead gets a
+        // scoped identity (`__callable$outer$helper`): Pascal admits
+        // a same-named declaration in each lexical scope, and the
+        // bare name would make both scopes' helpers share one label,
+        // signature, and result slot downstream. The function result
+        // names that same identity. These entries also stop an
         // enclosing callable's parameter or local of the same name
         // from capturing references that belong to the inner
         // declaration.
@@ -145,6 +150,15 @@ namespace GameVM.Compiler.Pascal.Transformers
             // references resolve through the scope pushed below, so
             // reads and assignment targets name the parameter slot.
             string callableName = _pool.Resolve(astTree[fnIdx].Payload);
+            // This callable's identity was registered in the enclosing
+            // scope when the enclosing callable collected its
+            // declarations: the bare name at program level, the scoped
+            // identity inside another callable. The program entry has
+            // no enclosing scope and keeps its own name.
+            uint identityOffset = isProgramEntry
+                ? astTree[fnIdx].Payload
+                : ResolveIdentifierSlot(astTree[fnIdx].Payload);
+            string callableIdentity = _pool.Resolve(identityOffset);
             var scope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             var parameterHlir = new List<int>();
             for (int i = 0; i < fnChildren.Length - 1; i++)
@@ -159,12 +173,12 @@ namespace GameVM.Compiler.Pascal.Transformers
                     string paramName = _pool.Resolve(paramOffset);
                     RemoveShadowedConstantByName(paramName);
                     uint slotOffset = _pool.Intern(
-                        $"__param${callableName.ToLowerInvariant()}${paramName.ToLowerInvariant()}");
+                        $"__param${callableIdentity.ToLowerInvariant()}${paramName.ToLowerInvariant()}");
                     scope[paramName] = slotOffset;
                     parameterHlir.Add(_builder.Add((byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
                 }
             }
-            CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableName, scope);
+            CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableName, identityOffset, callableIdentity, scope);
             _identifierScopes.Add(scope);
             int bodyHlir;
             try
@@ -190,7 +204,8 @@ namespace GameVM.Compiler.Pascal.Transformers
 
             uint nameOffset = astTree[fnIdx].Payload;
 
-            // Register function symbol and its context
+            // Register the function symbol under its source name. The
+            // scoped identity is the name lowering uses below.
             SymbolId fnSymbolId = _symbolBuilder.Add(
                 nameOffset, SymbolKind.Function, 0, (uint)_currentContextId,
                 0, 0, 0, StorageClass.Global);
@@ -215,7 +230,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             // transformer reads to assign argument values to parameter
             // slots at each call site.
             parameterHlir.Add(bodyHlir);
-            int functionHlir = _builder.Add((byte)HlirNodeKind.FunctionDeclaration, 0, nameOffset, HlirPayloadKind.PoolOffset, parameterHlir.ToArray());
+            int functionHlir = _builder.Add((byte)HlirNodeKind.FunctionDeclaration, 0, identityOffset, HlirPayloadKind.PoolOffset, parameterHlir.ToArray());
 
             _constantValues.Clear();
             foreach (var pair in savedConstants)
@@ -227,8 +242,9 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// <summary>
         /// Adds entries to a callable's identifier scope for every
         /// other name it declares — ordinary locals with their own
-        /// mangled slots, constants, nested callables, and the
-        /// function result variable as identity entries — so a
+        /// mangled slots, constants as identity entries, nested
+        /// callables under their scoped identity, and the function
+        /// result variable naming this callable's identity — so a
         /// reference to one of those names resolves to its own slot
         /// and is never captured by an enclosing callable's parameter
         /// or local of the same name. Parameters already in the scope win: a
@@ -237,31 +253,52 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// </summary>
         private void CollectDeclarationShadows(
             AstTree astTree, int fnIdx, int bodyIdx, bool isProgramEntry,
-            string callableName, Dictionary<string, uint> scope)
+            string callableName, uint identityOffset, string callableIdentity,
+            Dictionary<string, uint> scope)
         {
             if (!isProgramEntry &&
-                (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0)
+                (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0 &&
+                !scope.ContainsKey(callableName))
             {
-                AddShadow(scope, astTree[fnIdx].Payload);
+                // The result variable is this callable's identity
+                // slot: the slot a call site reads after the call.
+                scope[callableName] = identityOffset;
             }
 
             var fnChildren = astTree.Children(fnIdx);
             for (int i = 0; i < fnChildren.Length - 1; i++)
-                AddDeclarationShadow(astTree, fnChildren[i], isProgramEntry, callableName, scope);
+                AddDeclarationShadow(astTree, fnChildren[i], isProgramEntry, callableIdentity, scope);
 
             var bodyChildren = astTree.Children(bodyIdx);
             for (int i = 0; i < bodyChildren.Length; i++)
-                AddDeclarationShadow(astTree, bodyChildren[i], isProgramEntry, callableName, scope);
+                AddDeclarationShadow(astTree, bodyChildren[i], isProgramEntry, callableIdentity, scope);
         }
 
         private void AddDeclarationShadow(
             AstTree astTree, int declIdx, bool isProgramEntry,
-            string callableName, Dictionary<string, uint> scope)
+            string callableIdentity, Dictionary<string, uint> scope)
         {
             PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(declIdx);
             if (kind == PascalAstNodeKind.MethodDeclaration)
             {
-                AddShadow(scope, astTree[declIdx].Payload);
+                if (isProgramEntry)
+                {
+                    AddShadow(scope, astTree[declIdx].Payload);
+                    return;
+                }
+                // A callable declared inside another callable gets a
+                // scoped identity naming its enclosing callable, so a
+                // same-named declaration in a sibling scope is a
+                // distinct callable downstream — distinct label,
+                // signature, result slot, and parameter/local slots
+                // (those mangle with this identity). The `$`
+                // separators cannot appear in a Pascal identifier.
+                string nestedName = _pool.Resolve(astTree[declIdx].Payload);
+                if (nestedName.Length > 0 && !scope.ContainsKey(nestedName))
+                {
+                    scope[nestedName] = _pool.Intern(
+                        $"__callable${callableIdentity.ToLowerInvariant()}${nestedName.ToLowerInvariant()}");
+                }
                 return;
             }
             if (kind != PascalAstNodeKind.VariableDeclaration &&
@@ -290,7 +327,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                 if (name.Length > 0 && !scope.ContainsKey(name))
                 {
                     scope[name] = _pool.Intern(
-                        $"__local${callableName.ToLowerInvariant()}${name.ToLowerInvariant()}");
+                        $"__local${callableIdentity.ToLowerInvariant()}${name.ToLowerInvariant()}");
                 }
                 return;
             }
@@ -795,10 +832,14 @@ namespace GameVM.Compiler.Pascal.Transformers
                 return _builder.Add((byte)HlirNodeKind.Output, 0, outputPayload, HlirPayloadKind.Immediate, argIndices.ToArray());
             }
 
+            // The call targets the declaration this scope resolves
+            // the name to: a nested callable's scoped identity, a
+            // program-level callable's bare name.
+            uint targetOffset = ResolveIdentifierSlot(nameOffset);
             if (argIndices.Count == 0)
-                return _builder.Add((byte)HlirNodeKind.Call, 0, nameOffset, HlirPayloadKind.PoolOffset);
+                return _builder.Add((byte)HlirNodeKind.Call, 0, targetOffset, HlirPayloadKind.PoolOffset);
 
-            return _builder.Add((byte)HlirNodeKind.Call, 0, nameOffset, HlirPayloadKind.PoolOffset, argIndices.ToArray());
+            return _builder.Add((byte)HlirNodeKind.Call, 0, targetOffset, HlirPayloadKind.PoolOffset, argIndices.ToArray());
         }
 
         private int BuildExpression(AstTree astTree, int exprIdx)
