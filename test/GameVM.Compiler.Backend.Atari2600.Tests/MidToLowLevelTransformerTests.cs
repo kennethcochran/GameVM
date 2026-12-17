@@ -2765,6 +2765,50 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
+        public void Transform_UnusedProcedureChain_126Variables_SucceedsBelowStack()
+        {
+            // Leaf is called by Middle, Middle only by Unused, and
+            // nothing calls Unused: no call ever runs, so only the
+            // entry frame is reserved and the full $80-$FD stays
+            // available. Counting the calls inside the uncalled body
+            // as entry calls would reserve a second frame and reject
+            // the 125th variable for a chain that never executes.
+            var builder = new InstListBuilder();
+            uint leaf = _stringPool.Intern("leaf");
+            uint middle = _stringPool.Intern("middle");
+            uint unused = _stringPool.Intern("unused");
+            uint afterLeaf = _stringPool.Intern("L_after_leaf");
+            uint afterMiddle = _stringPool.Intern("L_after_middle");
+            uint afterUnused = _stringPool.Intern("L_after_unused");
+            uint value = _stringPool.Intern("1");
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 1, 10u);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.CallableEntry, 11, leaf);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.CalleeReturn, 11);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 10, afterLeaf);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 10, 12u);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.CallableEntry, 13, middle);
+            builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 13, leaf);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.CalleeReturn, 13);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 12, afterMiddle);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Terminator, 12, 14u);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.CallableEntry, 15, unused);
+            builder.Add((byte)MlirInstructionKind.Call, InstructionFlag.None, 15, middle);
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.CalleeReturn, 15);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 14, afterUnused);
+            for (int v = 0; v < 126; v++)
+            {
+                uint target = _stringPool.Intern("var" + v);
+                builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 14, target, value);
+            }
+            builder.Add((byte)MlirInstructionKind.Return, InstructionFlag.None, 14);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            Assert.That(result.Count, Is.GreaterThan(0));
+        }
+
+        [Test]
         public void Transform_BranchWithoutOperand_Throws()
         {
             // A Branch with no target operand is malformed MLIR: the

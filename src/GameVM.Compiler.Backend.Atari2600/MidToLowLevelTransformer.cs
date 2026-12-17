@@ -1495,9 +1495,16 @@ namespace GameVM.Compiler.Backend.Atari2600
             return Math.Max(1, depth);
         }
 
-        /// <summary>The body interval of every called callable in the
-        /// slab, as (start, end, callee label) triples; see
-        /// ComputeMaxCallDepth for how the interval ends.</summary>
+        /// <summary>The body interval of every callable in the slab,
+        /// as (start, end, callee label) triples; see
+        /// ComputeMaxCallDepth for how the interval ends. A callable
+        /// body is tracked whether or not any Call names it — the
+        /// CallableEntry flag the lowering stamps on its entry label
+        /// says so — because calls inside an uncalled body must
+        /// attribute to that body, not to the enclosing body or the
+        /// entry: they never execute, so they reserve no stack. A
+        /// called label without the flag (a hand-built slab) is
+        /// tracked on the Call's evidence alone.</summary>
         private static List<(int Start, int End, uint Callee)> CallableBodies(
             InstList inputSlab, HashSet<uint> callees)
         {
@@ -1506,7 +1513,9 @@ namespace GameVM.Compiler.Backend.Atari2600
             {
                 if (inputSlab.GetKind(i) == (byte)MlirInstructionKind.Label
                     && inputSlab.GetArgCount(i) >= 1
-                    && callees.Contains(inputSlab.GetOperand(i, 0)))
+                    && (callees.Contains(inputSlab.GetOperand(i, 0))
+                        || ((InstructionFlag)inputSlab.GetFlags(i))
+                            .HasFlag(InstructionFlag.CallableEntry)))
                     labelIndices.Add(i);
             }
 

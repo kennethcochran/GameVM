@@ -288,7 +288,13 @@ public sealed class HlirTreeToMlirTransformer
                     afterFnLabel = CreateLabel("L_after_fn");
                     Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(afterFnLabel.Value));
                 }
-                Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, node.Payload);
+                // A nested callable's entry label carries CallableEntry
+                // so backends can attribute the body's instructions to
+                // it even when no Call names it; the outermost
+                // declaration is the program entry, not a callable.
+                Emit(builder, (byte)MlirInstructionKind.Label,
+                    _functionDepth > 0 ? InstructionFlag.CallableEntry : InstructionFlag.None,
+                    node.Payload);
                 var bodyChildren = tree.Children(idx);
                 if (bodyChildren.Length > 0)
                 {
