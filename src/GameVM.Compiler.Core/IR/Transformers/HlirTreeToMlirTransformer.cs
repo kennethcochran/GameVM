@@ -28,7 +28,8 @@ public sealed class HlirTreeToMlirTransformer
     private int _labelCounter;
     private int _tempCounter;
     private int _forCounter;
-    private int _callCounter;
+    private int _callArgCounter;
+    private int _callResultCounter;
     private int _functionDepth;
 
     // The two scratch slots signed-comparison biasing writes into,
@@ -81,7 +82,8 @@ public sealed class HlirTreeToMlirTransformer
         _labelCounter = 0;
         _tempCounter = 0;
         _forCounter = 0;
-        _callCounter = 0;
+        _callArgCounter = 0;
+        _callResultCounter = 0;
         Array.Clear(_biasScratchOffsets);
         CollectSignatures(tree);
         _nextBlockId = 1;
@@ -446,7 +448,7 @@ public sealed class HlirTreeToMlirTransformer
                     // Capturing also keeps the value stable if a later
                     // operand evaluation calls the same function again.
                     ProcessCallStatement(tree, idx, builder);
-                    uint resultOffset = _pool.Intern($"__call_result_{_callCounter++}");
+                    uint resultOffset = _pool.Intern($"__call_result_{_callResultCounter++}");
                     Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, resultOffset, node.Payload);
                     isImmediate = false;
                     return resultOffset;
@@ -698,26 +700,23 @@ public sealed class HlirTreeToMlirTransformer
     }
 
     // A call: evaluate every argument first, then assign the values to
-    // the callee's parameter slots, then Call. Evaluating all arguments
-    // before any parameter assignment keeps an argument that calls the
+    // the callee's parameter slots, then Call. Each argument is copied
+    // to its own slot immediately after evaluation, capturing its value
+    // at that point: a computed argument lives in the accumulator,
+    // which later arguments overwrite, and an identifier argument is a
+    // slot reference a later argument (or a parameter assignment, the
+    // swap shape G(b, a) into parameters (a, b)) can write before the
+    // parameter stores read it. Evaluating all arguments before any
+    // parameter assignment likewise keeps an argument that calls the
     // same function (Add(Add(1, 2), 3)) from clobbering parameters the
-    // outer call has already stored. An argument that merely names a
-    // variable a parameter assignment would overwrite first (the swap
-    // shape G(b, a) into parameters (a, b)) is copied to its own slot
-    // before the assignments, for the same reason. A computed argument
-    // is a __tmp_ accumulator value, so it is copied to its own slot
-    // immediately after evaluation: by parameter-assignment time the
-    // accumulator holds only the last argument, and every earlier
-    // computed argument would silently read that value instead. The
-    // MLIR Call then
-    // carries only the callee: argument values are already in the
-    // parameter slots the body reads.
+    // outer call has already stored. The MLIR Call then carries only
+    // the callee: argument values are already in the parameter slots
+    // the body reads.
     private void ProcessCallStatement(HlirTree tree, int idx, InstListBuilder builder)
     {
         uint funcOffset = tree[idx].Payload;
         var argSlots = EvaluateCallArguments(tree, idx, builder);
         uint[] parameters = ResolveCallParameters(funcOffset, idx, argSlots.Count);
-        CopyArgumentsOverwrittenBeforeRead(argSlots, parameters, builder);
 
         for (int i = 0; i < argSlots.Count; i++)
             Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, parameters[i], argSlots[i]);
@@ -733,9 +732,7 @@ public sealed class HlirTreeToMlirTransformer
         {
             int argIdx = ChildIndex(tree, idx, i);
             uint argSlot = EvaluateExpression(tree, argIdx, builder, out _);
-            if (_pool.Resolve(argSlot).StartsWith("__tmp_", StringComparison.Ordinal))
-                argSlot = CopyToCallArgumentSlot(argSlot, builder);
-            argSlots.Add(argSlot);
+            argSlots.Add(CopyToCallArgumentSlot(argSlot, builder));
         }
         return argSlots;
     }
@@ -774,26 +771,9 @@ public sealed class HlirTreeToMlirTransformer
             });
     }
 
-    private void CopyArgumentsOverwrittenBeforeRead(
-        List<uint> argSlots, uint[] parameters, InstListBuilder builder)
-    {
-        for (int i = 0; i < argSlots.Count; i++)
-        {
-            string argName = _pool.Resolve(argSlots[i]);
-            bool overwrittenBeforeRead = false;
-            for (int j = 0; j < i; j++)
-            {
-                if (string.Equals(_pool.Resolve(parameters[j]), argName, StringComparison.OrdinalIgnoreCase))
-                    overwrittenBeforeRead = true;
-            }
-            if (overwrittenBeforeRead)
-                argSlots[i] = CopyToCallArgumentSlot(argSlots[i], builder);
-        }
-    }
-
     private uint CopyToCallArgumentSlot(uint argSlot, InstListBuilder builder)
     {
-        uint copyOffset = _pool.Intern($"__call_arg_{_callCounter++}");
+        uint copyOffset = _pool.Intern($"__call_arg_{_callArgCounter++}");
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, copyOffset, argSlot);
         return copyOffset;
     }

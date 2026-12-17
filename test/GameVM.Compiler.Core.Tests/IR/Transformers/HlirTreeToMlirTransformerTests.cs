@@ -1766,6 +1766,40 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void EarlierArgumentValueIsCapturedBeforeLaterArgumentEvaluates()
+    {
+        // `F(a, Bump(0))` must pass the value `a` held when the first
+        // argument was evaluated, even though evaluating `Bump`
+        // writes `a`. An identifier argument used to yield a slot
+        // reference read only at parameter-assignment time, so the
+        // callee received Bump's later value instead of the earlier
+        // one — a silent miscompile. The first argument is captured
+        // into its own slot before the Bump call is emitted.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  a := 9;\n  Bump := 2\nend;\n" +
+            "function F(v, w: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n  a := 1;\n  x := F(a, Bump(0));\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        int captureIdx = FindAssign(mlir, pool.Intern("__call_arg_0"), pool.Intern("a"));
+        int bumpCallIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Call);
+        int paramIdx = FindAssign(mlir, pool.Intern("__param$f$v"), pool.Intern("__call_arg_0"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captureIdx, Is.GreaterThanOrEqualTo(0),
+                "the identifier argument must be captured into its own slot");
+            Assert.That(bumpCallIdx, Is.GreaterThan(captureIdx),
+                "the capture must precede the later argument's call, which writes a");
+            Assert.That(paramIdx, Is.GreaterThan(bumpCallIdx),
+                "the parameter receives the captured value, not the slot Bump overwrote");
+        }
+    }
+
+    [Test]
     public void NotLessThanConditionBranchesOnOppositePolarity()
     {
         // `if not (a < b) then x := 1` runs the then-arm exactly when
