@@ -335,7 +335,7 @@ public class PascalProcedureRomTests
         Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0),
             "the ROM must contain the function body (LDA #42; STA $80; ...) and a JSR targeting it");
         // Two 4-byte stores (x := 42, then Seven := 42 into the
-        // function-name slot $81) and the body terminates in RTS — all
+        // result slot $81) and the body terminates in RTS — all
         // checked at the JSR target itself, so a first-match search
         // elsewhere in the ROM cannot check a different body, and a body
         // that never stores the function result cannot pass.
@@ -1454,6 +1454,35 @@ public class PascalProcedureRomTests
         Assert.That(ContainsSequence(result.Code!, 0x85, 0x09),
             Is.False,
             "passing the argument must not store to COLUBK at $09 (STA $09); the parameter lives in RAM");
+    }
+
+    [Test]
+    public void Compile_FunctionNamedAsHardwareRegister_KeepsItsResultInRam()
+    {
+        // A function result is a private RAM slot, whatever the
+        // function is named. A top-level function named COLUBK used
+        // to reuse the bare callable name as its result slot, so
+        // assigning the result wrote the write-only TIA register
+        // and the caller read that address back instead of the
+        // value. Intentional register access through a variable
+        // declaration is unaffected (see the procedure-local test
+        // above); the result needs its own storage identity.
+        const string program =
+            "program Probe;\n" +
+            "function COLUBK(x: Integer): Integer;\n" +
+            "begin\n" +
+            "  COLUBK := x;\n" +
+            "end;\n" +
+            "var result: Integer;\n" +
+            "begin\n" +
+            "  result := COLUBK(300);\n" +
+            "end.";
+        var result = Compile(program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(ContainsSequence(result.Code!, 0x85, 0x09),
+            Is.False,
+            "assigning the function result must not store to COLUBK at $09 (STA $09); the result lives in RAM");
     }
 
     private const string EqualityProgram =

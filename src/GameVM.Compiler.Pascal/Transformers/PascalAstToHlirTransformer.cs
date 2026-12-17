@@ -49,7 +49,13 @@ namespace GameVM.Compiler.Pascal.Transformers
         // a same-named declaration in each lexical scope, and the
         // bare name would make both scopes' helpers share one label,
         // signature, and result slot downstream. The function result
-        // names that same identity. These entries also stop an
+        // gets its own slot mangled with that identity
+        // (`__result$helper`), never the identity itself: a top-level
+        // function's identity is its bare name, and a result slot
+        // reusing it would alias any same-named variable — on the
+        // Atari backend, a function named like a TIA write register
+        // would store its result into the hardware register and the
+        // caller would read that address back. These entries also stop an
         // enclosing callable's parameter or local of the same name
         // from capturing references that belong to the inner
         // declaration.
@@ -178,7 +184,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                     parameterHlir.Add(_builder.Add((byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
                 }
             }
-            AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, identityOffset, scope);
+            AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, callableIdentity, scope);
             CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
             _identifierScopes.Add(scope);
             int bodyHlir;
@@ -240,18 +246,25 @@ namespace GameVM.Compiler.Pascal.Transformers
             return functionHlir;
         }
 
-        private static void AddResultVariableShadow(
+        private void AddResultVariableShadow(
             AstTree astTree, int fnIdx, bool isProgramEntry,
-            string callableName, uint identityOffset,
+            string callableName, string callableIdentity,
             Dictionary<string, uint> scope)
         {
             if (!isProgramEntry &&
                 (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0 &&
                 !scope.ContainsKey(callableName))
             {
-                // The result variable is this callable's identity
-                // slot: the slot a call site reads after the call.
-                scope[callableName] = identityOffset;
+                // The result variable is its own slot, mangled with
+                // this callable's identity (`__result$helper`): the
+                // slot a call site reads after the call, separate
+                // from the callable's label/signature identity and
+                // from any same-named variable or hardware register.
+                // The `$` cannot appear in a Pascal identifier, so
+                // the mangled name never collides with a user
+                // variable. HlirTreeToMlirTransformer derives the
+                // same slot name from the call target.
+                scope[callableName] = _pool.Intern($"__result${callableIdentity}");
             }
         }
 
@@ -260,7 +273,7 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// other name it declares — ordinary locals with their own
         /// mangled slots, constants as identity entries, nested
         /// callables under their scoped identity, and the function
-        /// result variable naming this callable's identity — so a
+        /// result variable naming its own result slot — so a
         /// reference to one of those names resolves to its own slot
         /// and is never captured by an enclosing callable's parameter
         /// or local of the same name. Parameters already in the scope win: a
@@ -849,8 +862,16 @@ namespace GameVM.Compiler.Pascal.Transformers
 
             // The call targets the declaration this scope resolves
             // the name to: a nested callable's scoped identity, a
-            // program-level callable's bare name.
+            // program-level callable's bare name. Inside a function
+            // body the name resolves to the result slot instead
+            // (`__result$helper`); a call there targets the callable
+            // itself, so strip the result prefix back to the
+            // identity the declaration carries.
             uint targetOffset = ResolveIdentifierSlot(nameOffset);
+            string targetName = _pool.Resolve(targetOffset);
+            const string RESULT_PREFIX = "__result$";
+            if (targetName.StartsWith(RESULT_PREFIX, StringComparison.Ordinal))
+                targetOffset = _pool.Intern(targetName.Substring(RESULT_PREFIX.Length));
             if (argIndices.Count == 0)
                 return _builder.Add((byte)HlirNodeKind.Call, 0, targetOffset, HlirPayloadKind.PoolOffset);
 

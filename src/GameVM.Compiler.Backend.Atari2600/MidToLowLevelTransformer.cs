@@ -1371,8 +1371,11 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// RAM variable initialized from the argument whatever it is
         /// named, so `__param$` slots never denote hardware — passing
         /// an argument must not write a write-only register or drop
-        /// the value's high byte. The backend owns the register
-        /// names; the frontend's mangling stays target-agnostic.
+        /// the value's high byte. A function result is likewise a
+        /// private RAM slot (`__result$colubk` for a function named
+        /// COLUBK), never the register its name matches. The backend
+        /// owns the register names; the frontend's mangling stays
+        /// target-agnostic.
         /// </summary>
         private string? HardwareRegisterName(string name)
         {

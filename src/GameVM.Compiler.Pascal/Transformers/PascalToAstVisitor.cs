@@ -201,8 +201,8 @@ namespace GameVM.Compiler.Pascal.Transformers
             // FunctionParameters then the declaration's Block — so the HLIR
             // transformer lowers it through the same ProcessFunction path
             // with an implicit Return. The return type is not carried: the
-            // return value lives in the function-name slot, which the
-            // caller reads after the call. The node carries the Function
+            // return value lives in the function's own result slot,
+            // which the caller reads after the call. The node carries the Function
             // flag so the analyzer can tell it from a procedure: only a
             // function name is assignable inside its own body.
             uint nameOffset = InternIdentifier(context.identifier().GetText());

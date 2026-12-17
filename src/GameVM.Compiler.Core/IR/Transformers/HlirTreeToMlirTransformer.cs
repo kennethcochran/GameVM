@@ -457,8 +457,12 @@ public sealed class HlirTreeToMlirTransformer
 
             case HlirNodeKind.Call:
                 {
-                    // The function result lives in the function-name slot
-                    // the body assigned. Capture it into its own named
+                    // The function result lives in the result slot the
+                    // body assigned, named for the callable identity
+                    // (`__result$helper`) — separate from the callable
+                    // name itself, so a function named like a variable
+                    // or a hardware register never aliases either.
+                    // Capture it into its own named
                     // slot after the call: a __tmp_ declaration would
                     // name only the accumulator's low byte, silently
                     // truncating a result above 255, while this Assign
@@ -467,7 +471,8 @@ public sealed class HlirTreeToMlirTransformer
                     // operand evaluation calls the same function again.
                     ProcessCallStatement(tree, idx, builder);
                     uint resultOffset = _pool.Intern($"__call_result_{_callResultCounter++}");
-                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, resultOffset, node.Payload);
+                    uint resultSlotOffset = _pool.Intern($"__result${_pool.Resolve(node.Payload)}");
+                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, resultOffset, resultSlotOffset);
                     isImmediate = false;
                     return resultOffset;
                 }

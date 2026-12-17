@@ -326,9 +326,9 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     "the program must be accepted: the function name is the result variable inside its own body");
                 Assert.That(fSubtree.Count(i =>
                     hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
-                    frontend.StringPool!.Resolve(hlir[i].Payload) == "f"),
+                    frontend.StringPool!.Resolve(hlir[i].Payload) == "__result$f"),
                     Is.EqualTo(2),
-                    "the assignment target (f := 41) and the read (f + 1) must both lower as the identifier f, not fold to the enclosing constant 1");
+                    "the assignment target (f := 41) and the read (f + 1) must both lower as the result slot, not fold to the enclosing constant 1");
             }
         }
 
@@ -369,9 +369,9 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     "the program must be accepted: the function name is the result variable inside its own body");
                 Assert.That(fSubtree.Count(i =>
                     hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
-                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase)),
+                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "__result$seven", StringComparison.OrdinalIgnoreCase)),
                     Is.EqualTo(2),
-                    "the assignment target (Seven := 41) and the read (Seven + 1) must both lower as the identifier Seven, not fold to the enclosing constant 1");
+                    "the assignment target (Seven := 41) and the read (Seven + 1) must both lower as the result slot, not fold to the enclosing constant 1");
             }
         }
 
@@ -412,7 +412,8 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
             // Seven is declared inside Holder inside Outer, so its
             // declaration carries the scoped callable identity; the
-            // result references in its body name that same identity.
+            // result references in its body name the result slot
+            // mangled with that identity.
             int fIdx = functions.First(i =>
                 frontend.StringPool!.Resolve(hlir[i].Payload)
                     .EndsWith("$seven", StringComparison.OrdinalIgnoreCase) &&
@@ -425,9 +426,10 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     "the program must be accepted: the function name is the result variable inside its own body");
                 Assert.That(fSubtree.Count(i =>
                     hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
-                    hlir[i].Payload == hlir[fIdx].Payload),
+                    frontend.StringPool!.Resolve(hlir[i].Payload) ==
+                        "__result$" + frontend.StringPool!.Resolve(hlir[fIdx].Payload)),
                     Is.EqualTo(3),
-                    "the assignment target (Seven := SEVEN), the read of SEVEN, and the read in (Seven + 1) must all lower as the identifier, not fold to an enclosing constant");
+                    "the assignment target (Seven := SEVEN), the read of SEVEN, and the read in (Seven + 1) must all lower as the result slot, not fold to an enclosing constant");
             }
         }
 
@@ -472,9 +474,9 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     "the program must be accepted: the function name is the result variable inside its own body");
                 Assert.That(fSubtree.Count(i =>
                     hlir.GetKind(i) == (byte)HlirNodeKind.Identifier &&
-                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "seven", StringComparison.OrdinalIgnoreCase)),
+                    string.Equals(frontend.StringPool!.Resolve(hlir[i].Payload), "__result$seven", StringComparison.OrdinalIgnoreCase)),
                     Is.EqualTo(4),
-                    "both assignment targets (Seven := 41, SEVEN := 42) and both reads (Seven + SEVEN) must lower as the identifier Seven, not fold to either enclosing constant");
+                    "both assignment targets (Seven := 41, SEVEN := 42) and both reads (Seven + SEVEN) must lower as the result slot, not fold to either enclosing constant");
             }
         }
 
