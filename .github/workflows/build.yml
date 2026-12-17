@@ -28,6 +28,20 @@ jobs:
         with:
           fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
 
+      - name: Glossary stays a glossary
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 .github/scripts/check-glossary.py
+
+      # The glossary checker is the repo's only Python; its tests run under
+      # coverage.py so Sonar's new-code coverage sees it (the C# coverage
+      # report cannot). The XML is fed to the scanner below.
+      - name: Glossary checker tests with coverage
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python3 -m pip install --quiet --only-binary :all: coverage==7.18.0
+          python3 -m coverage run --source=.github/scripts -m unittest discover -s .github/scripts -p 'test_*.py'
+          python3 -m coverage xml -o python-coverage.xml
+
       # --- Platform-Specific MAME Installation ---
 
       # The runner image's apt index is stale by the time the job runs:
@@ -159,7 +173,7 @@ jobs:
           # Note: dotnet test is hardcoded to vstest; GameVM uses the NUnitLite
           # TestRunner instead (vstest testhost deadlocks in some environments).
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
-            ~/.sonar/scanner/dotnet-sonarscanner begin /k:"kennethcochran_GameVM" /o:"kennethcochran" /d:sonar.host.url="https://sonarcloud.io" /d:sonar.token="$SONAR_TOKEN" /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml" /d:sonar.qualitygate.wait=true
+            ~/.sonar/scanner/dotnet-sonarscanner begin /k:"kennethcochran_GameVM" /o:"kennethcochran" /d:sonar.host.url="https://sonarcloud.io" /d:sonar.token="$SONAR_TOKEN" /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml" /d:sonar.python.coverage.reportPaths="python-coverage.xml" /d:sonar.qualitygate.wait=true
             if [ $? -ne 0 ]; then exit 1; fi
           fi
 

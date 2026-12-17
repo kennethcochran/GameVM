@@ -12,7 +12,7 @@
 
 ## High-Level Rules (MUST ALWAYS FOLLOW)
 
-1. **Update documentation** with every semantic code change. See [docs/DOC-IMPACT.md](docs/DOC-IMPACT.md) for a checklist on *which* documentation to update. (The doc-sync gate that used to enforce this was disabled 2026-11-06 and will be readdressed.)
+1. **Update documentation** with every semantic code change. See [docs/DOC-IMPACT.md](docs/DOC-IMPACT.md) for a checklist on *which* documentation to update.
 2. **Follow code standards** and architecture conventions. See [src/AGENTS.md](src/AGENTS.md).
 3. **Add tests** for any functional change. See [test/AGENTS.md](test/AGENTS.md).
 4. **Run SonarQube checks** after making changes. See the SonarQube section below.
@@ -131,7 +131,7 @@ Five canonical roles mapped 1:1 to label strings: `needs-triage`, `needs-info`, 
 
 ### Domain docs
 
-Single-context: one `CONTEXT.md` + `docs/adr/` at repo root. See `docs/agents/domain.md`.
+Single-context: one `GLOSSARY.md` + `docs/adr/` at repo root. `GLOSSARY.md` is vocabulary only — term definitions and avoided synonyms, no implementation detail; update it only when vocabulary changes. See `docs/agents/domain.md`.
 
 ### Idea generation
 
@@ -158,7 +158,7 @@ Attempting to disable or bypass these hooks (e.g., using `git commit --no-verify
 
 These hooks exist to ensure:
 - Code quality and test coverage are consistently high.
-- Architectural decisions (in `docs/adr/`) and current reality (`CONTEXT.md`) are always synchronized with the codebase.
+- Architectural decisions are recorded in `docs/adr/`; `GLOSSARY.md` holds shared vocabulary only and changes only when vocabulary does — implementation detail in it is a defect.
 - The `docs/` folder accurately reflects the implemented state, not aspirational features.
 
 If a hook fails, you **MUST** address the underlying issue by fixing the code or documentation, and then re-attempt the commit. Do not assume the hook is faulty; it reflects a real quality gap.

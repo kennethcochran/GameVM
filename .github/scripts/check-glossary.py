@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""GLOSSARY.md stays a glossary.
+
+The glossary is shared vocabulary only: term definitions and avoided
+synonyms, totally devoid of implementation details. This check fails
+loudly when implementation detail creeps back in — code fences, hex
+byte values, tables, or headings beyond the title, the Language
+section, and term-group subheadings.
+
+Usage: check-glossary.py [path]  (default: GLOSSARY.md in the current
+directory — run from the repository root, or pass the path explicitly)
+Exit 0 = clean, 1 = violations listed on stderr, 2 = bad path.
+"""
+import pathlib
+import re
+import sys
+
+_HEADING = re.compile(r"^(#{1,6})(?:[ \t]+(\S.*))?$")
+_HEX = re.compile(r"\b0x[0-9a-fA-F]{2,}\b")
+def _is_table_separator(stripped):
+    """A table separator row, with or without leading/trailing pipes:
+    --- | ---, |:---|---:|, - | -, etc. At least two cells."""
+    cells = stripped.strip("|").split("|")
+    if len(cells) < 2:
+        return False
+    return all(cell.strip().strip(":").strip("-") == ""
+               and "-" in cell for cell in cells)
+
+
+def _strip_atx_closing(text):
+    """Remove an optional ATX closing sequence (hashes after space/tab)."""
+    stripped = text.rstrip(" \t")
+    head = stripped.rstrip("#")
+    if head != stripped and head and head[-1] in " \t":
+        return head.strip()
+    return text.strip()
+
+
+def _heading_problem(number, level, text, state):
+    """Record an allowed heading in state, or return its problem line."""
+    if level == 1 and not state["title"]:
+        state["title"] = True
+    elif level == 2 and text == "Language" and not state["language"]:
+        state["language"] = True
+    elif level == 3 and state["language"]:
+        pass  # term-group subheading
+    else:
+        return (
+            f"{number}: heading {text!r} — only the title, '## Language', "
+            "and term-group subheadings are allowed"
+        )
+    return None
+
+
+def _content_problems(number, line, stripped):
+    """Problems with what a single line contains, heading aside."""
+    problems = []
+    if stripped.startswith(("```", "~~~")):
+        problems.append(
+            f"{number}: code fence — implementation detail does not belong in the glossary"
+        )
+    if _HEX.search(line):
+        problems.append(
+            f"{number}: hex byte value — implementation detail does not belong in the glossary"
+        )
+    if stripped.startswith("|") or _is_table_separator(stripped):
+        problems.append(f"{number}: table — terms are defined in prose, not tables")
+    return problems
+
+
+def _line_heading_problem(number, stripped, paragraph, state):
+    """The heading problem this line raises, if it is or underlines one."""
+    heading = _HEADING.match(stripped)
+    if heading:
+        text = _strip_atx_closing(heading.group(2) or "")
+        if not text:
+            return f"{number}: empty heading — headings carry their text"
+        return _heading_problem(number, len(heading.group(1)), text, state)
+    if (stripped and set(stripped) in ({"="}, {"-"}) and paragraph
+            and not _is_table_separator(stripped)):
+        # A paragraph underlined with === or --- is a heading too, and
+        # its text is the whole paragraph, not just its last line; a ---
+        # after a blank line is only a thematic break.
+        level = 1 if stripped.startswith("=") else 2
+        return _heading_problem(
+            number - len(paragraph), level, " ".join(paragraph), state)
+    return None
+
+
+def _unquote(stripped):
+    """The line with blockquote markers removed: quoted markup counts."""
+    while stripped.startswith(">"):
+        stripped = stripped[1:].strip()
+    return stripped
+
+
+def check_lines(lines):
+    """Return the list of glossary-format problems in these lines."""
+    problems = []
+    state = {"title": False, "language": False}
+    paragraph = []
+    for number, line in enumerate(lines, 1):
+        stripped = _unquote(line.strip())
+        problems.extend(_content_problems(number, line, stripped))
+        problem = _line_heading_problem(number, stripped, paragraph, state)
+        if problem:
+            problems.append(problem)
+        if stripped and not _HEADING.match(stripped) and set(stripped) not in ({"="}, {"-"}):
+            paragraph.append(stripped)
+        else:
+            paragraph = []
+
+    if not state["title"]:
+        problems.append("missing '# {Context Name}' title")
+    if not state["language"]:
+        problems.append("missing '## Language' section")
+    return problems
+
+
+def resolve_path(argument):
+    """The glossary path, confined to the working tree.
+
+    The argument names a file in this repository; anything resolving
+    outside the current directory is refused rather than read.
+    """
+    root = pathlib.Path.cwd().resolve()
+    path = (root / argument).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"path escapes the working tree: {argument}")
+    return path
+
+
+def main(argv):
+    try:
+        path = resolve_path(argv[1] if len(argv) > 1 else "GLOSSARY.md")
+    except ValueError as error:
+        print(f"check-glossary: {error}", file=sys.stderr)
+        return 2
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        print(f"check-glossary: cannot read {path}: {error}", file=sys.stderr)
+        return 2
+    problems = check_lines(text.splitlines())
+    if problems:
+        print(f"{path}: not a glossary:", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        return 1
+    print(f"{path}: glossary format OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

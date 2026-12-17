@@ -49,7 +49,6 @@ GameVM/
 ├── docs/                             # Documentation
 │   ├── compiler/                    # Compiler design docs
 │   │   ├── HLIR.md, MLIR.md, LLIR.md
-│   │   ├── LLIR_ISA.md              # ISA specification
 │   │   ├── InlineAssembly.md
 │   │   └── [others]
 │   ├── platforms/specs/             # Hardware specifications
@@ -123,7 +122,7 @@ report names the exact dodges to avoid.
 
 #### When Working on LLIR
 - Remember it's the virtual machine ISA specification
-- Reference `/docs/compiler/LLIR_ISA.md` for instruction definitions
+- Instruction definitions live in the LLIR code (`GameVM.Compiler.Core/IR/`); there is no separate ISA document
 - Consider register allocation constraints
 - Account for width types (INT8, INT16, INT32, INT64, PTR, FLOAT32, FLOAT64, BOOL)
 - LLIR instructions: LOAD, STORE, MOV, ADD, SUB, MUL, DIV, MOD, AND, OR, XOR, NOT, SHL, SHR, ROL, ROR, CMP, TEST, JUMP/conditional jumps, CALL, RET, CAST, MEMCPY, MEMSET, MEMCMP, etc.
@@ -144,7 +143,7 @@ Documentation for platforms is in `/docs/platforms/specs/`.
 ## Common Tasks
 
 ### Adding a New Instruction to LLIR
-1. Define the instruction in `/docs/compiler/LLIR_ISA.md`
+1. Define the instruction in the LLIR code (`GameVM.Compiler.Core/IR/`)
 2. Create instruction class in `GameVM.Compiler.Core/IR/LowLevelIR.cs`
 3. Implement handling in optimizer passes
 4. Implement in target backends (Atari2600, etc.)
