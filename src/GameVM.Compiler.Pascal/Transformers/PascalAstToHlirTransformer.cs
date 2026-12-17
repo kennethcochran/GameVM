@@ -178,7 +178,8 @@ namespace GameVM.Compiler.Pascal.Transformers
                     parameterHlir.Add(_builder.Add((byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
                 }
             }
-            CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableName, identityOffset, callableIdentity, scope);
+            AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, identityOffset, scope);
+            CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
             _identifierScopes.Add(scope);
             int bodyHlir;
             try
@@ -239,6 +240,21 @@ namespace GameVM.Compiler.Pascal.Transformers
             return functionHlir;
         }
 
+        private static void AddResultVariableShadow(
+            AstTree astTree, int fnIdx, bool isProgramEntry,
+            string callableName, uint identityOffset,
+            Dictionary<string, uint> scope)
+        {
+            if (!isProgramEntry &&
+                (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0 &&
+                !scope.ContainsKey(callableName))
+            {
+                // The result variable is this callable's identity
+                // slot: the slot a call site reads after the call.
+                scope[callableName] = identityOffset;
+            }
+        }
+
         /// <summary>
         /// Adds entries to a callable's identifier scope for every
         /// other name it declares — ordinary locals with their own
@@ -253,18 +269,8 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// </summary>
         private void CollectDeclarationShadows(
             AstTree astTree, int fnIdx, int bodyIdx, bool isProgramEntry,
-            string callableName, uint identityOffset, string callableIdentity,
-            Dictionary<string, uint> scope)
+            string callableIdentity, Dictionary<string, uint> scope)
         {
-            if (!isProgramEntry &&
-                (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0 &&
-                !scope.ContainsKey(callableName))
-            {
-                // The result variable is this callable's identity
-                // slot: the slot a call site reads after the call.
-                scope[callableName] = identityOffset;
-            }
-
             var fnChildren = astTree.Children(fnIdx);
             for (int i = 0; i < fnChildren.Length - 1; i++)
                 AddDeclarationShadow(astTree, fnChildren[i], isProgramEntry, callableIdentity, scope);
