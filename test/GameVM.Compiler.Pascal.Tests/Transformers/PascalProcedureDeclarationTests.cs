@@ -770,6 +770,53 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void ParseToHlir_ProgramLevelProcedureNamedMain_DoesNotCollideWithProgramEntry()
+        {
+            // The program entry's identity is "main"; a program-level
+            // procedure also named Main is ordinary Pascal and must get
+            // its own callable identity, or lowering refuses the two
+            // declarations of "main" as duplicates.
+            var frontend = new PascalFrontend();
+            string source =
+                "program Probe;\n" +
+                "var x: Integer;\n" +
+                "procedure Main;\n" +
+                "begin\n" +
+                "  x := 42;\n" +
+                "end;\n" +
+                "begin\n" +
+                "  x := 0;\n" +
+                "  Main;\n" +
+                "end.";
+            var result = frontend.ParseToHlir(source);
+            var hlir = result.Hlir;
+            var pool = frontend.StringPool!;
+
+            var functions = FindByKind(hlir, HlirNodeKind.FunctionDeclaration);
+            var identities = functions.Select(i => hlir[i].Payload).ToList();
+            var calls = FindByKind(hlir, HlirNodeKind.Call);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty,
+                    "a program-level procedure named Main is valid Pascal");
+                Assert.That(functions, Has.Count.EqualTo(2),
+                    "HLIR must contain the program entry plus the declared procedure");
+                Assert.That(identities.Distinct().Count(), Is.EqualTo(2),
+                    "the procedure Main needs an identity distinct from the program entry's");
+                Assert.That(calls, Has.Count.EqualTo(1));
+                Assert.That(identities, Does.Contain(hlir[calls[0]].Payload),
+                    "the call must target one of the declared callables");
+                Assert.That(pool.Resolve(hlir[calls[0]].Payload), Is.Not.EqualTo("main"),
+                    "the call must target the procedure, not the program entry");
+                Assert.That(
+                    () => new HlirTreeToMlirTransformer(pool).Transform(hlir),
+                    Throws.Nothing,
+                    "lowering must accept the program instead of refusing duplicate callable names");
+            }
+        }
+
+        [Test]
         public void ParseToHlir_ProcedureBodyUsingUndeclaredVariable_ReportsUndefinedVariable()
         {
             var frontend = new PascalFrontend();

@@ -287,11 +287,20 @@ namespace GameVM.Compiler.Pascal.Transformers
             PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(declIdx);
             if (kind == PascalAstNodeKind.MethodDeclaration)
             {
-                if (isProgramEntry)
+                if (isProgramEntry &&
+                    !string.Equals(
+                        _pool.Resolve(astTree[declIdx].Payload),
+                        callableIdentity,
+                        StringComparison.OrdinalIgnoreCase))
                 {
                     AddShadow(scope, astTree[declIdx].Payload);
                     return;
                 }
+                // A program-level callable named Main shares the program
+                // entry's identity ("main"), so it takes the scoped
+                // identity below exactly as a nested callable does —
+                // otherwise two FunctionDeclarations carry one payload
+                // and lowering refuses them as duplicates.
                 // A callable declared inside another callable gets a
                 // scoped identity naming its enclosing callable, so a
                 // same-named declaration in a sibling scope is a
