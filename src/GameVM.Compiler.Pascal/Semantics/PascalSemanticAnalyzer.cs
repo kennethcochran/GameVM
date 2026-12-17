@@ -26,7 +26,9 @@ namespace GameVM.Compiler.Pascal.Semantics
     ///    where a variable declared with a named type resolves transitively
     ///    through its alias chain (an integer subrange resolves to Integer);
     ///  - a procedure call naming neither a declared procedure nor a built-in
-    ///    output procedure (write/writeln) is "undefined";
+    ///    output procedure (write/writeln) is "undefined", and a string or
+    ///    boolean literal passed to an Integer value parameter is a type
+    ///    mismatch, exactly as assigning one to an Integer variable is;
     ///  - a type name that is neither built in nor declared in a type section
     ///    is "undefined", including an alias chain ending at such a name.
     /// Message text is unchanged so existing grep-based tests keep passing.
@@ -43,6 +45,16 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// Scoped like <see cref="_constants"/>.</summary>
         private readonly Dictionary<string, PascalAstNodeKind> _constantKinds = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<uint> _declaredProcedures = new();
+        /// <summary>Value parameters for each declared procedure/function,
+        /// keyed by the callable name's pool offset: each entry lists the
+        /// parameters in declaration order with their resolved type names
+        /// (a named type already resolved through its alias chain, as in
+        /// <see cref="_declaredTypes"/>; null when the declaration recorded
+        /// no type). Scoped like <see cref="_declaredProcedures"/>:
+        /// snapshot/restored around a callable body in
+        /// ProcessMethodDeclaration, with the callable's own entry kept, so
+        /// call sites validate arguments against the declaration in scope.</summary>
+        private readonly Dictionary<uint, List<(string Name, string? Type)>> _procedureParameterTypes = new();
         /// <summary>Callables whose bodies are currently being walked,
         /// innermost last. A call naming one of them is recursion: with
         /// static parameter and result slots a recursive call overwrites
@@ -85,6 +97,7 @@ namespace GameVM.Compiler.Pascal.Semantics
         private const string ERROR_CODE_UNDEFINED_PROCEDURE = "PAS0003";
         private const string ERROR_CODE_UNDEFINED_TYPE = "PAS0004";
         private const string ERROR_CODE_RECURSIVE_CALL = "PAS0005";
+        private const string INTEGER_TYPE_NAME = "integer";
 
         /// <summary>Type names the language predeclares: the grammar's
         /// type keywords plus the standard integer-family aliases. A
@@ -94,7 +107,7 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// that inline form, not a reference to a declared type.</summary>
         private static readonly HashSet<string> BuiltInTypes = new(StringComparer.OrdinalIgnoreCase)
         {
-            "integer", "boolean", "char", "real", "string", "file",
+            INTEGER_TYPE_NAME, "boolean", "char", "real", "string", "file",
             "byte", "word", "shortint", "longint",
         };
 
@@ -115,6 +128,7 @@ namespace GameVM.Compiler.Pascal.Semantics
             _constants.Clear();
             _constantKinds.Clear();
             _declaredProcedures.Clear();
+            _procedureParameterTypes.Clear();
             _enclosingCallables.Clear();
             _declaredVariableByName.Clear();
             _typeDefinitions.Clear();
@@ -255,10 +269,20 @@ namespace GameVM.Compiler.Pascal.Semantics
             }
 
             var mChildren = astTree.Children(stmtIdx);
+            var parameters = new List<(string Name, string? Type)>();
             for (int i = 0; i < mChildren.Length - 1; i++)
             {
-                RegisterChildDeclaration(astTree, mChildren[i]);
+                var parameter = RegisterChildDeclaration(astTree, mChildren[i]);
+                if (parameter.HasValue)
+                    parameters.Add(parameter.Value);
             }
+            _procedureParameterTypes[astTree[stmtIdx].Payload] = parameters;
+            // Snapshot after recording this callable, so the restore below
+            // keeps its entry for calls in the enclosing body while dropping
+            // any nested callable declared inside this one — the same shape
+            // as savedProcedures, which is taken after this callable's name
+            // is registered.
+            var savedParameterTypes = new Dictionary<uint, List<(string Name, string? Type)>>(_procedureParameterTypes);
             _enclosingCallables.Add(astTree[stmtIdx].Payload);
             try
             {
@@ -282,6 +306,9 @@ namespace GameVM.Compiler.Pascal.Semantics
                 _constantKinds[pair.Key] = pair.Value;
             _declaredProcedures.Clear();
             _declaredProcedures.UnionWith(savedProcedures);
+            _procedureParameterTypes.Clear();
+            foreach (var pair in savedParameterTypes)
+                _procedureParameterTypes[pair.Key] = pair.Value;
             _declaredVariableByName.Clear();
             foreach (var pair in savedNames)
                 _declaredVariableByName[pair.Key] = pair.Value;
@@ -307,7 +334,9 @@ namespace GameVM.Compiler.Pascal.Semantics
 
             bool isBuiltInOutput = string.Equals(callee, "write", StringComparison.OrdinalIgnoreCase) ||
                                    string.Equals(callee, "writeln", StringComparison.OrdinalIgnoreCase);
-            if (!isBuiltInOutput && _enclosingCallables.Contains(calleeOffset))
+            bool isRecursive = !isBuiltInOutput && _enclosingCallables.Contains(calleeOffset);
+            bool isUndefined = !isBuiltInOutput && !_declaredProcedures.Contains(calleeOffset);
+            if (isRecursive)
             {
                 Report(stmtIdx,
                     $"Recursive call to '{callee}' is not supported: parameters and the " +
@@ -315,33 +344,42 @@ namespace GameVM.Compiler.Pascal.Semantics
                     "overwrite its caller's values. Rewrite the recursion as a loop.",
                     ERROR_CODE_RECURSIVE_CALL);
             }
-            else if (!isBuiltInOutput && !_declaredProcedures.Contains(calleeOffset))
+            else if (isUndefined)
             {
                 Report(stmtIdx, $"Undefined procedure '{callee}'", ERROR_CODE_UNDEFINED_PROCEDURE);
+            }
+            else if (!isBuiltInOutput)
+            {
+                ReportCallArgumentTypeMismatches(astTree, stmtIdx, calleeOffset);
             }
 
             foreach (int childIdx in astTree.Children(stmtIdx))
                 ProcessExpression(astTree, childIdx);
         }
 
-        private void RegisterChildDeclaration(AstTree astTree, int childIdx)
+        /// <summary>Registers one declaration child of a callable, returning
+        /// the parameter it registered (name and resolved type) when the
+        /// child is a formal parameter, so the caller can record the
+        /// callable's parameter list for call-site checks.</summary>
+        private (string Name, string? Type)? RegisterChildDeclaration(AstTree astTree, int childIdx)
         {
             PascalAstNodeKind childKind = (PascalAstNodeKind)astTree.GetKind(childIdx);
             if (childKind == PascalAstNodeKind.VariableDeclaration)
                 RegisterDeclaration(astTree, childIdx);
             else if (childKind == PascalAstNodeKind.FunctionParameter)
-                RegisterParameter(astTree, childIdx);
+                return RegisterParameter(astTree, childIdx);
             else if (childKind == PascalAstNodeKind.ConstantDefinition)
                 RegisterConstant(astTree, childIdx);
             else if (childKind == PascalAstNodeKind.TypeDefinition)
                 RegisterTypeDefinition(astTree, childIdx);
+            return null;
         }
 
         /// <summary>Registers a formal parameter as a variable in the
         /// callable's scope: the FunctionParameter payload is the name's
         /// pool offset and its single child is the type, so the body can
         /// read (and assign) the parameter like a local.</summary>
-        private void RegisterParameter(AstTree astTree, int paramIdx)
+        private (string Name, string? Type) RegisterParameter(AstTree astTree, int paramIdx)
         {
             uint nameOffset = astTree[paramIdx].Payload;
             _declaredVariables.Add(nameOffset);
@@ -349,14 +387,19 @@ namespace GameVM.Compiler.Pascal.Semantics
             if (!string.IsNullOrEmpty(name))
                 _declaredVariableByName[name] = nameOffset;
 
+            string? resolvedType = null;
             var children = astTree.Children(paramIdx);
             if (children.Length > 0)
             {
                 int typeIdx = children[0];
                 string typeName = _pool.Resolve(astTree[typeIdx].Payload);
                 if (!string.IsNullOrEmpty(typeName))
-                    _declaredTypes[nameOffset] = ResolveDeclaredType(typeIdx, typeName);
+                {
+                    resolvedType = ResolveDeclaredType(typeIdx, typeName);
+                    _declaredTypes[nameOffset] = resolvedType;
+                }
             }
+            return (name, resolvedType);
         }
 
         private void ProcessBlock(AstTree astTree, int blockIdx)
@@ -427,7 +470,7 @@ namespace GameVM.Compiler.Pascal.Semantics
                     // integer type. (A character bound is a LiteralString
                     // and an enumerated member an Identifier naming no
                     // constant; neither resolves to a named type.)
-                    underlying = "integer";
+                    underlying = INTEGER_TYPE_NAME;
                     break;
                 }
             }
@@ -670,19 +713,56 @@ namespace GameVM.Compiler.Pascal.Semantics
         private void ReportIntegerLiteralTypeMismatch(AstTree astTree, int valueIdx, uint targetOffset)
         {
             if (!_declaredTypes.TryGetValue(targetOffset, out string? targetType) ||
-                !string.Equals(targetType, "integer", StringComparison.OrdinalIgnoreCase))
+                !string.Equals(targetType, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase))
                 return;
 
-            var valueKind = (PascalAstNodeKind)astTree[valueIdx].Kind;
-            if (valueKind != PascalAstNodeKind.LiteralString && valueKind != PascalAstNodeKind.LiteralBool)
+            string? valueText = StringOrBooleanLiteralText(astTree, valueIdx);
+            if (valueText == null)
                 return;
 
-            string valueText;
-            if (valueKind == PascalAstNodeKind.LiteralBool)
-                valueText = astTree[valueIdx].Payload != 0 ? "true" : "false";
-            else
-                valueText = _pool.Resolve(astTree[valueIdx].Payload);
             Report(valueIdx, $"Type mismatch: cannot assign '{valueText}' to Integer variable '{_pool.Resolve(targetOffset)}'", ERROR_CODE_TYPE_MISMATCH);
+        }
+
+        /// <summary>Reports a type mismatch when a string or boolean literal
+        /// is passed to an Integer value parameter — the call-site form of
+        /// the assignment check: without it the literal reaches lowering as
+        /// a slot named after its text (or as 1/0 for a boolean), so the
+        /// parameter silently receives the wrong value. Arguments pair with
+        /// parameters by position; a wrong argument count is reported
+        /// elsewhere, so pairing stops at the shorter list rather than
+        /// crashing or inventing a parameter.</summary>
+        private void ReportCallArgumentTypeMismatches(AstTree astTree, int stmtIdx, uint calleeOffset)
+        {
+            if (!_procedureParameterTypes.TryGetValue(calleeOffset, out var parameters))
+                return;
+
+            var arguments = astTree.Children(stmtIdx);
+            int paired = Math.Min(arguments.Length, parameters.Count);
+            for (int i = 0; i < paired; i++)
+            {
+                if (!string.Equals(parameters[i].Type, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string? valueText = StringOrBooleanLiteralText(astTree, arguments[i]);
+                if (valueText == null)
+                    continue;
+                Report(arguments[i],
+                    $"Type mismatch: cannot pass '{valueText}' to Integer parameter '{parameters[i].Name}'",
+                    ERROR_CODE_TYPE_MISMATCH);
+            }
+        }
+
+        /// <summary>The text of a string or boolean literal node, or null
+        /// when the node is neither. A boolean literal's payload is the
+        /// value itself (1/0), so it maps back to 'true'/'false' instead of
+        /// resolving as a string-pool offset.</summary>
+        private string? StringOrBooleanLiteralText(AstTree astTree, int valueIdx)
+        {
+            var valueKind = (PascalAstNodeKind)astTree[valueIdx].Kind;
+            if (valueKind == PascalAstNodeKind.LiteralBool)
+                return astTree[valueIdx].Payload != 0 ? "true" : "false";
+            if (valueKind == PascalAstNodeKind.LiteralString)
+                return _pool.Resolve(astTree[valueIdx].Payload);
+            return null;
         }
 
 

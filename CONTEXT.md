@@ -158,7 +158,12 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   definition (scoped to the callable, like variable declarations) and resolves
   a variable's named type transitively through alias chains — an integer
   subrange resolves to Integer — so the PAS0002 check applies to a variable of
-  a named Integer type exactly as to a plain Integer variable. A type name
+  a named Integer type exactly as to a plain Integer variable. The same check
+  applies at call sites: each callable's value parameters are recorded with
+  their resolved types (scoped like the callable declaration), and a string
+  or boolean literal passed to an Integer parameter reports PAS0002
+  `Type mismatch: cannot pass '{value}' to Integer parameter '{name}'`
+  instead of reaching lowering as a slot named after its text. A type name
   that is neither built in (`integer`, `boolean`, `char`, `real`, `string`,
   `byte`, `word`, `shortint`, `longint`) nor declared reports PAS0004
   `Undefined type '{name}'`, including an alias chain ending at an undeclared

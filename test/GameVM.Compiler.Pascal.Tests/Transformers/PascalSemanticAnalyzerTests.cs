@@ -551,4 +551,124 @@ public class PascalSemanticAnalyzerTests
             Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
         }
     }
+
+    [Test]
+    public void Analyze_CallWithStringLiteralToIntegerParameter_ReportsTypeMismatch()
+    {
+        // A string literal passed to an Integer value parameter must be
+        // reported as a type mismatch at the call site (PAS0002).
+        var errors = Analyze("program Test;\nprocedure P(x: Integer);\nbegin\nend;\nbegin\n  P('hello');\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithBooleanLiteralToIntegerParameter_ReportsTypeMismatch()
+    {
+        // A boolean literal passed to an Integer value parameter must be
+        // reported as a type mismatch at the call site (PAS0002).
+        var errors = Analyze("program Test;\nprocedure P(x: Integer);\nbegin\nend;\nbegin\n  P(true);\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithIntegerLiteralToIntegerParameter_NoError()
+    {
+        // Guard: a valid integer argument to an Integer parameter must
+        // still compile without errors.
+        var errors = Analyze("program Test;\nprocedure P(x: Integer);\nbegin\nend;\nbegin\n  P(42);\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_CallWithStringToAliasedIntegerParameter_ReportsTypeMismatch()
+    {
+        // A parameter declared with a named type that resolves to Integer
+        // must trigger the type check at the call site.
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\nend;\nbegin\n  P('hello');\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithBooleanToAliasedIntegerParameter_ReportsTypeMismatch()
+    {
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\nend;\nbegin\n  P(true);\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_FunctionCallWithStringToIntegerParameter_ReportsTypeMismatch()
+    {
+        // Function calls in expressions must also check argument types.
+        var errors = Analyze("program Test;\nfunction F(x: Integer): Integer;\nbegin\n  F := 0;\nend;\nvar y: Integer;\nbegin\n  y := F('hello');\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_FunctionCallWithBooleanToIntegerParameter_ReportsTypeMismatch()
+    {
+        var errors = Analyze("program Test;\nfunction F(x: Integer): Integer;\nbegin\n  F := 0;\nend;\nvar y: Integer;\nbegin\n  y := F(true);\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithMultipleParameters_ChecksEach()
+    {
+        // Each parameter is checked at its own position: the second
+        // argument mismatches the second parameter.
+        var errors = Analyze("program Test;\nprocedure P(x: Integer; y: Integer);\nbegin\nend;\nbegin\n  P(42, 'hello');\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithWrongArgumentCount_NoTypeCheckCrash()
+    {
+        // Argument count mismatch is a separate concern (handled in the
+        // backend); the type checker should not crash on wrong arity.
+        var errors = Analyze("program Test;\nprocedure P(x: Integer; y: Integer);\nbegin\nend;\nbegin\n  P(42);\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_CallWithMatchingLiteralTypes_NoError()
+    {
+        // Guard: the check is against the parameter's type, not a blanket
+        // rejection of string and boolean literal arguments.
+        var errors = Analyze("program Test;\nprocedure P(s: string; b: Boolean);\nbegin\nend;\nbegin\n  P('hello', true);\nend.");
+        Assert.That(errors, Is.Empty);
+    }
 }
