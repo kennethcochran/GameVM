@@ -1784,9 +1784,9 @@ public class HlirTreeToMlirTransformerTests
             "begin\n  F := v\nend;\n" +
             "begin\n  a := 1;\n  x := F(a, Bump(0));\nend.";
         var mlir = CompilePascal(program, out var pool);
-        int captureIdx = FindAssign(mlir, pool.Intern("__call_arg_0"), pool.Intern("a"));
+        int captureIdx = FindAssign(mlir, pool.Intern("__call_arg_0_0"), pool.Intern("a"));
         int bumpCallIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Call);
-        int paramIdx = FindAssign(mlir, pool.Intern("__param$f$v"), pool.Intern("__call_arg_0"));
+        int paramIdx = FindAssign(mlir, pool.Intern("__param$f$v"), pool.Intern("__call_arg_0_0"));
 
         using (Assert.EnterMultipleScope())
         {
@@ -1797,6 +1797,41 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(paramIdx, Is.GreaterThan(bumpCallIdx),
                 "the parameter receives the captured value, not the slot Bump overwrote");
         }
+    }
+
+    [Test]
+    public void SequentialCallsReuseArgumentCaptureSlots()
+    {
+        // A capture slot is consumed by the parameter assignment
+        // before the Call, so sequential calls never hold captures
+        // live at once. Minting a fresh retained slot per argument
+        // exhausted zero page on programs with many simple calls.
+        // A nested call's captures are live alongside the outer
+        // call's earlier captures, so those must stay distinct.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function F(v: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "function G(v, w: Integer): Integer;\n" +
+            "begin\n  G := v + w\nend;\n" +
+            "begin\n  x := F(a); x := F(a); x := G(a, F(a));\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        var captureSlots = new System.Collections.Generic.HashSet<string>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            var ops = mlir.GetOperands(i);
+            for (int j = 0; j < ops.Length; j++)
+            {
+                string name = pool.Resolve(ops[j]);
+                if (name.StartsWith("__call_arg_", System.StringComparison.Ordinal))
+                    captureSlots.Add(name);
+            }
+        }
+
+        Assert.That(captureSlots, Has.Count.EqualTo(3),
+            "two sequential F calls and G's first argument share one slot; " +
+            "G's second argument and the nested F argument each need their own");
     }
 
     [Test]

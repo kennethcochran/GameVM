@@ -28,7 +28,7 @@ public sealed class HlirTreeToMlirTransformer
     private int _labelCounter;
     private int _tempCounter;
     private int _forCounter;
-    private int _callArgCounter;
+    private int _callArgDepth;
     private int _callResultCounter;
     private int _functionDepth;
 
@@ -82,7 +82,7 @@ public sealed class HlirTreeToMlirTransformer
         _labelCounter = 0;
         _tempCounter = 0;
         _forCounter = 0;
-        _callArgCounter = 0;
+        _callArgDepth = 0;
         _callResultCounter = 0;
         Array.Clear(_biasScratchOffsets);
         CollectSignatures(tree);
@@ -728,11 +728,19 @@ public sealed class HlirTreeToMlirTransformer
     {
         var children = tree.Children(idx);
         var argSlots = new List<uint>();
-        for (int i = 0; i < children.Length; i++)
+        int depth = _callArgDepth++;
+        try
         {
-            int argIdx = ChildIndex(tree, idx, i);
-            uint argSlot = EvaluateExpression(tree, argIdx, builder, out _);
-            argSlots.Add(CopyToCallArgumentSlot(argSlot, builder));
+            for (int i = 0; i < children.Length; i++)
+            {
+                int argIdx = ChildIndex(tree, idx, i);
+                uint argSlot = EvaluateExpression(tree, argIdx, builder, out _);
+                argSlots.Add(CopyToCallArgumentSlot(argSlot, depth, i, builder));
+            }
+        }
+        finally
+        {
+            _callArgDepth--;
         }
         return argSlots;
     }
@@ -771,9 +779,16 @@ public sealed class HlirTreeToMlirTransformer
             });
     }
 
-    private uint CopyToCallArgumentSlot(uint argSlot, InstListBuilder builder)
+    // Capture slots are named by argument-evaluation nesting depth
+    // and position, not minted fresh per argument: a capture is
+    // consumed by its parameter assignment before the Call, so
+    // sequential calls reuse the same slots, while a nested call's
+    // captures (live alongside the outer call's earlier ones) get
+    // the next depth. A fresh slot per argument retained one
+    // two-byte zero-page slot per call site until RAM exhausted.
+    private uint CopyToCallArgumentSlot(uint argSlot, int depth, int position, InstListBuilder builder)
     {
-        uint copyOffset = _pool.Intern($"__call_arg_{_callArgCounter++}");
+        uint copyOffset = _pool.Intern($"__call_arg_{depth}_{position}");
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, copyOffset, argSlot);
         return copyOffset;
     }
