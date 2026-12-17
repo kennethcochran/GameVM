@@ -1470,12 +1470,14 @@ public sealed class HlirTreeToMlirTransformer
             return;
 
         char op = (char)tree[condIdx].Payload;
-        uint leftSlot = EvaluateExpression(tree, ChildIndex(tree, condIdx, 0), builder, out _);
-        uint rightSlot = EvaluateExpression(tree, ChildIndex(tree, condIdx, 1), builder, out _);
+        uint leftOperand = EvaluateExpression(tree, ChildIndex(tree, condIdx, 0), builder, out _);
+        uint rightOperand = EvaluateExpression(tree, ChildIndex(tree, condIdx, 1), builder, out _);
+        uint leftSlot = leftOperand;
+        uint rightSlot = rightOperand;
         if (op is '<' or '>' or 'L' or 'G')
         {
-            leftSlot = EmitBiasedValue(leftSlot, builder, scratch: 0);
-            rightSlot = EmitBiasedValue(rightSlot, builder, scratch: 1);
+            leftSlot = EmitBiasedValue(leftOperand, builder, scratch: 0);
+            rightSlot = EmitBiasedValue(rightOperand, builder, scratch: 1);
         }
         bool swapOperands = op is '>' or 'L';
 
@@ -1484,8 +1486,12 @@ public sealed class HlirTreeToMlirTransformer
 #pragma warning restore S1135
         Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None,
             swapOperands ? rightSlot : leftSlot, swapOperands ? leftSlot : rightSlot);
-        ReleaseCallResultSlot(leftSlot);
-        ReleaseCallResultSlot(rightSlot);
+        // Release the operand captures, not the bias scratch slots
+        // that replaced them in leftSlot/rightSlot: the captures are
+        // dead once biased (or compared raw, for equality), and
+        // releasing scratch retained a fresh capture per condition.
+        ReleaseCallResultSlot(leftOperand);
+        ReleaseCallResultSlot(rightOperand);
 
         if (op is '=' or '!')
         {

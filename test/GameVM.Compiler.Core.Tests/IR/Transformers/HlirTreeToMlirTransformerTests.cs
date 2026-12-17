@@ -2146,6 +2146,58 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void SequentialRelationalCallConditionsReuseCaptureSlots()
+    {
+        // Biasing a relational condition's operands replaces their
+        // slots with bias scratch slots for the compare; the original
+        // call-result captures are dead once biased, so they must be
+        // released for reuse. Releasing the scratch slots instead
+        // retained a fresh capture per condition, and a run of
+        // `if F(a) < 2` statements exhausted zero page. Both operands
+        // of one condition stay live until biased, so their captures
+        // must remain distinct within the condition.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function F(v: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n" +
+            "  if F(a) < 2 then x := 1;\n" +
+            "  if F(a) < 2 then x := 1;\n" +
+            "  if F(a) < F(a) then x := 1;\n" +
+            "  if F(a) < F(a) then x := 1;\n" +
+            "end.";
+        var mlir = CompilePascal(program, out var pool);
+        var captures = new System.Collections.Generic.List<string>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            string source = pool.Resolve(ops[1]);
+            if (source.StartsWith("__result$", System.StringComparison.Ordinal))
+                captures.Add(pool.Resolve(ops[0]));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(6),
+                "two single-call and two two-call conditions capture six results");
+            if (captures.Count == 6)
+            {
+                Assert.That(captures[1], Is.EqualTo(captures[0]),
+                    "sequential relational conditions reuse the dead capture slot");
+                Assert.That(captures[3], Is.Not.EqualTo(captures[2]),
+                    "both operands of one condition are live until biased");
+                Assert.That(
+                    new System.Collections.Generic.HashSet<string>(captures),
+                    Has.Count.EqualTo(2),
+                    "every condition reuses the same two capture slots");
+            }
+        }
+    }
+
+    [Test]
     public void NotCompoundValueConditionBranchesOnNonZero()
     {
         // `if not (a or b) then x := 1` skips the then-arm exactly
