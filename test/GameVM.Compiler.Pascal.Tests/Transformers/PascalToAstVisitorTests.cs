@@ -949,5 +949,39 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 Assert.That(visitor.StringPool.Resolve(tree[callChildren[0]].Payload), Is.EqualTo("5"));
             }
         }
+
+        [Test]
+        public void RealLiteralIsRejectedWithClearError()
+        {
+            string code = @"
+                program Test;
+                var x: integer;
+                begin
+                    x := 3.14;
+                end.
+            ";
+
+            var context = Parse(code);
+            var builder = new AstBuilder();
+            var pool = new StringPool();
+            var visitor = new PascalToAstVisitor(builder, pool);
+            visitor.Visit(context);
+            AstTree tree = visitor.BuildTree();
+
+            // A real literal must not be silently compiled as an integer literal.
+            // Today VisitUnsignedReal emits LiteralInt for the real text, so this
+            // assertion fails until reals are rejected with a clear error.
+            uint realOffset = pool.Intern("3.14");
+            bool foundRealAsInt = false;
+            for (int i = 0; i < tree.Count; i++)
+            {
+                if (tree.GetKind(i) == (byte)PascalAstNodeKind.LiteralInt && tree[i].Payload == realOffset)
+                {
+                    foundRealAsInt = true;
+                    break;
+                }
+            }
+            Assert.That(foundRealAsInt, Is.False, "Real literal 3.14 must not be compiled as an integer literal");
+        }
     }
 }
