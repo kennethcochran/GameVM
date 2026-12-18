@@ -16,23 +16,34 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 05 85 80"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # z ends as x - y = 2, so zero-page $82 must hold $02
+    And MAME execution output should contain "$82: 02"
 
+  # The comparison values are asserted here; they fail until
+  # comparisons-as-values lands (#58).
   Scenario: Comparisons
     Given the following Pascal program:
       """
       program Comparisons;
       var x, y: Integer;
-      var flag: Boolean;
+      var eq, ne, lt: Boolean;
       begin
-          flag := x = y;
-          flag := x <> y;
-          flag := x < y;
+          x := 5;
+          y := 3;
+          eq := x = y;
+          ne := x <> y;
+          lt := x < y;
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x = 5, y = 3: eq is false, ne is true, lt is false
+    And MAME execution output should contain "$82: 00"
+    And MAME execution output should contain "$83: 01"
+    And MAME execution output should contain "$84: 00"
 
   Scenario: Nested Blocks
     Given the following Pascal program:
@@ -46,7 +57,8 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
 
   Scenario: Type Conversion
     Given the following Pascal program:
@@ -60,7 +72,11 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x := 42 and y := x, so both must hold $2A
+    And MAME execution output should contain "$80: 2A"
+    And MAME execution output should contain "$81: 2A"
 
   Scenario: Variable Scope and Function Calls
     Given the following Pascal program:
@@ -76,7 +92,10 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # global := Add(5, 3) = 8, so zero-page $80 must hold $08
+    And MAME execution output should contain "$80: 08"
 
   Scenario: Built-in Functions fail loudly (no console on the 2600)
     Given the following Pascal program:
@@ -103,8 +122,10 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 05 85 80"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # z := (5 + 3) * 2 - 1 = 15, so zero-page $82 must hold $0F
+    And MAME execution output should contain "$82: 0F"
 
   Scenario: Loops
     Given the following Pascal program:
@@ -120,7 +141,10 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # i counts to 10, so zero-page $80 must hold $0A
+    And MAME execution output should contain "$80: 0A"
 
   Scenario: Repeat Until Loop
     Given the following Pascal program:
@@ -135,8 +159,10 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a5 80 18 69 01 85 80"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x counts to 3, so zero-page $80 must hold $03
+    And MAME execution output should contain "$80: 03"
 
   Scenario: Edge Cases - Zero Value
     Given the following Pascal program:
@@ -150,8 +176,10 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 00 85 80"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x = 0, so the then-arm runs and x becomes 1
+    And MAME execution output should contain "$80: 01"
 
   Scenario: Case Of Dispatches To The Matching Branch
     Given the following Pascal program:
@@ -170,8 +198,10 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a5 80 c9 01 d0 07"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # The selector is 2, so x becomes 20 ($14)
+    And MAME execution output should contain "$80: 14"
 
   Scenario: Function call in an expression keeps its argument
     Given the following Pascal program:
@@ -187,5 +217,7 @@ Feature: Pascal Language Extended
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "a9 05"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # result := Double(5) = 10, so zero-page $80 must hold $0A
+    And MAME execution output should contain "$80: 0A"

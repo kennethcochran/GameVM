@@ -164,6 +164,22 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
+    public void Analyze_VariableDeclaredWithNamedType_ResolvesToUnderlyingType()
+    {
+        // TScore is an alias for Integer, so the string-to-Integer check
+        // must apply to s exactly as it does to a plain Integer variable.
+        // Today the type section is never visited, the analyzer records
+        // the unresolved name 'tscore', and the check silently never fires.
+        var errors = Analyze("program Test;\ntype TScore = Integer;\nvar s: TScore;\nbegin\n  s := 'hello';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 's'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
     public void FunctionNameAssignmentInsideFunctionIsNotUndefinedVariable()
     {
         var errors = Analyze("program Test;\nfunction Seven: Integer;\nbegin\n  Seven := 42;\nend;\nbegin\nend.");
@@ -184,6 +200,19 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
+    public void Analyze_NamedTypeAliasChain_ResolvesToUnderlyingType()
+    {
+        // Resolution is transitive: B names A, A names Integer.
+        var errors = Analyze("program Test;\ntype A = Integer; B = A;\nvar x: B;\nbegin\n  x := true;\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'true' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
     public void ProcedureNameAssignmentInsideProcedureIsUndefinedVariable()
     {
         // A procedure has no return value, so its name is not assignable
@@ -198,6 +227,188 @@ public class PascalSemanticAnalyzerTests
             Assert.That(errors[0].Message, Does.Contain("Undefined variable 'Bump'"));
             Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0001"));
         }
+    }
+
+    [Test]
+    public void Analyze_SubrangeNamedType_ResolvesToIntegerForTypeCheck()
+    {
+        // A subrange of integer literals is an integer type: the check applies.
+        var errors = Analyze("program Test;\ntype TDigit = 0..9;\nvar d: TDigit;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'x' to Integer variable 'd'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_NamedTypeVariableAssignedIntegerLiteral_NoErrors()
+    {
+        // Guard: resolving the named type must not reject valid use.
+        var errors = Analyze("program Test;\ntype TScore = Integer;\nvar s: TScore;\nbegin\n  s := 42;\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_TypeSectionPresent_PlainIntegerTypeCheckUnchanged()
+    {
+        // Guard: the presence of a type section leaves the existing
+        // plain-Integer check exactly as it was.
+        var errors = Analyze("program Test;\ntype TScore = Integer;\nvar s: TScore; x: Integer;\nbegin\n  x := 'hello';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_VariableDeclaredWithUndeclaredType_ReportsUndefinedType()
+    {
+        // A type name that is neither built in nor declared in a type
+        // section is a loud diagnostic, not a silently accepted
+        // declaration: today the analyzer records the unresolved name
+        // and no check ever fires, so the program compiles clean.
+        var errors = Analyze("program Test;\nvar s: TMissing;\nbegin\n  s := 42;\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'tmissing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
+
+    [Test]
+    public void Analyze_AliasToUndeclaredType_ReportsUndefinedType()
+    {
+        // Resolution is transitive, so an alias chain that ends at an
+        // undeclared name is the same defect as naming it directly —
+        // reported once, naming the undeclared type at the end of the
+        // chain, not once per link.
+        var errors = Analyze("program Test;\ntype A = Missing;\nvar x: A;\nbegin\n  x := 42;\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'missing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
+
+[Test]
+    public void Analyze_SubrangeWithNamedConstantBounds_ResolvesToIntegerForTypeCheck()
+    {
+        // The bounds are named integer constants, not literals: the
+        // subrange is still an integer type, so the check applies exactly
+        // as it does for 0..9. (CodeRabbit review on PR #77.)
+        var errors = Analyze("program Test;\nconst Lo = 0; Hi = 9;\ntype T = Lo..Hi;\nvar d: T;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'x' to Integer variable 'd'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_DeclaredTypeShadowingBuiltInName_WinsOverBuiltIn()
+    {
+        // byte is not a reserved word, so a type section may redeclare
+        // it: the declared definition (Integer) governs, not the
+        // predeclared byte type, and the string-to-Integer check
+        // applies. (Greptile review on PR #77.)
+        var errors = Analyze("program Test;\ntype byte = Integer;\nvar x: byte;\nbegin\n  x := 'hello';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+
+        // Control: redeclaring byte as the predeclared byte itself is
+        // not an undefined type and does not become Integer — the
+        // right-hand side binds to the built-in in scope there.
+        var control = Analyze("program Test;\ntype byte = byte;\nvar x: byte;\nbegin\n  x := 'hello';\nend.");
+        Assert.That(control, Is.Empty);
+
+        // Every non-reserved built-in name behaves the same, directly
+        // and through an alias chain naming the redeclared type.
+        // (CodeRabbit review on PR #77 raised the same defect.)
+        foreach (string name in new[] { "byte", "word", "shortint", "longint" })
+        {
+            var direct = Analyze($"program Test;\ntype {name} = Integer;\nvar x: {name};\nbegin\n  x := true;\nend.");
+            var chained = Analyze($"program Test;\ntype {name} = Integer; T = {name};\nvar x: T;\nbegin\n  x := true;\nend.");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(direct, Has.Length.EqualTo(1), name);
+                Assert.That(direct[0].ErrorCode, Is.EqualTo("PAS0002"), name);
+                Assert.That(chained, Has.Length.EqualTo(1), name);
+                Assert.That(chained[0].ErrorCode, Is.EqualTo("PAS0002"), name);
+            }
+        }
+    }
+
+    [Test]
+    public void Analyze_SubrangeWithAliasedConstantBound_ResolvesToIntegerForTypeCheck()
+    {
+        // B and C are aliases for the integer constant A, so subrange
+        // bounds naming them classify the subrange as an integer type
+        // exactly as bounds naming A directly do. Both bounds go
+        // through aliases: a literal bound would classify the subrange
+        // on its own and mask the defect. (Greptile review on PR #77:
+        // the visitor emitted no Identifier for a named constant
+        // value, so the aliases' kinds were never recorded.)
+        var errors = Analyze("program Test;\nconst A = 0; B = A; C = A;\ntype T = B..C;\nvar d: T;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'x' to Integer variable 'd'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+
+        // A signed alias carries the same kind through its sign.
+        var signed = Analyze("program Test;\nconst A = 0; B = -A; C = A;\ntype T = B..C;\nvar d: T;\nbegin\n  d := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(signed, Has.Length.EqualTo(1));
+            Assert.That(signed[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_LocalTypeShadowsTargetName_OuterAliasKeepsItsBinding()
+    {
+        // B is bound to Integer where it is declared. A procedure-local
+        // type named A must not retroactively rebind the outer B to
+        // string. (CodeRabbit review on PR #77.)
+        var errors = Analyze("program Test;\ntype A = Integer; B = A;\nprocedure P;\ntype A = string;\nvar x: B;\nbegin\n  x := 'hello';\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_BareFileType_NoUndefinedTypeDiagnostic()
+    {
+        // Bare `file` is an inline file type in the grammar, not a
+        // reference to a type named 'file' that must be declared.
+        // (CodeRabbit review on PR #77.)
+        var errors = Analyze("program Test;\nvar f: file;\nbegin\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_BuiltInAndDeclaredTypes_NoUndefinedTypeDiagnostic()
+    {
+        // Guard: built-in type names and names declared in the type
+        // section are defined types — the undefined-type check must not
+        // reject valid declarations.
+        var errors = Analyze("program Test;\ntype TScore = Integer;\nvar x: Integer; s: string; b: Boolean; t: TScore;\nbegin\n  x := 1;\n  s := 'hello';\n  b := true;\n  t := 42;\nend.");
+        Assert.That(errors, Is.Empty);
     }
 
     [Test]
@@ -279,5 +490,262 @@ public class PascalSemanticAnalyzerTests
         var errors = Analyze("program Test;\nvar x: real;\nbegin\n  x := 1;\nend.");
         Assert.That(errors, Is.Not.Empty, "A real variable declaration must be rejected with a clear error");
         Assert.That(errors[0].Message, Does.Contain("real"), "The error must name the real type");
+    }
+
+    [Test]
+    public void Analyze_ParameterDeclaredWithUndeclaredType_ReportsUndefinedType()
+    {
+        // A procedure parameter with a type name that is neither built in
+        // nor declared in a type section must be a loud diagnostic,
+        // exactly like a variable declaration — not silently accepted.
+        var errors = Analyze("program Test;\nprocedure P(x: TMissing);\nbegin\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'tmissing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
+
+    [Test]
+    public void Analyze_ParameterWithAliasedIntegerType_RejectsStringLiteral()
+    {
+        // A parameter declared with a named type that resolves to Integer
+        // (e.g., type T = Integer; procedure P(x: T)) must trigger the
+        // string-to-Integer check exactly as a plain Integer parameter does.
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\n  x := 'hello';\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'hello' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_ParameterWithAliasedIntegerType_RejectsBooleanLiteral()
+    {
+        // Same as above but with a boolean literal (true/false) — the
+        // mismatch must name the boolean value, not the alias.
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\n  x := true;\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot assign 'true' to Integer variable 'x'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_ParameterWithIntegerType_AcceptsIntegerLiteral()
+    {
+        // Guard: a valid integer assignment to an Integer parameter must
+        // still compile without errors.
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\n  x := 42;\nend;\nbegin\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_ParameterAliasToUndeclaredType_ReportsUndefinedType()
+    {
+        // An alias chain in a parameter type that ends at an undeclared
+        // name is the same defect as naming it directly — reported once,
+        // naming the undeclared type at the end of the chain.
+        var errors = Analyze("program Test;\ntype A = Missing;\nprocedure P(x: A);\nbegin\nend;\nbegin\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Undefined type 'missing'").IgnoreCase);
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0004"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithStringLiteralToIntegerParameter_ReportsTypeMismatch()
+    {
+        // A string literal passed to an Integer value parameter must be
+        // reported as a type mismatch at the call site (PAS0002).
+        var errors = Analyze("program Test;\nprocedure P(x: Integer);\nbegin\nend;\nbegin\n  P('hello');\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithBooleanLiteralToIntegerParameter_ReportsTypeMismatch()
+    {
+        // A boolean literal passed to an Integer value parameter must be
+        // reported as a type mismatch at the call site (PAS0002).
+        var errors = Analyze("program Test;\nprocedure P(x: Integer);\nbegin\nend;\nbegin\n  P(true);\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithIntegerLiteralToIntegerParameter_NoError()
+    {
+        // Guard: a valid integer argument to an Integer parameter must
+        // still compile without errors.
+        var errors = Analyze("program Test;\nprocedure P(x: Integer);\nbegin\nend;\nbegin\n  P(42);\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_CallWithStringToAliasedIntegerParameter_ReportsTypeMismatch()
+    {
+        // A parameter declared with a named type that resolves to Integer
+        // must trigger the type check at the call site.
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\nend;\nbegin\n  P('hello');\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithBooleanToAliasedIntegerParameter_ReportsTypeMismatch()
+    {
+        var errors = Analyze("program Test;\ntype T = Integer;\nprocedure P(x: T);\nbegin\nend;\nbegin\n  P(true);\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_FunctionCallWithStringToIntegerParameter_ReportsTypeMismatch()
+    {
+        // Function calls in expressions must also check argument types.
+        var errors = Analyze("program Test;\nfunction F(x: Integer): Integer;\nbegin\n  F := 0;\nend;\nvar y: Integer;\nbegin\n  y := F('hello');\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_FunctionCallWithBooleanToIntegerParameter_ReportsTypeMismatch()
+    {
+        var errors = Analyze("program Test;\nfunction F(x: Integer): Integer;\nbegin\n  F := 0;\nend;\nvar y: Integer;\nbegin\n  y := F(true);\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithMultipleParameters_ChecksEach()
+    {
+        // Each parameter is checked at its own position: the second
+        // argument mismatches the second parameter.
+        var errors = Analyze("program Test;\nprocedure P(x: Integer; y: Integer);\nbegin\nend;\nbegin\n  P(42, 'hello');\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Type mismatch: cannot pass"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallWithWrongArgumentCount_NoTypeCheckCrash()
+    {
+        // Argument count mismatch is a separate concern (handled in the
+        // backend); the type checker should not crash on wrong arity.
+        var errors = Analyze("program Test;\nprocedure P(x: Integer; y: Integer);\nbegin\nend;\nbegin\n  P(42);\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_CallWithMatchingLiteralTypes_NoError()
+    {
+        // Guard: the check is against the parameter's type, not a blanket
+        // rejection of string and boolean literal arguments.
+        var errors = Analyze("program Test;\nprocedure P(s: string; b: Boolean);\nbegin\nend;\nbegin\n  P('hello', true);\nend.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_CallToNestedCallableSharingEnclosingName_NoError()
+    {
+        // The inner Q shadows the outer Q in the outer body, so the
+        // call there targets the inner declaration and is not
+        // recursion, even though both declarations share the name.
+        var errors = Analyze(
+            "program Test;\n" +
+            "procedure Q;\n" +
+            "  procedure Q;\n" +
+            "  begin\n" +
+            "  end;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end.");
+        Assert.That(errors, Is.Empty);
+    }
+
+    [Test]
+    public void Analyze_InnerCallableCallingItself_ReportsRecursiveCall()
+    {
+        // Guard: shadowing does not license true recursion — inside
+        // the inner Q, the name binds to the inner declaration, so a
+        // call there is a recursive call to itself.
+        var errors = Analyze(
+            "program Test;\n" +
+            "procedure Q;\n" +
+            "  procedure Q;\n" +
+            "  begin\n" +
+            "    Q;\n" +
+            "  end;\n" +
+            "begin\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Recursive call to 'q'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0005"));
+        }
+    }
+
+    [Test]
+    public void Analyze_CallableCallingItself_ReportsRecursiveCall()
+    {
+        // Guard: with no shadowing declaration, a call naming the
+        // enclosing callable is still recursion.
+        var errors = Analyze(
+            "program Test;\n" +
+            "procedure Q;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Q;\n" +
+            "end.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(errors, Has.Length.EqualTo(1));
+            Assert.That(errors[0].Message, Does.Contain("Recursive call to 'q'"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0005"));
+        }
     }
 }
