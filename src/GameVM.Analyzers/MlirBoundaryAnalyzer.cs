@@ -188,15 +188,19 @@ namespace GameVM.Analyzers
             int start = 0;
             for (int i = 1; i < name.Length; i++)
             {
-                bool boundary = char.IsUpper(name[i])
-                                && (!char.IsUpper(name[i - 1])
-                                    || (i + 1 < name.Length && char.IsLower(name[i + 1])));
-                if (!boundary)
+                if (!IsWordBoundary(name, i))
                     continue;
                 yield return name.Substring(start, i - start);
                 start = i;
             }
             yield return name.Substring(start);
+        }
+
+        private static bool IsWordBoundary(string name, int i)
+        {
+            return char.IsUpper(name[i])
+                   && (!char.IsUpper(name[i - 1])
+                       || (i + 1 < name.Length && char.IsLower(name[i + 1])));
         }
     }
 }
