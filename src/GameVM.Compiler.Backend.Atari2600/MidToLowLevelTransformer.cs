@@ -148,20 +148,20 @@ namespace GameVM.Compiler.Backend.Atari2600
                         ProcessBranch(inputSlab, i, builder);
                         break;
 
-                    case MlirInstructionKind.Transition:
-                        // Branch polarity marker: consumed, not copied.
+                    case MlirInstructionKind.BranchOnEqual:
+                        // Branch-on-equal marker: consumed, not copied.
                         // ProcessBranch (for the Branch that follows) reads
                         // this marker from the input slab to decide polarity
                         // and re-emits it ahead of the LLIR Branch, so
                         // emitting it here as well would duplicate it.
                         break;
 
-                    case MlirInstructionKind.Bcs:
-                        // Carry-set marker: consumed, not copied.
+                    case MlirInstructionKind.BranchOnGreaterOrEqual:
+                        // Branch-on-greater-or-equal marker: consumed, not copied.
                         // ProcessBranch (for the Branch that follows) reads
-                        // this marker from the input slab and re-emits it
-                        // ahead of the LLIR Branch, so emitting it here as
-                        // well would duplicate it.
+                        // this marker from the input slab to decide polarity
+                        // and re-emits it ahead of the LLIR Branch, so
+                        // emitting it here as well would duplicate it.
                         break;
 
                     case MlirInstructionKind.Call:
@@ -268,14 +268,16 @@ namespace GameVM.Compiler.Backend.Atari2600
         {
             byte llirKind = kind switch
             {
-                (byte)LlirInstructionKind.Add => (byte)LlirInstructionKind.Add,
-                (byte)LlirInstructionKind.Sub => (byte)LlirInstructionKind.Sub,
-                (byte)LlirInstructionKind.Multiply => (byte)LlirInstructionKind.Multiply,
-                (byte)LlirInstructionKind.BitwiseAnd => (byte)LlirInstructionKind.BitwiseAnd,
-                (byte)LlirInstructionKind.BitwiseOr => (byte)LlirInstructionKind.BitwiseOr,
-                (byte)LlirInstructionKind.BitwiseNot => (byte)LlirInstructionKind.BitwiseNot,
-                (byte)LlirInstructionKind.Cmp => (byte)LlirInstructionKind.Cmp,
-                (byte)LlirInstructionKind.Load => (byte)LlirInstructionKind.Load,
+                7 => (byte)LlirInstructionKind.Add,        // MlirInstructionKind.Add = 7
+                8 => (byte)LlirInstructionKind.Sub,        // MlirInstructionKind.Subtract = 8
+                9 => (byte)LlirInstructionKind.Multiply,   // MlirInstructionKind.Multiply = 9
+                10 => (byte)LlirInstructionKind.BitwiseAnd, // MlirInstructionKind.BitwiseAnd = 10
+                11 => (byte)LlirInstructionKind.BitwiseOr,  // MlirInstructionKind.BitwiseOr = 11
+                12 => (byte)LlirInstructionKind.BitwiseNot, // MlirInstructionKind.BitwiseNot = 12
+                13 => (byte)LlirInstructionKind.Cmp,        // MlirInstructionKind.Compare = 13
+                14 => (byte)LlirInstructionKind.Load,       // MlirInstructionKind.Constant = 14
+                15 => (byte)LlirInstructionKind.Nop,        // MlirInstructionKind.BranchOnEqual = 15 (consumed by lowering, not emitted as LLIR kind)
+                16 => (byte)LlirInstructionKind.Nop,        // MlirInstructionKind.BranchOnGreaterOrEqual = 16 (same)
                 _ => (byte)LlirInstructionKind.Nop
             };
 
@@ -1070,13 +1072,14 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// The polarity of the branch at <paramref name="instIdx"/>: whether
         /// it can fall through, and which marker precedes it. Conditionality
         /// is the Conditional flag the transformer sets at emit time; the
-        /// marker only selects the 6502 conditional: Transition means
-        /// the branch inverts (BEQ), Bcs means it branches on carry set.
+        /// marker only selects the 6502 conditional: a marker with value 15
+        /// (BranchOnEqual) inverts the branch (BEQ), a marker with value 16
+        /// (BranchOnGreaterOrEqual) sets the carry flag (BCS).
         /// </summary>
         private static (bool IsConditional, bool Invert, bool CarrySet) BranchPolarity(InstList inputSlab, int instIdx)
         {
-            bool invert = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Transition;
-            bool carrySet = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Bcs;
+            bool invert = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == 15; // BranchOnEqual
+            bool carrySet = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == 16; // BranchOnGreaterOrEqual
             bool isConditional = ((InstructionFlag)inputSlab.GetFlags(instIdx)).HasFlag(InstructionFlag.Conditional);
             return (isConditional, invert, carrySet);
         }
