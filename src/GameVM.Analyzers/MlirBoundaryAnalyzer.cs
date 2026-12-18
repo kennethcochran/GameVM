@@ -105,11 +105,16 @@ namespace GameVM.Analyzers
 
             // Unwrap byte casts: (LlirKind)(byte)MlirKind.Add converts
             // between the vocabularies exactly as a direct cast does.
-            ExpressionSyntax source = cast.Expression;
+            // Parentheses are stripped at every step:
+            // (MlirKind)((byte)Factory.GetKind()) is the same conversion
+            // with the byte cast parenthesized, and the qualified
+            // factory call names no LLIR type for the identifier check
+            // to catch.
+            ExpressionSyntax source = UnwrapParentheses(cast.Expression);
             while (source is CastExpressionSyntax inner
                    && context.SemanticModel.GetTypeInfo(inner.Type, context.CancellationToken).Type?.SpecialType == SpecialType.System_Byte)
             {
-                source = inner.Expression;
+                source = UnwrapParentheses(inner.Expression);
             }
 
             var sourceType = context.SemanticModel.GetTypeInfo(source, context.CancellationToken).Type as INamedTypeSymbol;
@@ -122,6 +127,13 @@ namespace GameVM.Analyzers
                 Rule,
                 cast.GetLocation(),
                 $"MLIR code casts between the kind enums ('{sourceType!.Name}' to '{targetType!.Name}'); converting between MLIR and LLIR kinds belongs only at the lowering boundary"));
+        }
+
+        private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expression)
+        {
+            while (expression is ParenthesizedExpressionSyntax parenthesized)
+                expression = parenthesized.Expression;
+            return expression;
         }
 
         private static void AnalyzeEnumDeclaration(SyntaxNodeAnalysisContext context)
