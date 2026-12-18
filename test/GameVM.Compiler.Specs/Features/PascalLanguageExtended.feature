@@ -181,6 +181,23 @@ Feature: Pascal Language Extended
     # x = 0, so the then-arm runs and x becomes 1
     And MAME execution output should contain "$80: 01"
 
+  Scenario: Goto Jumps Over The Statements Between It And Its Label
+    Given the following Pascal program:
+      """
+      program GotoSkip;
+      label 1;
+      var x: Integer;
+      begin
+          x := 1;
+          goto 1;
+          x := 2;
+      1:  x := 3;
+      end.
+      """
+    When I compile the program
+    Then the compilation succeeds
+    And the output binary should contain the hex sequence "a9 01 85 80 4c"
+
   Scenario: Case Of Dispatches To The Matching Branch
     Given the following Pascal program:
       """
