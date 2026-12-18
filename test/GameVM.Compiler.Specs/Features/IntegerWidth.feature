@@ -14,9 +14,13 @@ Feature: Integer values wider than 8 bits
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "A9 2C 85 80 A9 01 85 81"
-    And the output binary should contain the hex sequence "A5 80 85 82 A5 81 85 83"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x = 300 ($012C) at $80/$81, y = 300 at $82/$83
+    And MAME execution output should contain "$80: 2C"
+    And MAME execution output should contain "$81: 01"
+    And MAME execution output should contain "$82: 2C"
+    And MAME execution output should contain "$83: 01"
 
   Scenario: Adding two values above 255 carries into the high byte
     Given the following Pascal program:
@@ -30,8 +34,11 @@ Feature: Integer values wider than 8 bits
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "A5 80 18 65 82 85 84 A5 81 65 83 85 85"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # z = 300 + 500 = 800 ($0320) at $84/$85
+    And MAME execution output should contain "$84: 20"
+    And MAME execution output should contain "$85: 03"
 
   Scenario: Comparing a value above 255 against zero compares both bytes
     Given the following Pascal program:
@@ -45,8 +52,12 @@ Feature: Integer values wider than 8 bits
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "A9 00 85 80 A9 01 85 81 A5 80 C9 00 D0 0A A5 81 C9 00 D0 04 A9 01 85 82"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x = 256 ($0100) at $80/$81, and the branch does not run, so y stays 0
+    And MAME execution output should contain "$80: 00"
+    And MAME execution output should contain "$81: 01"
+    And MAME execution output should contain "$82: 00"
 
   Scenario: A less-than comparison above 255 compares the high byte first
     Given the following Pascal program:
@@ -60,5 +71,9 @@ Feature: Integer values wider than 8 bits
       end.
       """
     When I compile the program
-    Then the compilation succeeds
-    And the output binary should contain the hex sequence "A9 00 85 80 A9 01 85 81 A5 81 C9 00 D0 06 A5 80 C9 01 B0 06 B0 04 A9 01 85 82"
+    And I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x = 256 ($0100) at $80/$81, and the branch does not run, so y stays 0
+    And MAME execution output should contain "$80: 00"
+    And MAME execution output should contain "$81: 01"
+    And MAME execution output should contain "$82: 00"

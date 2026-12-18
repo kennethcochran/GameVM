@@ -335,7 +335,7 @@ public class PascalProcedureRomTests
         Assert.That(bodyStart, Is.GreaterThanOrEqualTo(0),
             "the ROM must contain the function body (LDA #42; STA $80; ...) and a JSR targeting it");
         // Two 4-byte stores (x := 42, then Seven := 42 into the
-        // function-name slot $81) and the body terminates in RTS — all
+        // result slot $81) and the body terminates in RTS — all
         // checked at the JSR target itself, so a first-match search
         // elsewhere in the ROM cannot check a different body, and a body
         // that never stores the function result cannot pass.
@@ -552,9 +552,15 @@ public class PascalProcedureRomTests
         Assert.That(lessThan.Success, Is.True, lessThan.ErrorMessage);
         Assert.That(lessThan.Code, Is.Not.Null);
         Assert.That(lessThan.Code!.Length, Is.EqualTo(4096));
-        // LDA $80; CMP #5; BCS +4; LDA #1; STA $80.
+        // Signed order: both operands are biased by 32768 into temp
+        // pairs first (adding $8000 flips the sign bit so the unsigned
+        // carry decides signed order), then the wide compare decides
+        // high byte first and guards the then-arm assignment.
         Assert.That(ContainsSequence(lessThan.Code,
-            0xA5, 0x80, 0xC9, 0x05, 0xB0, 0x04, 0xA9, 0x01, 0x85, 0x80), Is.True,
+            0xA5, 0x80, 0x18, 0x69, 0x00, 0x85, 0x81, 0xA9, 0x00, 0x69, 0x80, 0x85, 0x82,
+            0xA9, 0x05, 0x18, 0x69, 0x00, 0x85, 0x83, 0xA9, 0x00, 0x69, 0x80, 0x85, 0x84,
+            0xA5, 0x82, 0xC5, 0x84, 0xD0, 0x06, 0xA5, 0x81, 0xC5, 0x83, 0xB0, 0x06, 0xB0, 0x04,
+            0xA9, 0x01, 0x85, 0x80), Is.True,
             "`if x < 5` must guard its then-arm with BCS, not the '=' branch");
     }
 
@@ -578,7 +584,7 @@ public class PascalProcedureRomTests
     {
         // `flag := 2 > 3` must store 0: the comparison is false, so the
         // materialization must take its false arm. The compare is emitted
-        // with swapped operands (CMP #2 after LDA #3), so after CMP the
+        // with swapped, 32768-biased operands (signed order), so after CMP the
         // carry is set (3 >= 2) and the BCS is taken to the false arm,
         // which loads 0 and stores it to flag. The old lowering stored
         // the left operand's value instead (the Cmp left the accumulator
@@ -590,10 +596,10 @@ public class PascalProcedureRomTests
 
         byte[] rom = result.Code;
         const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
-        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x03, 0xC9, 0x02, 0xB0);
+        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x84, 0xC5, 0x82, 0xD0);
         Assert.That(mat, Is.GreaterThanOrEqualTo(0),
-            "the ROM must compare 3 against 2 (LDA #3; CMP #2; BCS) for `flag := 2 > 3`");
-        AssertComparisonMaterialization(rom, mat, 0xB0, 0x01, 0x00);
+            "the ROM must compare biased 3 against biased 2, high byte first (LDA $84; CMP $82; BNE) for `flag := 2 > 3`");
+        AssertRelationalMaterialization(rom, mat, 0x01, 0x00);
     }
 
     [Test]
@@ -601,7 +607,7 @@ public class PascalProcedureRomTests
     {
         // `flag := 3 > 2` must store 1: the comparison is true, so the
         // materialization must fall through to its true arm. The compare
-        // is emitted with swapped operands (CMP #3 after LDA #2), so after
+        // is emitted with swapped, 32768-biased operands (signed order), so after
         // CMP the carry is clear (2 < 3) and the BCS is not taken: the
         // true arm loads 1, the JMP skips the false arm, and the shared
         // store writes 1 to flag. Same byte shape as the false case — the
@@ -613,10 +619,10 @@ public class PascalProcedureRomTests
 
         byte[] rom = result.Code;
         const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
-        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x02, 0xC9, 0x03, 0xB0);
+        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x84, 0xC5, 0x82, 0xD0);
         Assert.That(mat, Is.GreaterThanOrEqualTo(0),
-            "the ROM must compare 2 against 3 (LDA #2; CMP #3; BCS) for `flag := 3 > 2`");
-        AssertComparisonMaterialization(rom, mat, 0xB0, 0x01, 0x00);
+            "the ROM must compare biased 2 against biased 3, high byte first (LDA $84; CMP $82; BNE) for `flag := 3 > 2`");
+        AssertRelationalMaterialization(rom, mat, 0x01, 0x00);
     }
 
     [Test]
@@ -624,7 +630,7 @@ public class PascalProcedureRomTests
     {
         // `flag := x > y` with x = 5, y = 3 must store 1: the non-literal
         // case takes the same materialization path as literals. The compare
-        // is emitted with swapped operands (LDA y; CMP x), so after CMP the
+        // is emitted with swapped, 32768-biased operands (signed order), so after CMP the
         // carry is clear (3 < 5) and the BCS is not taken: the true arm
         // loads 1 and the shared store writes it to flag.
         var result = Compile(VariableGreaterThanProgram);
@@ -634,17 +640,17 @@ public class PascalProcedureRomTests
 
         byte[] rom = result.Code;
         const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
-        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x82, 0xC5, 0x81, 0xB0);
+        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x86, 0xC5, 0x84, 0xD0);
         Assert.That(mat, Is.GreaterThanOrEqualTo(0),
-            "the ROM must compare y against x (LDA $82; CMP $81; BCS) for `flag := x > y`");
-        AssertComparisonMaterialization(rom, mat, 0xB0, 0x01, 0x00);
+            "the ROM must compare biased y against biased x, high byte first (LDA $86; CMP $84; BNE) for `flag := x > y`");
+        AssertRelationalMaterialization(rom, mat, 0x01, 0x00);
     }
 
     [Test]
     public void ProgramAssigningVariableComparisonStoresZero()
     {
         // `flag := x < y` with x = 5, y = 3 must store 0: the non-literal
-        // false case. `<` keeps straight operands (LDA x; CMP y), so after
+        // false case. `<` keeps straight, 32768-biased operands (signed order), so after
         // CMP the carry is set (5 >= 3) and the BCS is taken to the false
         // arm, which loads 0 and stores it to flag.
         var result = Compile(VariableLessThanProgram);
@@ -654,10 +660,10 @@ public class PascalProcedureRomTests
 
         byte[] rom = result.Code;
         const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
-        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x81, 0xC5, 0x82, 0xB0);
+        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x84, 0xC5, 0x86, 0xD0);
         Assert.That(mat, Is.GreaterThanOrEqualTo(0),
-            "the ROM must compare x against y (LDA $81; CMP $82; BCS) for `flag := x < y`");
-        AssertComparisonMaterialization(rom, mat, 0xB0, 0x01, 0x00);
+            "the ROM must compare biased x against biased y, high byte first (LDA $84; CMP $86; BNE) for `flag := x < y`");
+        AssertRelationalMaterialization(rom, mat, 0x01, 0x00);
     }
 
     [Test]
@@ -722,7 +728,7 @@ public class PascalProcedureRomTests
     public void ProgramAssigningTrueLessOrEqualStoresOne()
     {
         // `flag := 2 <= 3` must store 1: `<=` compares swapped operands
-        // (CMP #2 after LDA #3), so after CMP the carry is set (3 >= 2)
+        // (32768-biased, signed order), so after CMP the carry is set (3 >= 2)
         // and the BCS is taken to the true arm, which loads 1.
         var result = Compile(TrueLessOrEqualProgram);
         Assert.That(result.Success, Is.True, result.ErrorMessage);
@@ -731,17 +737,17 @@ public class PascalProcedureRomTests
 
         byte[] rom = result.Code;
         const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
-        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x03, 0xC9, 0x02, 0xB0);
+        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x84, 0xC5, 0x82, 0xD0);
         Assert.That(mat, Is.GreaterThanOrEqualTo(0),
-            "the ROM must compare 3 against 2 (LDA #3; CMP #2; BCS) for `flag := 2 <= 3`");
-        AssertComparisonMaterialization(rom, mat, 0xB0, 0x00, 0x01);
+            "the ROM must compare biased 3 against biased 2, high byte first (LDA $84; CMP $82; BNE) for `flag := 2 <= 3`");
+        AssertRelationalMaterialization(rom, mat, 0x00, 0x01);
     }
 
     [Test]
     public void ProgramAssigningFalseGreaterOrEqualStoresZero()
     {
         // `flag := 2 >= 3` must store 0: `>=` keeps straight operands
-        // (CMP #3 after LDA #2), so after CMP the carry is clear (2 < 3)
+        // (32768-biased, signed order), so after CMP the carry is clear (2 < 3)
         // and the BCS is not taken: the fall-through arm loads 0, the
         // JMP skips the true arm, and the shared store writes 0.
         var result = Compile(FalseGreaterOrEqualProgram);
@@ -751,10 +757,65 @@ public class PascalProcedureRomTests
 
         byte[] rom = result.Code;
         const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
-        int mat = IndexOfSequence(rom, bodyStart, 0xA9, 0x02, 0xC9, 0x03, 0xB0);
+        int mat = IndexOfSequence(rom, bodyStart, 0xA5, 0x82, 0xC5, 0x84, 0xD0);
         Assert.That(mat, Is.GreaterThanOrEqualTo(0),
-            "the ROM must compare 2 against 3 (LDA #2; CMP #3; BCS) for `flag := 2 >= 3`");
-        AssertComparisonMaterialization(rom, mat, 0xB0, 0x00, 0x01);
+            "the ROM must compare biased 2 against biased 3, high byte first (LDA $82; CMP $84; BNE) for `flag := 2 >= 3`");
+        AssertRelationalMaterialization(rom, mat, 0x00, 0x01);
+    }
+
+    /// <summary>Verifies one relational comparison materialization at
+    /// <paramref name="at"/>: the operands were biased by 32768 (signed
+    /// order) into two-slot temps, so the compare is the wide form —
+    /// high bytes first (LDA high; CMP high; BNE +6 to the deciding
+    /// BCS), then low bytes (LDA low; CMP low; BCS +7 to the target
+    /// arm), then BCS +5 to the same target arm when the high bytes
+    /// differed — followed by the fall-through arm (LDA
+    /// #<paramref name="fallthroughValue"/>), the JMP over the target
+    /// arm (LDA #<paramref name="targetValue"/>), and the shared store
+    /// to flag at $80. Which arm runs is decided by the biased compare
+    /// the caller already matched: after CMP, carry is set exactly when
+    /// the loaded biased operand is greater than or equal to the
+    /// compared one, which is signed greater-than-or-equal on the
+    /// originals.</summary>
+    private static void AssertRelationalMaterialization(
+        byte[] rom, int at, byte fallthroughValue, byte targetValue)
+    {
+        // High-byte compare, BNE +6 over the low-byte compare to the
+        // deciding BCS.
+        Assert.That(rom[at + 4], Is.EqualTo(0xD0),
+            "the wide compare must branch on differing high bytes (BNE)");
+        Assert.That(rom[at + 5], Is.EqualTo(0x06),
+            "the BNE must skip exactly the low-byte compare + BCS (6 bytes)");
+        // Low-byte compare and its BCS +7 to the target arm.
+        Assert.That(rom[at + 6], Is.EqualTo(0xA5),
+            "the low-byte compare must load the low byte (LDA zp)");
+        Assert.That(rom[at + 8], Is.EqualTo(0xC5),
+            "the low-byte compare must compare against the other low byte (CMP zp)");
+        Assert.That(rom[at + 10], Is.EqualTo(0xB0),
+            "the low-byte decision must be BCS");
+        Assert.That(rom[at + 11], Is.EqualTo(0x07),
+            "the low-byte BCS must skip the deciding BCS, fall-through load, and JMP (7 bytes)");
+        // Deciding BCS +5, reached when the high bytes differed.
+        Assert.That(rom[at + 12], Is.EqualTo(0xB0),
+            "the high-byte decision must be BCS");
+        Assert.That(rom[at + 13], Is.EqualTo(0x05),
+            "the deciding BCS must skip exactly the fall-through load + JMP (5 bytes)");
+        // Fall-through arm, JMP, target arm, shared store — same tail
+        // shape as AssertComparisonMaterialization, shifted by the wide
+        // compare.
+        Assert.That(rom.AsSpan(at + 14, 2).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, fallthroughValue }),
+            "the fall-through arm must load its literal");
+        int jmpAt = at + 16;
+        Assert.That(rom[jmpAt], Is.EqualTo(0x4C),
+            "a JMP must skip the target arm");
+        int jmpTarget = rom[jmpAt + 1] | (rom[jmpAt + 2] << 8);
+        int targetArmAt = jmpAt + 3;
+        Assert.That(jmpTarget - 0xF000, Is.EqualTo(targetArmAt + 2),
+            "the JMP must land just past the target arm, on the shared store");
+        Assert.That(rom.AsSpan(targetArmAt, 4).ToArray(),
+            Is.EqualTo(new byte[] { 0xA9, targetValue, 0x85, 0x80 }),
+            "the target arm must load its literal and store it to flag");
     }
 
     /// <summary>Verifies one comparison materialization at
@@ -1092,10 +1153,16 @@ public class PascalProcedureRomTests
         Assert.That(result.Success, Is.True, result.ErrorMessage);
         Assert.That(result.Code, Is.Not.Null);
         Assert.That(result.Code!.Length, Is.EqualTo(4096));
+        // The test biases both operands by 32768 for signed order (x
+        // into $82/$83, 3 into $84/$85) and wide-compares the biased
+        // temps high byte first; the JMP back-edge lands on the bias,
+        // so each iteration re-tests the current x.
         Assert.That(ContainsSequence(result.Code,
             0xA9, 0x00, 0x85, 0x80, 0xA9, 0x00, 0x85, 0x81,
-            0xA5, 0x81, 0xC9, 0x00, 0xD0, 0x06,
-            0xA5, 0x80, 0xC9, 0x03, 0xB0, 0x12,
+            0xA5, 0x80, 0x18, 0x69, 0x00, 0x85, 0x82, 0xA5, 0x81, 0x69, 0x80, 0x85, 0x83,
+            0xA9, 0x03, 0x18, 0x69, 0x00, 0x85, 0x84, 0xA9, 0x00, 0x69, 0x80, 0x85, 0x85,
+            0xA5, 0x83, 0xC5, 0x85, 0xD0, 0x06,
+            0xA5, 0x82, 0xC5, 0x84, 0xB0, 0x12,
             0xB0, 0x10,
             0xA5, 0x80, 0x18, 0x69, 0x01, 0x85, 0x80,
             0xA5, 0x81, 0x69, 0x00, 0x85, 0x81,
@@ -1227,6 +1294,51 @@ public class PascalProcedureRomTests
         "  until x = 3;\n" +
         "end.";
 
+    [Test]
+    public void Compile_CallWithComputedArguments_CopiesEachArgumentBeforeNextRuns()
+    {
+        // Both arguments are computed one-byte temps backed by the
+        // accumulator. If the parameter assigns read the temps directly,
+        // the first parameter receives the second argument's value (the
+        // accumulator holds only `not b` by then): a silent miscompile.
+        // Each computed argument must be copied to its own slot as soon
+        // as it is evaluated, and the parameter assigns read those slots.
+        const string program =
+            "program Probe;\n" +
+            "var a, b, x: Integer;\n" +
+            "procedure P(p, q: Integer);\n" +
+            "begin\n" +
+            "  x := p;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  a := 12;\n" +
+            "  b := 10;\n" +
+            "  P(not a, not b);\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(program);
+        var mlir = new HlirTreeToMlirTransformer(frontend.StringPool!)
+            .Transform(parsed.Hlir);
+
+        uint pOffset = frontend.StringPool!.Intern("__param$p$p");
+        uint qOffset = frontend.StringPool!.Intern("__param$p$q");
+        var parameterSources = new List<string>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if ((MlirInstructionKind)mlir.GetKind(i) != MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            if (ops.Length >= 2 && (ops[0] == pOffset || ops[0] == qOffset))
+                parameterSources.Add(frontend.StringPool!.Resolve(ops[1]));
+        }
+
+        Assert.That(parameterSources, Has.Count.EqualTo(2),
+            "both parameters are assigned at the call site");
+        Assert.That(parameterSources,
+            Has.All.StartsWith("__call_arg_"),
+            "parameter assigns must read per-argument slots copied at evaluation time, not accumulator temps");
+    }
+
     private const string WhileLoopProgram =
         "program Probe;\n" +
         "var x: Integer;\n" +
@@ -1257,6 +1369,121 @@ public class PascalProcedureRomTests
         "  x := 3;\n" +
         "  if x < 5 then x := 1;\n" +
         "end.";
+
+    [Test]
+    public void SignedComparisonWithLongThenArmStaysWithinBranchRange()
+    {
+        // The wide signed compare emits two BCS instructions to the else
+        // label; the first must also skip the second, so a then arm at
+        // the old 127-byte relative-branch boundary pushed its
+        // displacement to 129 and the encoder rejected the program with
+        // BranchOutOfRange. The compare must reach the else block
+        // through a nearby target and an absolute jump instead.
+        string thenArm = string.Join("\n      ",
+            Enumerable.Repeat("x := 1;", 31));
+        string source =
+            "program Probe;\n" +
+            "var a, b, x: Integer;\n" +
+            "begin\n" +
+            "  a := 0;\n" +
+            "  b := 1;\n" +
+            "  if a < b then\n" +
+            "    begin\n" +
+            "      " + thenArm + "\n" +
+            "    end\n" +
+            "  else\n" +
+            "    x := 2;\n" +
+            "end.";
+
+        var result = Compile(source);
+
+        Assert.That(result.Success, Is.True,
+            "a signed comparison whose then arm sits at the relative-branch " +
+            "boundary must compile, not fail with BranchOutOfRange: " +
+            result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Empty);
+    }
+
+
+    [Test]
+    public void Compile_ProcedureLocalNamedAsHardwareRegister_WritesTheRegister()
+    {
+        // Declaring COLUBK inside a procedure names the TIA register,
+        // exactly as declaring it at program level does. Separating
+        // ordinary locals by callable must not turn that declaration
+        // into a RAM slot: the background colour would never change.
+        const string program =
+            "program Probe;\n" +
+            "procedure Paint;\n" +
+            "var COLUBK: Integer;\n" +
+            "begin\n" +
+            "  COLUBK := 10;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Paint;\n" +
+            "end.";
+        var result = Compile(program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(ContainsSequence(result.Code!, 0xA9, 0x0A, 0x85, 0x09),
+            Is.True,
+            "the ROM must store 10 to COLUBK at $09 (LDA #10; STA $09), not to a RAM slot");
+    }
+
+    [Test]
+    public void Compile_ParameterNamedAsHardwareRegister_KeepsItsValueInRam()
+    {
+        // A value parameter is a RAM variable initialized from the
+        // argument, whatever it is named. Mapping a parameter named
+        // COLUBK onto the write-only TIA register would drop the
+        // argument's high byte, change the background colour as a
+        // side effect of the call, and read back garbage.
+        const string program =
+            "program Probe;\n" +
+            "function F(COLUBK: Integer): Integer;\n" +
+            "begin\n" +
+            "  F := COLUBK;\n" +
+            "end;\n" +
+            "var result: Integer;\n" +
+            "begin\n" +
+            "  result := F(300);\n" +
+            "end.";
+        var result = Compile(program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(ContainsSequence(result.Code!, 0x85, 0x09),
+            Is.False,
+            "passing the argument must not store to COLUBK at $09 (STA $09); the parameter lives in RAM");
+    }
+
+    [Test]
+    public void Compile_FunctionNamedAsHardwareRegister_KeepsItsResultInRam()
+    {
+        // A function result is a private RAM slot, whatever the
+        // function is named. A top-level function named COLUBK used
+        // to reuse the bare callable name as its result slot, so
+        // assigning the result wrote the write-only TIA register
+        // and the caller read that address back instead of the
+        // value. Intentional register access through a variable
+        // declaration is unaffected (see the procedure-local test
+        // above); the result needs its own storage identity.
+        const string program =
+            "program Probe;\n" +
+            "function COLUBK(x: Integer): Integer;\n" +
+            "begin\n" +
+            "  COLUBK := x;\n" +
+            "end;\n" +
+            "var result: Integer;\n" +
+            "begin\n" +
+            "  result := COLUBK(300);\n" +
+            "end.";
+        var result = Compile(program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(ContainsSequence(result.Code!, 0x85, 0x09),
+            Is.False,
+            "assigning the function result must not store to COLUBK at $09 (STA $09); the result lives in RAM");
+    }
 
     private const string EqualityProgram =
         "program Probe;\n" +
