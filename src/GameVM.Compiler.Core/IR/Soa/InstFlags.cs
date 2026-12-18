@@ -56,5 +56,18 @@ public enum InstructionFlag : ushort
     /// </summary>
     Conditional = 1 << 5,
 
-    // Bits 6-15 reserved for future use
+    /// <summary>
+    /// On a Label instruction: the label opens a callable body (a
+    /// function/procedure entered only via Call), as opposed to a
+    /// branch target inside a body. Set by HlirTreeToMlirTransformer
+    /// at emit time, where the declaration is known; a backend cannot
+    /// re-derive it from the slab, because an else-arm label is also
+    /// preceded by an unconditional branch and its interval can also
+    /// contain a callee return. Consumers that attribute instructions
+    /// to the callable containing them (e.g. call-graph depth) read
+    /// this flag so bodies no Call names are still tracked.
+    /// </summary>
+    CallableEntry = 1 << 6,
+
+    // Bits 7-15 reserved for future use
 }

@@ -2,10 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using GameVM.Compiler.Pascal.Ast;
+using GameVM.Compiler.Core.Enums;
+using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR.Soa;
 using GameVM.Compiler.Pascal.ANTLR;
 using GameVM.Compiler.Core.IR.Buffers;
 using Antlr4.Runtime;
+using Antlr4.Runtime.Misc;
 namespace GameVM.Compiler.Pascal.Transformers
 {
     public class PascalToAstVisitor : PascalBaseVisitor<object>
@@ -107,6 +110,20 @@ namespace GameVM.Compiler.Pascal.Transformers
                 }
             }
 
+            // Type definitions precede variable declarations in the block
+            // regardless of source order, so the semantic analyzer has every
+            // declared type registered before it resolves a variable's type
+            // name. Before this loop existed the type section was never
+            // visited and a declared type name bound to nothing.
+            foreach (var tdp in context.typeDefinitionPart().Where(t => t != null))
+            {
+                foreach (var td in tdp.typeDefinition().Where(d => d != null))
+                {
+                    if (VisitTypeDefinition(td) is int tidx)
+                        childIndices.Add(tidx);
+                }
+            }
+
             foreach (var vdp in context.variableDeclarationPart().Where(v => v != null))
             {
                 foreach (var vd in vdp.variableDeclaration().Where(d => d != null))
@@ -124,26 +141,24 @@ namespace GameVM.Compiler.Pascal.Transformers
                 var decl = pdp.procedureOrFunctionDeclaration();
                 if (decl == null)
                     continue;
-                // Slice scope: zero-argument procedure and function
-                // declarations. Parameterized declarations are not lowered
-                // yet (known gap, see CONTEXT.md); only parameterless
-                // declarations become MethodDeclarations. A function lowers
-                // through the same shape as a procedure — MethodDeclaration
-                // (payload = name pool offset, single child = the
-                // declaration's Block) — with the function name as the
-                // return target inside its body (see PascalSemanticAnalyzer).
+                // Procedure and function declarations become
+                // MethodDeclarations — payload = name pool offset,
+                // children = one FunctionParameter per formal parameter
+                // followed by the declaration's Block — with the function
+                // name as the return target inside its body (see
+                // PascalSemanticAnalyzer). Dropping a parameterized
+                // declaration here (the old behavior) left its call sites
+                // jumping to the reset entry.
                 var proc = decl.procedureDeclaration();
                 if (proc != null)
                 {
-                    if (proc.formalParameterList() != null)
-                        continue;
                     var procResult = VisitProcedureDeclaration(proc);
                     if (procResult is int pidx)
                         childIndices.Add(pidx);
                     continue;
                 }
                 var func = decl.functionDeclaration();
-                if (func == null || func.formalParameterList() != null)
+                if (func == null)
                     continue;
                 var funcResult = VisitFunctionDeclaration(func);
                 if (funcResult is int fidx)
@@ -161,45 +176,181 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         public override object VisitProcedureDeclaration(PascalParser.ProcedureDeclarationContext context)
         {
-            // procedureDeclaration: PROCEDURE identifier SEMI block (the
-            // formalParameterList case is filtered out by VisitBlock).
-            // Emit MethodDeclaration(payload = name pool offset, single
-            // child = the declaration's Block) — the shape
-            // PascalAstToHlirTransformer.ProcessFunction consumes for a
-            // callable: the Block carries the body's own const/var
-            // declarations plus its compound statement. Before this override
-            // existed, VisitBlock never visited the declaration part at all
-            // and every user procedure was silently dropped. No flags: a
+            // procedureDeclaration: PROCEDURE identifier
+            // (formalParameterList)? SEMI block. Emit
+            // MethodDeclaration(payload = name pool offset, children =
+            // FunctionParameters then the declaration's Block) — the
+            // shape PascalAstToHlirTransformer.ProcessFunction consumes
+            // for a callable: the Block carries the body's own const/var
+            // declarations plus its compound statement. No flags: a
             // procedure has no return value, so the analyzer must not
             // register its name as an assignable variable.
             uint nameOffset = InternIdentifier(context.identifier().GetText());
+            var children = FormalParameters(context.formalParameterList(), context.identifier().GetText());
             var blockResult = VisitBlock(context.block());
             int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
-            return Add((byte)PascalAstNodeKind.MethodDeclaration, 0, nameOffset, context.Start, blockIdx);
+            children.Add(blockIdx);
+            return Add((byte)PascalAstNodeKind.MethodDeclaration, 0, nameOffset, context.Start, children.ToArray());
         }
 
         public override object VisitFunctionDeclaration(PascalParser.FunctionDeclarationContext context)
         {
             // functionDeclaration: FUNCTION identifier (formalParameterList)?
-            // COLON resultType SEMI block (the formalParameterList case is
-            // filtered out by VisitBlock). Same MethodDeclaration shape as a
-            // procedure — payload = name pool offset, single child = the
-            // declaration's Block — so the HLIR transformer lowers it
-            // through the same ProcessFunction path with an implicit Return.
-            // The return type is not carried: caller-side return capture is
-            // a separate slice, and until then the return value stays in the
-            // function-name slot. The node carries the Function flag so the
-            // analyzer can tell it from a procedure: only a function name is
-            // assignable inside its own body.
+            // COLON resultType SEMI block. Same MethodDeclaration shape as a
+            // procedure — payload = name pool offset, children =
+            // FunctionParameters then the declaration's Block — so the HLIR
+            // transformer lowers it through the same ProcessFunction path
+            // with an implicit Return. The return type is not carried: the
+            // return value lives in the function's own result slot,
+            // which the caller reads after the call. The node carries the Function
+            // flag so the analyzer can tell it from a procedure: only a
+            // function name is assignable inside its own body.
             uint nameOffset = InternIdentifier(context.identifier().GetText());
+            var children = FormalParameters(context.formalParameterList(), context.identifier().GetText());
             var blockResult = VisitBlock(context.block());
             int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
-            return Add((byte)PascalAstNodeKind.MethodDeclaration, (ushort)PascalAstNodeMarkers.Function, nameOffset, context.Start, blockIdx);
+            children.Add(blockIdx);
+            return Add((byte)PascalAstNodeKind.MethodDeclaration, (ushort)PascalAstNodeMarkers.Function, nameOffset, context.Start, children.ToArray());
+        }
+
+        /// <summary>
+        /// Lowers a formal parameter list to one FunctionParameter node per
+        /// parameter, in declaration order: payload = the parameter name's
+        /// pool offset, single child = a TypeDefinition carrying the type
+        /// name — the same name/type pairing a VariableDeclaration uses, so
+        /// the analyzer and transformer register parameters exactly like
+        /// local variables. Value parameters only: a VAR (by-reference) or
+        /// procedural parameter has no lowering yet, and silently treating
+        /// it as a value parameter would miscompile every call, so it
+        /// fails loudly here.
+        /// </summary>
+        private List<int> FormalParameters(PascalParser.FormalParameterListContext? parameterList, string callableName)
+        {
+            var parameters = new List<int>();
+            if (parameterList == null)
+                return parameters;
+
+            foreach (var section in parameterList.formalParameterSection())
+            {
+                if (section.VAR() != null || section.FUNCTION() != null || section.PROCEDURE() != null)
+                {
+                    throw new GameVmException(
+                        ErrorCode.UnhandledInstruction,
+                        $"PascalToAstVisitor has no lowering for a VAR or procedural " +
+                        $"parameter of '{callableName}'; only value parameters are supported, " +
+                        "and treating a by-reference parameter as a value parameter would " +
+                        "silently discard writes through it.",
+                        ErrorSeverity.Error);
+                }
+
+                var group = section.parameterGroup();
+                string typeText = group.typeIdentifier()?.GetText().ToLowerInvariant() ?? "integer";
+                foreach (var id in group.identifierList().identifier())
+                {
+                    uint nameOffset = _strings.Intern(id.GetText());
+                    int typeIdx = Add((byte)PascalAstNodeKind.TypeDefinition, 0, _strings.Intern(typeText), id.Start);
+                    parameters.Add(Add((byte)PascalAstNodeKind.FunctionParameter, 0, nameOffset, id.Start, typeIdx));
+                }
+            }
+            return parameters;
+        }
+
+        public override object VisitTypeDefinition(PascalParser.TypeDefinitionContext context)
+        {
+            // typeDefinition: identifier EQUAL (type_ | functionType |
+            // procedureType). Emit TypeDefinition with an Identifier child
+            // carrying the declared name (interned lowercase, like a
+            // callable name, so the binding is case-canonical), followed by
+            // the underlying type in the shape the semantic analyzer
+            // resolves:
+            //  - a simple alias carries a bare TypeDefinition leaf naming
+            //    the underlying type — the same shape a variable
+            //    declaration emits for its type reference
+            //  - an enumerated type carries its members as Identifier
+            //    children (interned as written, like an expression
+            //    reference to the member)
+            //  - a subrange carries its two bound constants
+            //  - a sized string type resolves to the built-in 'string'.
+            // A structured, pointer, function, or procedure type carries
+            // no underlying name: the definition still registers the name
+            // as a defined type, and lowering those shapes is a separate
+            // slice. A bare TypeDefinition leaf (no children) remains a
+            // type reference, and only a definition has children.
+            var childIndices = new List<int>
+            {
+                Add((byte)PascalAstNodeKind.Identifier, 0,
+                    InternIdentifier(context.identifier().GetText()), context.identifier().Start)
+            };
+
+            var simpleType = context.type_()?.simpleType();
+            if (simpleType?.typeIdentifier() != null)
+            {
+                childIndices.Add(Add((byte)PascalAstNodeKind.TypeDefinition, 0,
+                    _strings.Intern(simpleType.typeIdentifier().GetText().ToLowerInvariant()),
+                    simpleType.typeIdentifier().Start));
+            }
+            else if (simpleType?.scalarType() != null)
+            {
+                foreach (var member in simpleType.scalarType().identifierList().identifier())
+                {
+                    childIndices.Add(Add((byte)PascalAstNodeKind.Identifier, 0,
+                        _strings.Intern(member.GetText()), member.Start));
+                }
+            }
+            else if (simpleType?.subrangeType() != null)
+            {
+                foreach (var bound in simpleType.subrangeType().constant())
+                    childIndices.Add(VisitSubrangeBound(bound));
+            }
+            else if (simpleType?.stringtype() != null)
+            {
+                childIndices.Add(Add((byte)PascalAstNodeKind.TypeDefinition, 0,
+                    _strings.Intern("string"), simpleType.stringtype().Start));
+            }
+
+            return Add((byte)PascalAstNodeKind.TypeDefinition, 0, 0, context.Start, childIndices.ToArray());
+        }
+
+        private int VisitSubrangeBound(PascalParser.ConstantContext context)
+        {
+            // An integer bound carries its value as the LiteralInt payload
+            // (not a pool offset): the bound is part of the type, never an
+            // expression the backend loads, and the analyzer reads the
+            // LiteralInt kind to resolve the subrange to Integer. A signed
+            // bound keeps its sign as a UnaryOp, the shape VisitCaseLabel
+            // emits for a signed constant. A named bound is an Identifier
+            // a character bound lowers through the constant visitor to a
+            // LiteralString, so a character subrange does not resolve to
+            // Integer.
+            int boundIdx;
+            var unsignedInteger = context.unsignedNumber()?.unsignedInteger();
+            if (context.identifier() != null)
+            {
+                boundIdx = Add((byte)PascalAstNodeKind.Identifier, 0,
+                    _strings.Intern(context.identifier().GetText()), context.identifier().Start);
+            }
+            else if (unsignedInteger != null && uint.TryParse(unsignedInteger.GetText(), out uint boundValue))
+            {
+                boundIdx = Add((byte)PascalAstNodeKind.LiteralInt, 0, boundValue, unsignedInteger.Start);
+            }
+            else if (Visit(context) is int visited)
+            {
+                boundIdx = visited;
+            }
+            else
+            {
+                boundIdx = Add((byte)PascalAstNodeKind.Nop, 0, 0, context.Start);
+            }
+
+            if (context.sign()?.MINUS() != null)
+                return Add((byte)PascalAstNodeKind.UnaryOp, 0, (uint)'-', context.Start, boundIdx);
+
+            return boundIdx;
         }
 
         public override object VisitVariableDeclaration(PascalParser.VariableDeclarationContext context)
         {
-            var typeText = context.type_()?.GetText().ToLower() ?? "integer";
+            var typeText = TypeReferenceText(context.type_());
 
             var indices = new List<int>();
             if (context.identifierList()?.identifier() != null)
@@ -216,6 +367,28 @@ namespace GameVM.Compiler.Pascal.Transformers
             }
 
             return indices.Count == 1 ? indices[0] : indices;
+        }
+
+        private static string TypeReferenceText(PascalParser.Type_Context? context)
+        {
+            if (context == null)
+                return "integer";
+
+            // A named type reference carries just the name, lowercased, so
+            // the analyzer can resolve it against the type definitions.
+            var typeIdentifier = context.simpleType()?.typeIdentifier();
+            if (typeIdentifier != null)
+                return typeIdentifier.GetText().ToLowerInvariant();
+
+            // Any other type form (array, set, record, subrange, ...) is
+            // not a name reference. Carry its source text as written,
+            // whitespace included: GetText() strips whitespace and would
+            // squash 'set of Integer' into the identifier-looking
+            // 'setofinteger', which the analyzer would then report as an
+            // undefined type name.
+            return context.Start.InputStream
+                .GetText(new Interval(context.Start.StartIndex, context.Stop.StopIndex))
+                .ToLowerInvariant();
         }
 
         public override object VisitStatement(PascalParser.StatementContext context)
@@ -575,9 +748,29 @@ namespace GameVM.Compiler.Pascal.Transformers
             // constantDefinition: identifier EQUAL constant
             // Emit ConstantDefinition(name=Identifier, value=literal) so the HLIR
             // transformer can register the name and inline the value.
+            // A value naming an earlier constant (const B = A;) emits an
+            // Identifier for that name, interned as written exactly as
+            // the declaration interns it, with a minus sign kept as a
+            // UnaryOp — the shape VisitCaseLabel emits for a named
+            // label. The generic constant visit has no VisitIdentifier
+            // override, so the name would vanish into a Nop and the
+            // analyzer could never record B's kind, leaving a subrange
+            // bound naming B unclassified.
             string name = context.identifier().GetText();
             int nameIdx = Add((byte)PascalAstNodeKind.Identifier, 0, _strings.Intern(name), context.identifier().Start);
-            int valueIdx = Visit(context.constant()) is int v ? v : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.constant()?.Start ?? context.Start);
+            var constant = context.constant();
+            int valueIdx;
+            if (constant.identifier() != null)
+            {
+                valueIdx = Add((byte)PascalAstNodeKind.Identifier, 0,
+                    _strings.Intern(constant.identifier().GetText()), constant.identifier().Start);
+                if (constant.sign()?.MINUS() != null)
+                    valueIdx = Add((byte)PascalAstNodeKind.UnaryOp, 0, (uint)'-', constant.Start, valueIdx);
+            }
+            else
+            {
+                valueIdx = Visit(constant) is int v ? v : Add((byte)PascalAstNodeKind.Nop, 0, 0, constant.Start);
+            }
             return Add((byte)PascalAstNodeKind.ConstantDefinition, 0, 0, context.Start, nameIdx, valueIdx);
         }
 
