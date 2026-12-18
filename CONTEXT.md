@@ -150,7 +150,31 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
 - Error messages are byte-identical to the prior transformer checks:
   - `Undefined variable '{name}'`
   - `Type mismatch: cannot assign '{valueText}' to Integer variable '{targetName}'`
-- No new rules added (duplicate decl, for-control, call arity are later tickets).
+- Named types are resolved: the visitor visits the `type` section and emits a
+  `TypeDefinition` node (Identifier child carrying the declared name, then the
+  underlying type — a bare `TypeDefinition` leaf naming it for an alias, member
+  identifiers for an enumerated type, bound constants for a subrange; a bare
+  leaf with no children remains a type reference). The analyzer registers each
+  definition (scoped to the callable, like variable declarations) and resolves
+  a variable's named type transitively through alias chains — an integer
+  subrange resolves to Integer — so the PAS0002 check applies to a variable of
+  a named Integer type exactly as to a plain Integer variable. The same check
+  applies at call sites: each callable's value parameters are recorded with
+  their resolved types (scoped like the callable declaration), and a string
+  or boolean literal passed to an Integer parameter reports PAS0002
+  `Type mismatch: cannot pass '{value}' to Integer parameter '{name}'`
+  instead of reaching lowering as a slot named after its text. A type name
+  that is neither built in (`integer`, `boolean`, `char`, `real`, `string`,
+  `byte`, `word`, `shortint`, `longint`) nor declared reports PAS0004
+  `Undefined type '{name}'`, including an alias chain ending at an undeclared
+  name, reported once naming the undeclared type at the end of the chain. An
+  inline type form in a variable declaration (`array[1..10] of Integer`,
+  `set of Integer`) is not a name reference and is never reported. A declared
+  definition shadows a non-reserved built-in name (`byte`, `word`, `shortint`,
+  `longint`) in scope, and a subrange bound naming an integer constant —
+  directly or through a constant alias — classifies the subrange as Integer.
+  A type definition lowers to a HLIR `Nop`: it is a declaration only, and must not
+  lower its name identifier as a variable read.
 
 ### Slice 1 Frontend Correctness (F1)
 
@@ -258,11 +282,63 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
   `PascalProcedureDeclarationTests.FunctionEntersSymbolTableAndLowersToCallableDeclaration`,
   `PascalProcedureRomTests.Compile_FunctionProgram_EmitsBodyReachedByJsrEndingInRts`,
   and `PascalProcedureRomTests.Compile_MixedCaseVariableProgram_StoresToOneSlot`.
-- **Known remaining gaps (not lowered yet):** parameterized
-  procedures (a declaration with a formal parameter list is not emitted as a
-  `MethodDeclaration`), expression-position function calls (the visitor's
-  `functionDesignator` shape loses the callee name in the transformer), `repeat`,
-  and `case` (both still become AST `Nop` in the visitor and are silently skipped).
+- **Parameterized callables lower end-to-end (value parameters).** A
+  declaration with a formal parameter list becomes a `MethodDeclaration`
+  whose children are one `FunctionParameter` per formal parameter (payload =
+  name pool offset, child = type) followed by the body Block; the HLIR
+  `FunctionDeclaration` carries the parameters as `Identifier` children
+  before the body, and a call evaluates every argument first, assigns the
+  values into the callee's parameter slots, then emits the `Call` (which
+  carries only the callee). Expression-position calls capture the
+  function-name result slot into a `__call_result_N` slot after the call.
+  Each parameter's storage slot is mangled with its declaring callable's
+  name (`__param$f$x`), and each ordinary local's likewise
+  (`__local$f$x`), so neither shares storage with a same-named global
+  or another callable's parameter or local — a caller's local stays
+  live across a call whose callee declares the same name. Body
+  references and the declaration's initializing store resolve through
+  the transformer's identifier scopes (innermost declaration wins;
+  globals, constants, nested callables, and the result enter as
+  identity entries, so a global read inside a callable still names
+  the global). Callable bindings resolve through separate scopes of
+  their own, because one name can declare both in a single scope: a
+  function `Q` declaring a nested procedure `Q` binds `Q := 9` to its
+  result slot and `Q;` to the nested callable, whose identity is
+  distinct from the enclosing function and from the result slot
+  (`PascalProcedureDeclarationTests.ParseToHlir_NestedProcedureSharingEnclosingFunctionName_CallTargetsNestedCallable`).
+  Parameters and the result live in static slots, so a recursive call
+  would overwrite its caller's values: the semantic analyzer rejects
+  recursion with a loud diagnostic instead. A `var` (by-reference) or
+  procedural parameter likewise fails loudly in the visitor rather than
+  silently lowering as a value parameter. Regression-tested in
+  `PascalProcedureDeclarationTests.ParseToHlir_ParameterShadowingGlobal_GetsItsOwnSlot`,
+  `PascalProcedureDeclarationTests.ParseToHlir_LocalsShadowingGlobalAndCalleeLocal_GetOwnSlots`,
+  and the MAME scenarios for variable scope, function calls in
+  expressions, and Bug #008 (recursion).
+- **`for` loops lower with a signed head test and an equality exit.**
+  The final value is materialized once (`__for_end_N`); the head test
+  biases both the bound and the control variable by 32768 so the
+  unsigned carry branch decides signed order (negative bounds run),
+  and an equality test after the body exits on reaching the final
+  value before the step can wrap past it (`downto 0` finishes).
+  `not` at the root of a condition is logical negation: the branch
+  polarity flips per `not` in a root `not` chain instead of
+  complementing a value bitwise, so `not not a` branches on `a`
+  itself. Inside a compound condition (`if a or not b`) the `not`
+  takes the value-expression path and complements bitwise; only the
+  root chain flips polarity.
+  A comparison condition — bare or under a root `not` chain —
+  branches on the comparison's own truth for every relation:
+  `>`/`<=` compare swapped operands so the one carry branch decides
+  them, branching over an unconditional branch where carry fires on
+  the opposite truth value from the one needed. Relational
+  comparisons bias both operands by 32768 before the carry test, in
+  condition position and in value position alike, so the unsigned
+  carry decides signed `Integer` order (a negative operand does not
+  read as a large unsigned value); equality compares raw.
+- **Known remaining gaps (not lowered yet):** by-reference (`var`) and
+  procedural parameters (loud diagnostic, above), and recursion (loud
+  diagnostic, above).
 
 ### Semantic Error Structure
 
@@ -289,7 +365,7 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
 
 - **Backend:** Atari 2600 (`Atari2600CodeGenerator`) — emits 4KB ROM images (`$F000`-`$FFFF`). Uses zero-page pointer promotion and strict cycle budgeting.
 - **Conditional branch polarity:** `if x <> 0 then y := 1` lowers through the pipeline as `Cmp(x,0); Transition; Branch(blockId)` (BEQ → skip when x==0) and `if x = 0 then y := 1` as `Cmp(x,0); Branch(blockId)` (BNE → skip when x!=0), where `blockId` is the Block ID of the block the end label opens; the MLIR→LLIR lowering resolves it to the label's pool offset. The operator payload drives the marker: `<>` emits `Transition` → BEQ; `=` emits no `Transition` → BNE (invert semantics selected by ProcessIf/ProcessWhile). `ProcessBranch` preserves the `Transition` marker so the codegen's `lastWasTransition` flag selects BEQ/BNE correctly.
-- **Atari 2600 codegen mechanics:** `GenerateFromSlab` emits 6502 opcodes — `LLIR_LOAD` → `LDA #imm` (`0xA9`) for a single-operand immediate; `LDA` zero-page (`0xA5`) when two operands form an address `< $100`, else absolute (`0xAD`). `LLIR_STORE` → `STA` zero-page (`0x85`) when addr `< $100`, else absolute (`0x8D`). `LLIR_SUB` → `SEC; SBC #imm` (`0x38 0xE9`). `LLIR_CMP` → `CMP #imm` (`0xC9`). A loaded cartridge has total machine control, so the emitted program never returns: codegen emits a 13-byte reset prologue at `$F000` (`SEI; CLD; LDX #$FF; TXS;` then a loop zeroing all 256 zero-page bytes, which also parks the TIA in a safe state), every LLIR `Return` on the main path is patched to `JMP` the halt loop (never `RTS` — there is no caller and the stack was just initialized), while a `Return` lowered inside a function body carries the `CalleeReturn` flag (set at HLIR→MLIR lowering, where function nesting is known) and emits a real `RTS` (`0x60`, 1 byte) so a `JSR` caller resumes; nested callable declarations are branched over at the same lowering (an unconditional `Branch` to an `L_after_fn_N` label placed after the body) so sequential execution — above all the program entry path, which reaches declarations before the program's own statements — can never fall through into a callee body and hit its `RTS` with an empty stack; `EmitSize` sizes flagged returns as 1 and entry returns as 3 so label addresses stay exact, and a **self-loop** (`JMP *` → `0x4C <self>`) is appended so the CPU holds the final state instead of falling into zeroed ROM. Reset/IRQ vectors (`$FFFC`-`$FFFF`) point to `$F000`. Variables resolve via the shared `StringPool`: known TIA registers map to hardware per the full 45-register Stella Programmer's Guide write map (`VSYNC`→`$00` … `CXCLR`→`$2C`; e.g. `COLUBK`→`$09`, `COLUPF`→`$08`, `COLUP0`→`$06`, `RESP0`→`$10`, `GRP0`→`$1B`, `HMOVE`→`$2A`), user variables allocate zero-page from `$80` upward.
+- **Atari 2600 codegen mechanics:** `GenerateFromSlab` emits 6502 opcodes — `LLIR_LOAD` → `LDA #imm` (`0xA9`) for a single-operand immediate; `LDA` zero-page (`0xA5`) when two operands form an address `< $100`, else absolute (`0xAD`). `LLIR_STORE` → `STA` zero-page (`0x85`) when addr `< $100`, else absolute (`0x8D`). `LLIR_SUB` → `SEC; SBC #imm` (`0x38 0xE9`). `LLIR_CMP` → `CMP #imm` (`0xC9`). A loaded cartridge has total machine control, so the emitted program never returns: codegen emits a 13-byte reset prologue at `$F000` (`SEI; CLD; LDX #$FF; TXS;` then a loop zeroing all 256 zero-page bytes, which also parks the TIA in a safe state), every LLIR `Return` on the main path is patched to `JMP` the halt loop (never `RTS` — there is no caller and the stack was just initialized), while a `Return` lowered inside a function body carries the `CalleeReturn` flag (set at HLIR→MLIR lowering, where function nesting is known) and emits a real `RTS` (`0x60`, 1 byte) so a `JSR` caller resumes; nested callable declarations are branched over at the same lowering (an unconditional `Branch` to an `L_after_fn_N` label placed after the body) so sequential execution — above all the program entry path, which reaches declarations before the program's own statements — can never fall through into a callee body and hit its `RTS` with an empty stack; `EmitSize` sizes flagged returns as 1 and entry returns as 3 so label addresses stay exact; a conditional branch whose target lies outside the 6502 relative range (-128..+127) is relaxed at layout time to the inverse branch over an absolute `JMP` to the target (5 bytes), so a long skipped arm compiles instead of failing `BranchOutOfRange`, while in-range branches keep the 2-byte encoding; and a **self-loop** (`JMP *` → `0x4C <self>`) is appended so the CPU holds the final state instead of falling into zeroed ROM. Reset/IRQ vectors (`$FFFC`-`$FFFF`) point to `$F000`. Variables resolve via the shared `StringPool`: known TIA registers map to hardware per the full 45-register Stella Programmer's Guide write map (`VSYNC`→`$00` … `CXCLR`→`$2C`; e.g. `COLUBK`→`$09`, `COLUPF`→`$08`, `COLUP0`→`$06`, `RESP0`→`$10`, `GRP0`→`$1B`, `HMOVE`→`$2A`), user variables allocate zero-page from `$80` upward.
 
 ### Aspirational / Not Yet Implemented
 

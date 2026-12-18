@@ -11,8 +11,8 @@ namespace GameVM.Compiler.Backend.Atari2600
 {
     /// <summary>
     /// Transforms MLIR (Mid-Level IR) to LLIR (Low-Level IR) for the Atari 2600 target.
-    /// Resolves StringPool offsets to zero-page addresses (deterministic $80-$FD allocation
-    /// with $FE-$FF reserved for the 6502 stack, TIA register mapping), and lowers semantic
+    /// Resolves StringPool offsets to zero-page addresses (deterministic allocation from $80 up to a ceiling below the
+    /// deepest live JSR frame, TIA register mapping), and lowers semantic
     /// arithmetic/compare/branch/call into LLIR Load/Store/Add/Sub/Cmp/Branch/Jump instructions.
     /// </summary>
     public class MidToLowLevelTransformer : IIRSlabTransformer
@@ -26,10 +26,10 @@ namespace GameVM.Compiler.Backend.Atari2600
 
         private readonly Dictionary<string, string> _addressMap = new(StringComparer.OrdinalIgnoreCase);
 
-        // Deterministic allocation of user variables to zero-page addresses
-        // ($80-$FD); $FE-$FF are reserved for the 6502 stack — the 2600's
-        // 128 bytes of RAM are shared between zero page and stack, and the
-        // outermost JSR return address is pushed at $01FF/$01FE.
+        // Deterministic allocation of user variables to zero-page
+        // addresses from $80 upward; the top of RAM is reserved for
+        // the 6502 stack — the 2600's 128 bytes of RAM are shared
+        // between zero page and stack (see _maxCallDepth).
         private readonly Dictionary<string, ushort> _userAddresses = new(StringComparer.OrdinalIgnoreCase);
 
         // Compiler-internal scratch (multiply routine) lives in its own
@@ -38,6 +38,18 @@ namespace GameVM.Compiler.Backend.Atari2600
         // below, so no two names ever share an address.
         private readonly Dictionary<string, ushort> _scratchAddresses = new(StringComparer.OrdinalIgnoreCase);
         private ushort _nextUserAddress = 0x80;
+
+        // Deepest chain of simultaneously live JSR frames in the slab
+        // being transformed, at least one: the reset prologue sets SP
+        // to $FF, so the first call pushes its return address at
+        // $FE-$FF and every nested call pushes two bytes lower.
+        // Static storage must stop below the deepest frame, so
+        // allocation consults this depth for its ceiling. Computed
+        // once per TransformSlab call by ComputeMaxCallDepth.
+        private int _maxCallDepth = 1;
+
+        // Sentinel naming the implicit program entry in the call graph.
+        private const uint PROGRAM_ENTRY = uint.MaxValue;
 
         // Width in zero-page slots of each variable in the slab being
         // transformed (1 or 2), inferred up front by InferWidths.
@@ -93,6 +105,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             _userAddresses.Clear();
             _scratchAddresses.Clear();
             _nextUserAddress = 0x80;
+            _maxCallDepth = ComputeMaxCallDepth(inputSlab);
 
             // Widths are a property of the whole slab, not of the first
             // use: a declaration Assign(x, 0) precedes x := 300 in real
@@ -152,7 +165,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                         break;
 
                     case MlirInstructionKind.Call:
-                        ProcessCall(inputSlab, i, builder, stringPool);
+                        ProcessCall(inputSlab, i, builder);
                         break;
 
                     case MlirInstructionKind.Return:
@@ -386,11 +399,10 @@ namespace GameVM.Compiler.Backend.Atari2600
         ///    the high-equal path, the second (after the fresh label) the
         ///    high-differ path; the flags survive the label untouched, so
         ///    a fall-through from the first can never re-fire the second.
-        /// The `&gt;`, `&lt;=` and `&gt;=` relations have no branch encoding
-        /// yet (they lower as `=`, a separate slice — see
-        /// LessThanEmitsCorrectBranch): the wide compare still compares
-        /// both bytes, but their branch decision keeps the narrow `=`
-        /// semantics until their encodings land.
+        /// Every relation reaches this path through the same Bcs shape:
+        /// the HLIR-to-MLIR lowering swaps operands for `&gt;` and
+        /// `&lt;=` and biases both operands for signed order, so the
+        /// wide compare only has to decide carry on both bytes.
         /// A one-slot operand has no high byte: its high contribution is
         /// immediate 0, which is exact — the missing byte is zero.</summary>
         private bool TryEmitWideCmp(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, ReadOnlySpan<uint> operands, HashSet<int> consumed)
@@ -1093,27 +1105,27 @@ namespace GameVM.Compiler.Backend.Atari2600
                 });
         }
 
-        private void ProcessCall(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool)
+        private static void ProcessCall(InstList inputSlab, int instIdx, InstListBuilder builder)
         {
             ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
-            if (operands.Length < 1) return;
+            if (operands.Length != 1)
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"MidToLowLevelTransformer found a Call with {operands.Length} operands at MLIR index {instIdx}; " +
+                    "a Call carries only the callee, argument values belong in the callee's parameter slots.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        [SlabIndexKey] = instIdx,
+                    });
 
-            uint funcOffset = operands[0];
-
-            // The MLIR Call carries the argument slots after the callee
-            // (HlirTreeToMlirTransformer.ProcessCallStatement). The LLIR
-            // Call is a bare JSR to the callee's label, so each argument
-            // value must be loaded into the accumulator first — otherwise
-            // the argument vanishes from the ROM silently. This only
-            // materializes the values; assigning them to parameter slots
-            // is the parameter-passing slice's job, not this one's.
-            for (int i = 1; i < operands.Length; i++)
-                EmitLoadOperand(builder, stringPool, operands.Slice(i, 1));
-
-            // Function calls are emitted as single-operand Calls carrying the
-            // function's label pool-offset; the codegen resolves it to a ROM
-            // address via labelOffsets, exactly like Jump.
-            builder.Add((byte)LlirInstructionKind.Call, InstructionFlag.None, 0, funcOffset);
+            // Argument values are already in the callee's parameter slots:
+            // HlirTreeToMlirTransformer.ProcessCallStatement assigns them
+            // before the Call, which carries only the callee. The LLIR
+            // Call is a bare JSR to the function's label pool-offset; the
+            // codegen resolves it to a ROM address via labelOffsets,
+            // exactly like Jump.
+            builder.Add((byte)LlirInstructionKind.Call, InstructionFlag.None, 0, operands[0]);
         }
 
         /// <summary>
@@ -1124,7 +1136,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// </summary>
         private int WidthOf(string name)
         {
-            if (_addressMap.ContainsKey(name))
+            if (HardwareRegisterName(name) != null)
                 return 1;
             return _variableWidths.TryGetValue(name, out int width) ? width : 1;
         }
@@ -1347,9 +1359,44 @@ namespace GameVM.Compiler.Backend.Atari2600
             return true;
         }
 
+        /// <summary>
+        /// The TIA register a variable name denotes, or null for an
+        /// ordinary RAM variable. A bare register name denotes the
+        /// register, and so does a callable-separated local slot
+        /// whose declared name is a register (`__local$paint$colubk`):
+        /// declaring COLUBK inside a procedure names the hardware
+        /// exactly as declaring it at program level does, so
+        /// separating locals by callable must not hide the register
+        /// behind a RAM slot. A value parameter is different: it is a
+        /// RAM variable initialized from the argument whatever it is
+        /// named, so `__param$` slots never denote hardware — passing
+        /// an argument must not write a write-only register or drop
+        /// the value's high byte. A function result is likewise a
+        /// private RAM slot (`__result$colubk` for a function named
+        /// COLUBK), never the register its name matches. The backend
+        /// owns the register names; the frontend's mangling stays
+        /// target-agnostic.
+        /// </summary>
+        private string? HardwareRegisterName(string name)
+        {
+            if (_addressMap.ContainsKey(name))
+                return name;
+            const string LOCAL_PREFIX = "__local$";
+            if (!name.StartsWith(LOCAL_PREFIX, StringComparison.OrdinalIgnoreCase))
+                return null;
+            int separator = name.LastIndexOf('$');
+            if (separator < LOCAL_PREFIX.Length)
+                return null;
+            string declared = name.Substring(separator + 1);
+            return _addressMap.ContainsKey(declared) ? declared : null;
+        }
+
         private ushort GetAddressForVariable(string name)
         {
-            bool isTia = _addressMap.TryGetValue(name, out string? addrStr);
+            string? registerName = HardwareRegisterName(name);
+            string? addrStr = null;
+            bool isTia = registerName != null &&
+                _addressMap.TryGetValue(registerName, out addrStr);
             if (isTia && addrStr != null)
             {
                 if (addrStr.Length > 0 && addrStr[0] == '$')
@@ -1363,7 +1410,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                 // A two-slot variable takes two consecutive addresses,
                 // low byte first, so the high byte is always low + 1.
                 // The second allocation throws exactly like the first
-                // when the extent runs into the reserved $FE-$FF: a
+                // when the extent runs into the reserved stack frames: a
                 // variable that cannot hold both bytes fails loudly
                 // instead of silently sharing its high byte with the
                 // stack or a neighbour.
@@ -1393,28 +1440,191 @@ namespace GameVM.Compiler.Backend.Atari2600
         }
 
         /// <summary>
-        /// Hands out the next zero-page address ($80-$FD). $FE-$FF are
-        /// reserved for the 6502 stack: the reset prologue sets SP to $FF,
-        /// so the outermost JSR pushes its return address at $01FF/$01FE —
-        /// the same physical RAM as $FF/$FE, since zero page and stack
-        /// share the 2600's 128 bytes. Allocating there would let a
-        /// variable (or the multiply scratch) be overwritten by the return
-        /// address, or overwrite it.
+        /// The deepest chain of simultaneously live calls in the slab:
+        /// the longest path from the program entry through the call
+        /// graph, at least one frame. A callable body is the interval
+        /// from its Label to the label the branch over it targets
+        /// (the lowering emits that branch immediately before the
+        /// body); when no branch-over precedes it, the interval ends
+        /// after the body's last CalleeReturn before the next callable
+        /// Label, so entry code following the bodies is not mistaken
+        /// for part of the last body. Nested declarations nest their
+        /// intervals, so a Call belongs to the innermost interval
+        /// containing it and to the entry when none does. Early returns
+        /// inside a body do not end its interval. A cycle is recursion, which the
+        /// frontend diagnoses; here it counts as deeper than RAM can
+        /// hold, so allocation fails loudly rather than admitting
+        /// storage the unbounded stack would overwrite.
+        /// </summary>
+        private static int ComputeMaxCallDepth(InstList inputSlab)
+        {
+            var callees = new HashSet<uint>();
+            for (int i = 0; i < inputSlab.Count; i++)
+            {
+                if (inputSlab.GetKind(i) == (byte)MlirInstructionKind.Call
+                    && inputSlab.GetArgCount(i) >= 1)
+                    callees.Add(inputSlab.GetOperand(i, 0));
+            }
+            if (callees.Count == 0)
+                return 1;
+
+            var bodies = CallableBodies(inputSlab, callees);
+            var edges = new Dictionary<uint, HashSet<uint>>();
+            for (int i = 0; i < inputSlab.Count; i++)
+            {
+                if (inputSlab.GetKind(i) != (byte)MlirInstructionKind.Call
+                    || inputSlab.GetArgCount(i) < 1)
+                    continue;
+                uint caller = PROGRAM_ENTRY;
+                int innermostStart = -1;
+                foreach ((int start, int end, uint callee) in bodies)
+                {
+                    if (i >= start && i < end && start > innermostStart)
+                    {
+                        innermostStart = start;
+                        caller = callee;
+                    }
+                }
+                if (!edges.TryGetValue(caller, out HashSet<uint>? targets))
+                {
+                    targets = new HashSet<uint>();
+                    edges[caller] = targets;
+                }
+                targets.Add(inputSlab.GetOperand(i, 0));
+            }
+
+            int depth = LongestCallChain(edges, PROGRAM_ENTRY,
+                new Dictionary<uint, int>(), new HashSet<uint>());
+            return Math.Max(1, depth);
+        }
+
+        /// <summary>The body interval of every callable in the slab,
+        /// as (start, end, callee label) triples; see
+        /// ComputeMaxCallDepth for how the interval ends. A callable
+        /// body is tracked whether or not any Call names it — the
+        /// CallableEntry flag the lowering stamps on its entry label
+        /// says so — because calls inside an uncalled body must
+        /// attribute to that body, not to the enclosing body or the
+        /// entry: they never execute, so they reserve no stack. A
+        /// called label without the flag (a hand-built slab) is
+        /// tracked on the Call's evidence alone.</summary>
+        private static List<(int Start, int End, uint Callee)> CallableBodies(
+            InstList inputSlab, HashSet<uint> callees)
+        {
+            var labelIndices = new List<int>();
+            for (int i = 0; i < inputSlab.Count; i++)
+            {
+                if (inputSlab.GetKind(i) == (byte)MlirInstructionKind.Label
+                    && inputSlab.GetArgCount(i) >= 1
+                    && (callees.Contains(inputSlab.GetOperand(i, 0))
+                        || ((InstructionFlag)inputSlab.GetFlags(i))
+                            .HasFlag(InstructionFlag.CallableEntry)))
+                    labelIndices.Add(i);
+            }
+
+            var bodies = new List<(int Start, int End, uint Callee)>();
+            for (int b = 0; b < labelIndices.Count; b++)
+            {
+                int start = labelIndices[b];
+                int limit = b + 1 < labelIndices.Count
+                    ? labelIndices[b + 1]
+                    : inputSlab.Count;
+                bodies.Add((start, BodyEnd(inputSlab, start, limit),
+                    inputSlab.GetOperand(start, 0)));
+            }
+            return bodies;
+        }
+
+        /// <summary>Where the callable body starting at
+        /// <paramref name="start"/> ends: the label its branch-over
+        /// targets when the lowering emitted one, otherwise just after
+        /// its last CalleeReturn before <paramref name="limit"/> (the
+        /// next callable Label or the slab end), so code following the
+        /// body is not attributed to it. A body with neither keeps the
+        /// limit as its end.</summary>
+        private static int BodyEnd(InstList inputSlab, int start, int limit)
+        {
+            if (start > 0
+                && inputSlab.GetKind(start - 1) == (byte)MlirInstructionKind.Branch
+                && !((InstructionFlag)inputSlab.GetFlags(start - 1))
+                    .HasFlag(InstructionFlag.Conditional)
+                && inputSlab.GetArgCount(start - 1) >= 1)
+            {
+                int afterBlock = (int)inputSlab.GetOperand(start - 1, 0);
+                for (int j = start + 1; j < inputSlab.Count; j++)
+                {
+                    if (inputSlab.GetKind(j) == (byte)MlirInstructionKind.Label
+                        && inputSlab.GetBlockId(j) == afterBlock)
+                        return j;
+                }
+            }
+            int end = limit;
+            for (int j = start + 1; j < limit; j++)
+            {
+                if (inputSlab.GetKind(j) == (byte)MlirInstructionKind.Return
+                    && ((InstructionFlag)inputSlab.GetFlags(j))
+                        .HasFlag(InstructionFlag.CalleeReturn))
+                    end = j + 1;
+            }
+            return end;
+        }
+
+        /// <summary>Longest call chain starting at
+        /// <paramref name="caller"/>; a cycle returns a depth no RAM
+        /// layout can satisfy (see ComputeMaxCallDepth).</summary>
+        private static int LongestCallChain(
+            Dictionary<uint, HashSet<uint>> edges, uint caller,
+            Dictionary<uint, int> memo, HashSet<uint> visiting)
+        {
+            if (memo.TryGetValue(caller, out int cached))
+                return cached;
+            if (!visiting.Add(caller))
+                return 64;
+            int longest = 0;
+            if (edges.TryGetValue(caller, out HashSet<uint>? targets))
+            {
+                foreach (uint target in targets)
+                {
+                    int chain = 1 + LongestCallChain(edges, target, memo, visiting);
+                    if (chain > longest)
+                        longest = chain;
+                }
+            }
+            visiting.Remove(caller);
+            memo[caller] = longest;
+            return longest;
+        }
+
+        /// <summary>
+        /// Hands out the next zero-page address. The top of RAM is
+        /// reserved for the 6502 stack: the reset prologue sets SP to
+        /// $FF, so the outermost JSR pushes its return address at
+        /// $01FF/$01FE — the same physical RAM as $FF/$FE, since zero
+        /// page and stack share the 2600's 128 bytes — and each nested
+        /// call pushes two bytes lower. The ceiling therefore sits
+        /// below the deepest live frame (_maxCallDepth frames), not
+        /// merely below the first: allocating into a deeper frame
+        /// would let a variable (or the multiply scratch) be
+        /// overwritten by that return address, or overwrite it and
+        /// corrupt where RTS returns.
         /// </summary>
         private ushort AllocateZeroPageAddress(string name)
         {
-            if (_nextUserAddress > 0xFD)
+            int ceiling = 0xFF - 2 * _maxCallDepth;
+            if (_nextUserAddress > ceiling)
                 throw new GameVmException(
                     ErrorCode.ZeroPageExhausted,
                     $"MidToLowLevelTransformer: zero-page exhausted while allocating '{name}'. " +
                     "The Atari 2600 has 128 bytes of RAM ($80-$FF) shared between variables and the " +
-                    "6502 stack; $FE-$FF are reserved for the stack (the outermost JSR return address), " +
-                    "so $80-$FD are available for variables. Reduce the number of live variables.",
+                    $"6502 stack; the deepest call chain keeps {_maxCallDepth} JSR frame(s) live, " +
+                    $"reserving ${ceiling + 1:X2}-$FF for the stack, so $80-${ceiling:X2} are " +
+                    "available for variables. Reduce the number of live variables or the call depth.",
                     ErrorSeverity.Error,
                     new Dictionary<string, object?>
                     {
                         ["VariableName"] = name,
                         ["AllocatedCount"] = _userAddresses.Count + _scratchAddresses.Count,
+                        ["MaxCallDepth"] = _maxCallDepth,
                     });
             ushort addr = _nextUserAddress;
             _nextUserAddress++;
