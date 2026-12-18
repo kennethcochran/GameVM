@@ -87,10 +87,11 @@ public enum LlirInstructionKind : byte
     /// With WideResult it is the 16-bit form: operands are the four
     /// source bytes as (value, isAddress) pairs (left low, left high,
     /// right low, right high), the destination low/high addresses
-    /// (high is 256 when only the low byte is stored), and four
-    /// scratch addresses (multiplicand low/high, multiplier low/high);
-    /// the backend's 16-bit shift-and-add routine leaves the product's
-    /// low 16 bits in the destination slots.
+    /// (high is 256 when only the low byte is stored), and six
+    /// scratch addresses (multiplicand low/high, multiplier low/high,
+    /// result low/high); the backend's 16-bit shift-and-add routine
+    /// accumulates the product in the result scratch and stores its
+    /// low 16 bits (or low byte alone) to the destination slots.
     /// </summary>
     Multiply = 210,
 

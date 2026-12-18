@@ -1876,7 +1876,8 @@ public class MidToLowLevelTransformerTests
             // (44 * 2) yields 88 and silently drops a's high byte.
             // The lowering is one wide LLIR Multiply (WideResult)
             // carrying both operand bytes, the two-slot destination,
-            // and the four shift-and-add scratch bytes.
+            // and the six shift-and-add scratch bytes (multiplicand,
+            // multiplier, and result pairs).
             uint aOffset = _stringPool.Intern("a");
             uint bOffset = _stringPool.Intern("b");
             uint xOffset = _stringPool.Intern("x");
@@ -1902,8 +1903,8 @@ public class MidToLowLevelTransformerTests
                 Assert.That((InstructionFlag)result.GetFlags(3), Is.EqualTo(InstructionFlag.WideResult),
                     "the wide multiply carries WideResult so code generation emits the 16-bit routine");
                 ReadOnlySpan<uint> ops = result.GetOperands(3);
-                Assert.That(ops.Length, Is.EqualTo(14),
-                    "four source bytes as (value, isAddress) pairs, destination low/high, four scratch bytes");
+                Assert.That(ops.Length, Is.EqualTo(16),
+                    "four source bytes as (value, isAddress) pairs, destination low/high, six scratch bytes");
                 Assert.That(ops[0], Is.EqualTo(0x80u), "left low byte is a low at $80");
                 Assert.That(ops[1], Is.EqualTo(1u), "left low byte is an address");
                 Assert.That(ops[2], Is.EqualTo(0x81u), "left high byte is a high at $81");
@@ -1918,6 +1919,8 @@ public class MidToLowLevelTransformerTests
                 Assert.That(ops[11], Is.EqualTo(0x86u), "multiplicand scratch high at $86");
                 Assert.That(ops[12], Is.EqualTo(0x87u), "multiplier scratch low at $87");
                 Assert.That(ops[13], Is.EqualTo(0x88u), "multiplier scratch high at $88");
+                Assert.That(ops[14], Is.EqualTo(0x89u), "result scratch low at $89");
+                Assert.That(ops[15], Is.EqualTo(0x8Au), "result scratch high at $8A");
             }
         }
 
@@ -2833,7 +2836,7 @@ public class MidToLowLevelTransformerTests
             // would overwrite the user's variable and square the product
             // (the right-operand load would read the left operand back).
             // The product cannot provably fit in one byte, so this is the
-            // wide multiply, whose four scratch bytes must all stay clear
+            // wide multiply, whose six scratch bytes must all stay clear
             // of the user's variable.
             uint mulMOffset = _stringPool.Intern("__mul_m");
             uint aOffset = _stringPool.Intern("a");
@@ -2857,10 +2860,10 @@ public class MidToLowLevelTransformerTests
                 Assert.That((InstructionFlag)result.GetFlags(2), Is.EqualTo(InstructionFlag.WideResult));
                 uint userMulMAddr = result.GetOperands(0)[0];
                 ReadOnlySpan<uint> multiplyOps = result.GetOperands(2);
-                Assert.That(multiplyOps.Length, Is.EqualTo(14));
+                Assert.That(multiplyOps.Length, Is.EqualTo(16));
                 Assert.That(multiplyOps[4], Is.EqualTo(userMulMAddr),
                     "the multiply must read the user's __mul_m variable as its right operand");
-                for (int scratch = 10; scratch < 14; scratch++)
+                for (int scratch = 10; scratch < 16; scratch++)
                     Assert.That(multiplyOps[scratch], Is.Not.EqualTo(userMulMAddr),
                         "no multiply scratch byte may share the user's __mul_m address");
             }
@@ -2897,15 +2900,15 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
-        public void Transform_MultiplyAfter120Variables_SucceedsWithScratchBelowStack()
+        public void Transform_MultiplyAfter118Variables_SucceedsWithScratchBelowStack()
         {
-            // Boundary: 120 variables fill $80-$F7, so the wide
-            // multiply's result temp lands at $F8/$F9 and its four
-            // scratch bytes at $FA-$FD — the highest addresses below
+            // Boundary: 118 variables fill $80-$F5, so the wide
+            // multiply's result temp lands at $F6/$F7 and its six
+            // scratch bytes at $F8-$FD — the highest addresses below
             // the reserved $FE-$FF stack bytes. This must still compile.
             var builder = new InstListBuilder();
             uint value = _stringPool.Intern("1");
-            for (int v = 0; v < 120; v++)
+            for (int v = 0; v < 118; v++)
             {
                 uint target = _stringPool.Intern("var" + v);
                 builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, target, value);
@@ -2917,19 +2920,21 @@ public class MidToLowLevelTransformerTests
 
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
-            // 120 Assigns, then the wide Multiply.
+            // 118 Assigns, then the wide Multiply.
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result.Count, Is.EqualTo(121));
-                Assert.That(result.GetKind(120), Is.EqualTo((byte)LlirInstructionKind.Multiply));
-                Assert.That((InstructionFlag)result.GetFlags(120), Is.EqualTo(InstructionFlag.WideResult));
-                ReadOnlySpan<uint> multiplyOps = result.GetOperands(120);
-                Assert.That(multiplyOps[8], Is.EqualTo(0xF8u), "result temp low byte at $F8");
-                Assert.That(multiplyOps[9], Is.EqualTo(0xF9u), "result temp high byte at $F9");
-                Assert.That(multiplyOps[10], Is.EqualTo(0xFAu), "scratch __mul_m must land at $FA");
-                Assert.That(multiplyOps[11], Is.EqualTo(0xFBu), "scratch __mul_m_hi must land at $FB");
-                Assert.That(multiplyOps[12], Is.EqualTo(0xFCu), "scratch __mul_n must land at $FC");
-                Assert.That(multiplyOps[13], Is.EqualTo(0xFDu), "scratch __mul_n_hi must land at $FD");
+                Assert.That(result.Count, Is.EqualTo(119));
+                Assert.That(result.GetKind(118), Is.EqualTo((byte)LlirInstructionKind.Multiply));
+                Assert.That((InstructionFlag)result.GetFlags(118), Is.EqualTo(InstructionFlag.WideResult));
+                ReadOnlySpan<uint> multiplyOps = result.GetOperands(118);
+                Assert.That(multiplyOps[8], Is.EqualTo(0xF6u), "result temp low byte at $F6");
+                Assert.That(multiplyOps[9], Is.EqualTo(0xF7u), "result temp high byte at $F7");
+                Assert.That(multiplyOps[10], Is.EqualTo(0xF8u), "scratch __mul_m must land at $F8");
+                Assert.That(multiplyOps[11], Is.EqualTo(0xF9u), "scratch __mul_m_hi must land at $F9");
+                Assert.That(multiplyOps[12], Is.EqualTo(0xFAu), "scratch __mul_n must land at $FA");
+                Assert.That(multiplyOps[13], Is.EqualTo(0xFBu), "scratch __mul_n_hi must land at $FB");
+                Assert.That(multiplyOps[14], Is.EqualTo(0xFCu), "scratch __mul_result must land at $FC");
+                Assert.That(multiplyOps[15], Is.EqualTo(0xFDu), "scratch __mul_result_hi must land at $FD");
             }
         }
 

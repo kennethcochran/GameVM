@@ -463,31 +463,34 @@ namespace GameVM.Compiler.Backend.Atari2600
 
         /// <summary>
         /// 16-bit unsigned multiply as an inline shift-and-add routine
-        /// (50 bytes, 42 when only the product's low byte is stored).
+        /// (58 bytes, 54 when only the product's low byte is stored).
         /// Operands (see MidToLowLevelTransformer.EmitWideMultiply):
         /// four source bytes as (value, isAddress) pairs — left low,
         /// left high, right low, right high — then the destination
         /// low/high addresses (high is 256, no zero-page address, for
-        /// a one-slot destination), then four scratch zero-page
-        /// addresses (multiplicand low/high, multiplier low/high).
-        /// Both operands are copied to scratch before the destination
-        /// is zeroed, so a destination aliasing an operand still reads
+        /// a one-slot destination), then six scratch zero-page
+        /// addresses (multiplicand low/high, multiplier low/high,
+        /// result low/high). Both operands are copied to scratch
+        /// first, so a destination aliasing an operand still reads
         /// the original value. Then X = 16 (bit counter); loop 16
         /// times: shift the 16-bit multiplier right (bit 0 goes to
-        /// carry), add the 16-bit multiplicand to the destination
+        /// carry), add the 16-bit multiplicand to the result scratch
         /// when the bit is set, shift the multiplicand left. The
-        /// product's low 16 bits are left in the destination slots.
+        /// product accumulates in RAM scratch, never in the
+        /// destination: a one-slot destination is a write-only TIA
+        /// register, which cannot be read back. The finished product
+        /// is stored to the destination once, after the loop.
         /// Neither operand in memory is modified — only the scratch
         /// copies and the destination.
         /// </summary>
         private static int EmitWideMultiply(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands)
         {
-            if (operands.Length < 14)
+            if (operands.Length < 16)
                 throw new GameVmException(
                     ErrorCode.UnhandledLlirInstruction,
                     $"Atari2600CodeGenerator cannot emit LLIR wide Multiply with {operands.Length} operand(s): " +
-                    "a well-formed wide Multiply carries fourteen operands (four source bytes as " +
-                    "(value, isAddress) pairs, destination low/high, four scratch addresses).",
+                    "a well-formed wide Multiply carries sixteen operands (four source bytes as " +
+                    "(value, isAddress) pairs, destination low/high, six scratch addresses).",
                     ErrorSeverity.Error,
                     new Dictionary<string, object?>
                     {
@@ -502,8 +505,10 @@ namespace GameVM.Compiler.Backend.Atari2600
             byte scratchMHigh = (byte)operands[11];
             byte scratchN = (byte)operands[12];
             byte scratchNHigh = (byte)operands[13];
+            byte resultLow = (byte)operands[14];
+            byte resultHigh = (byte)operands[15];
 
-            int size = wideDest ? 50 : 42;
+            int size = wideDest ? 58 : 54;
             if (currentAddress + size > RomSize)
                 return 0;
 
@@ -518,44 +523,53 @@ namespace GameVM.Compiler.Backend.Atari2600
 
             rom[currentAddress++] = 0xA9; // LDA #0 (result)
             rom[currentAddress++] = 0x00;
-            rom[currentAddress++] = 0x85; // STA dest low
-            rom[currentAddress++] = destLow;
-            if (wideDest)
-            {
-                rom[currentAddress++] = 0x85; // STA dest high
-                rom[currentAddress++] = destHigh;
-            }
+            rom[currentAddress++] = 0x85; // STA result low
+            rom[currentAddress++] = resultLow;
+            rom[currentAddress++] = 0x85; // STA result high
+            rom[currentAddress++] = resultHigh;
             rom[currentAddress++] = 0xA2; // LDX #16 (bit counter)
             rom[currentAddress++] = 0x10;
+            int loopHead = currentAddress;
             rom[currentAddress++] = 0x46; // loop: LSR scratchN high
             rom[currentAddress++] = scratchNHigh;
             rom[currentAddress++] = 0x66; // ROR scratchN low (bit 0 -> carry)
             rom[currentAddress++] = scratchN;
             rom[currentAddress++] = 0x90; // BCC (skip the add when the bit is clear)
-            rom[currentAddress++] = wideDest ? (byte)0x0D : (byte)0x07;
+            int skipAddOperand = currentAddress;
+            rom[currentAddress++] = 0x00; // patched below, once the add block's size is known
             rom[currentAddress++] = 0x18; // CLC
-            rom[currentAddress++] = 0xA5; // LDA dest low
-            rom[currentAddress++] = destLow;
+            rom[currentAddress++] = 0xA5; // LDA result low
+            rom[currentAddress++] = resultLow;
             rom[currentAddress++] = 0x65; // ADC scratchM low
             rom[currentAddress++] = scratchM;
-            rom[currentAddress++] = 0x85; // STA dest low
-            rom[currentAddress++] = destLow;
-            if (wideDest)
-            {
-                rom[currentAddress++] = 0xA5; // LDA dest high
-                rom[currentAddress++] = destHigh;
-                rom[currentAddress++] = 0x65; // ADC scratchM high (carry from the low add)
-                rom[currentAddress++] = scratchMHigh;
-                rom[currentAddress++] = 0x85; // STA dest high
-                rom[currentAddress++] = destHigh;
-            }
+            rom[currentAddress++] = 0x85; // STA result low
+            rom[currentAddress++] = resultLow;
+            rom[currentAddress++] = 0xA5; // LDA result high
+            rom[currentAddress++] = resultHigh;
+            rom[currentAddress++] = 0x65; // ADC scratchM high (carry from the low add)
+            rom[currentAddress++] = scratchMHigh;
+            rom[currentAddress++] = 0x85; // STA result high
+            rom[currentAddress++] = resultHigh;
+            rom[skipAddOperand] = (byte)(currentAddress - (skipAddOperand + 1));
             rom[currentAddress++] = 0x06; // ASL scratchM low
             rom[currentAddress++] = scratchM;
             rom[currentAddress++] = 0x26; // ROL scratchM high
             rom[currentAddress++] = scratchMHigh;
             rom[currentAddress++] = 0xCA; // DEX
             rom[currentAddress++] = 0xD0; // BNE loop
-            rom[currentAddress++] = wideDest ? (byte)0xE6 : (byte)0xEE;
+            rom[currentAddress] = (byte)(loopHead - (currentAddress + 1));
+            currentAddress++;
+            rom[currentAddress++] = 0xA5; // LDA result low
+            rom[currentAddress++] = resultLow;
+            rom[currentAddress++] = 0x85; // STA dest low
+            rom[currentAddress++] = destLow;
+            if (wideDest)
+            {
+                rom[currentAddress++] = 0xA5; // LDA result high
+                rom[currentAddress++] = resultHigh;
+                rom[currentAddress++] = 0x85; // STA dest high
+                rom[currentAddress++] = destHigh;
+            }
             return size;
         }
 
@@ -856,7 +870,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                 // CarryIn omits it (the high byte of a 16-bit op).
                 LlirInstructionKind.Add or LlirInstructionKind.Sub => flags.HasFlag(InstructionFlag.CarryIn) ? 2 : 3,
                 // The narrow shift-and-add routine is 22 bytes; the
-                // wide (WideResult) routine is 50, or 42 when the
+                // wide (WideResult) routine is 58, or 54 when the
                 // destination high operand is the 256 sentinel and
                 // only the product's low byte is stored.
                 LlirInstructionKind.Multiply => MultiplySize(op, flags),
@@ -892,7 +906,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         {
             if (!flags.HasFlag(InstructionFlag.WideResult))
                 return 22;
-            return op.Length >= 10 && op[9] > 0xFF ? 42 : 50;
+            return op.Length >= 10 && op[9] > 0xFF ? 54 : 58;
         }
 
         private static int LoadSize(ReadOnlySpan<uint> op)

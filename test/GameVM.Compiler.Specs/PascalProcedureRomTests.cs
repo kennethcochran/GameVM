@@ -993,8 +993,9 @@ public class PascalProcedureRomTests
         // a := 300; b := 2; x := a * b is 600 ($0258). An 8-bit
         // multiply of the low bytes (44 * 2) yields 88 and drops a's
         // high byte. The wide routine copies both operand bytes to
-        // scratch ($85-$88), zeroes x ($83/$84), and runs 16
-        // shift-and-add iterations (LDX #16).
+        // scratch ($85-$88), zeroes the RAM result scratch
+        // ($89/$8A), and runs 16 shift-and-add iterations (LDX #16)
+        // before storing the product into x ($83/$84).
         const string program =
             "program Probe;\n" +
             "var a, b, x: Integer;\n" +
@@ -1010,12 +1011,12 @@ public class PascalProcedureRomTests
         Assert.That(result.Code!.Length, Is.EqualTo(4096));
 
         // The routine prologue: copy a low/high and b low (with an
-        // immediate-0 high byte) to scratch, zero both of x's slots,
-        // and load the 16-iteration counter.
+        // immediate-0 high byte) to scratch, zero both result-scratch
+        // bytes, and load the 16-iteration counter.
         Assert.That(ContainsSequence(result.Code,
             0xA5, 0x80, 0x85, 0x85, 0xA5, 0x81, 0x85, 0x86,
             0xA5, 0x82, 0x85, 0x87, 0xA9, 0x00, 0x85, 0x88,
-            0xA9, 0x00, 0x85, 0x83, 0x85, 0x84, 0xA2, 0x10), Is.True,
+            0xA9, 0x00, 0x85, 0x89, 0x85, 0x8A, 0xA2, 0x10), Is.True,
             "300 * 2 must run the 16-bit multiply into both of x's slots, not an 8-bit multiply of the low bytes");
     }
 

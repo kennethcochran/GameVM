@@ -913,15 +913,17 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// immediate 0, which is exact — then the destination low and
         /// high addresses (256, no zero-page address, when the
         /// destination is a one-slot TIA register and only the low
-        /// byte of the product is stored), then the four scratch
-        /// bytes the 16-bit shift-and-add routine shifts (multiplicand
-        /// low/high, multiplier low/high; the narrow routine's scratch
-        /// names plus their high bytes, in the internal-name map). The
-        /// routine copies both operands to scratch before zeroing the
-        /// destination, so a destination aliasing an operand
-        /// (`x := x * 2`) still reads the original value. The result
-        /// stores straight into its destination (see
-        /// ResolveWideResult), as on the wide Add path.
+        /// byte of the product is stored), then the six scratch
+        /// bytes the 16-bit shift-and-add routine uses (multiplicand
+        /// low/high, multiplier low/high, result low/high; the
+        /// narrow routine's scratch names plus their high bytes and
+        /// the result pair, in the internal-name map). The routine
+        /// copies both operands to scratch first, so a destination
+        /// aliasing an operand (`x := x * 2`) still reads the
+        /// original value, and accumulates the product in the result
+        /// scratch — a TIA destination is write-only and cannot be
+        /// read back — storing it to the destination (see
+        /// ResolveWideResult) once, after the loop.
         /// </summary>
         private void EmitWideMultiply(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, ReadOnlySpan<uint> operands, HashSet<int> consumed)
         {
@@ -933,6 +935,8 @@ namespace GameVM.Compiler.Backend.Atari2600
             ushort scratchMHigh = GetAddressForScratch("__mul_m_hi");
             ushort scratchN = GetAddressForScratch("__mul_n");
             ushort scratchNHigh = GetAddressForScratch("__mul_n_hi");
+            ushort resultLow = GetAddressForScratch("__mul_result");
+            ushort resultHigh = GetAddressForScratch("__mul_result_hi");
 
             (uint leftLow, uint leftLowIsAddress) = SourceByte(stringPool, operands[0], high: false);
             (uint leftHigh, uint leftHighIsAddress) = SourceByte(stringPool, operands[0], high: true);
@@ -945,7 +949,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                     leftLow, leftLowIsAddress, leftHigh, leftHighIsAddress,
                     rightLow, rightLowIsAddress, rightHigh, rightHighIsAddress,
                     destAddr, destHigh,
-                    scratchM, scratchMHigh, scratchN, scratchNHigh,
+                    scratchM, scratchMHigh, scratchN, scratchNHigh, resultLow, resultHigh,
                 });
         }
 
