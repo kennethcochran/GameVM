@@ -3061,6 +3061,67 @@ public class HlirTreeToMlirTransformerTests
         return -1;
     }
 
+    [Test]
+    public void SetIsBitmaskAndMembershipIsBitTest()
+    {
+        // A set is a bitmask and membership (`in`) is a bit test. The
+        // frontend currently emits `in` as the unknown operator '?' on an
+        // AST BinaryOp, which the AST-to-HLIR transformer passes through as
+        // an HLIR BinaryOp ('?'). The MLIR transformer must lower membership
+        // as a bit test (a bitwise compute instruction in a fresh temp,
+        // followed by the store), not throw UnhandledInstruction and not
+        // fall through to the comparison path (which always yields 1).
+        uint xOffset = _pool.Intern("x");
+        uint yOffset = _pool.Intern("y");
+        uint zOffset = _pool.Intern("z");
+        uint tmpOffset = _pool.Intern("__tmp_0");
+        var builder = new HlirBuilder();
+        int leftY = builder.Add((byte)HlirNodeKind.Identifier, 0, yOffset, HlirPayloadKind.PoolOffset);
+        int rightZ = builder.Add((byte)HlirNodeKind.Identifier, 0, zOffset, HlirPayloadKind.PoolOffset);
+        int binOp = builder.Add((byte)HlirNodeKind.BinaryOp, 0, (uint)'?', HlirPayloadKind.Immediate, leftY, rightZ);
+        int target = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, target, binOp);
+        var tree = builder.Build();
+
+        InstList result = default;
+        GameVmException? error = null;
+        try
+        {
+            result = new HlirTreeToMlirTransformer(_pool).Transform(tree);
+        }
+        catch (GameVmException ex)
+        {
+            error = ex;
+        }
+        Assert.That(error, Is.Null,
+            "membership (`in`, emitted as the '?' operator) must lower to a bit test, not throw UnhandledInstruction");
+        if (error != null) return;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(3),
+                "x := y in z should lower to <bit-test>; Assign(tmp,0); Assign(x,tmp)");
+
+            byte opKind = result.GetKind(0);
+            Assert.That(NonBitwiseKinds, Does.Not.Contain(opKind),
+                "membership must lower to a bit-test operation, not the comparison path (Cmp), an arithmetic op (Add/Sub), or a control op");
+            var opOperands = result.GetOperands(0);
+            Assert.That(opOperands.Length, Is.EqualTo(2), "a bit test takes exactly two operands");
+            Assert.That(opOperands[0], Is.EqualTo(yOffset), "bit test left operand = y");
+            Assert.That(opOperands[1], Is.EqualTo(zOffset), "bit test right operand = z");
+
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            var tmpOps = result.GetOperands(1);
+            Assert.That(tmpOps[0], Is.EqualTo(tmpOffset), "Temp target = __tmp_0");
+            Assert.That(tmpOps[1], Is.Zero, "Temp declaration value = 0");
+
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            var storeOps = result.GetOperands(2);
+            Assert.That(storeOps[0], Is.EqualTo(xOffset), "Final Assign target = x");
+            Assert.That(storeOps[1], Is.EqualTo(tmpOffset), "Final Assign value = __tmp_0");
+        }
+    }
+
     private static int FindBinaryOpIndex(InstList mlir, byte kind, uint left, uint right) =>
         FindBinaryOpIndex(mlir, kind, left, right, 0);
 

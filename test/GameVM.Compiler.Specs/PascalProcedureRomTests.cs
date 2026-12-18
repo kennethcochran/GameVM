@@ -1492,4 +1492,42 @@ public class PascalProcedureRomTests
         "  x := 5;\n" +
         "  if x = 5 then x := 1;\n" +
         "end.";
+
+    private const string MembershipInASetProgram =
+        "program Test;\n" +
+        "var x: Integer;\n" +
+        "begin\n" +
+        "  x := 2;\n" +
+        "  if x in [1, 2, 3] then\n" +
+        "    x := 1;\n" +
+        "end.";
+
+    [Test]
+    public void ProgramTestingMembershipInASet()
+    {
+        // Membership in a set must work end to end: `x in [1, 2, 3]` is a
+        // bit test on the set's bitmask, not a comparison that always yields
+        // 1 (which would skip the then-arm) and not a construct that vanishes
+        // to Nop (which would drop the arm). With x = 2, a member of [1, 2,
+        // 3], the then-arm `x := 1` must be emitted and reachable.
+        var result = Compile(MembershipInASetProgram);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        byte[] rom = result.Code;
+        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
+
+        // x := 2 stores literal 2 to zero-page $80 (first variable).
+        int xStore = IndexOfSequence(rom, bodyStart, 0xA9, 0x02, 0x85, 0x80);
+        Assert.That(xStore, Is.GreaterThanOrEqualTo(0),
+            "the ROM must contain x := 2 (LDA #2; STA $80)");
+
+        // The then-arm `x := 1` (LDA #1; STA $80) must be emitted after the
+        // membership bit test, reachable because 2 is in [1, 2, 3].
+        int thenArm = IndexOfSequence(rom, xStore + 4, 0xA9, 0x01, 0x85, 0x80);
+        Assert.That(thenArm, Is.GreaterThanOrEqualTo(0),
+            "the ROM must contain the then-arm x := 1 (LDA #1; STA $80), reachable because 2 is in [1, 2, 3]");
+    }
 }
