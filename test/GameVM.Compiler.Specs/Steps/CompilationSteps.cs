@@ -312,13 +312,16 @@ public class CompilationSteps
     [When(@"I run the program in MAME")]
     public async Task WhenIRunTheProgramInMAME()
     {
+        // Compilation is asserted before the MAME-availability skip, so a
+        // failing compiler fails the scenario even where MAME cannot run.
+        Assert.That(_context.CompilationResult, Is.Not.Null);
+        Assert.That(_context.CompilationResult!.Success, Is.True,
+            $"Compilation was expected to succeed, but it failed: {_context.CompilationResult.ErrorMessage}");
+
         if (!MameRunner.IsAvailable || MameRunner.SkipRequested)
         {
             Assert.Ignore("MAME is not available in this environment. Run 'dotnet run --project src/GameVM.DevTools -- mame install' to enable MAME execution scenarios (set GAMEVM_SKIP_MAME=1 to silence this message).");
         }
-
-        Assert.That(_context.CompilationResult, Is.Not.Null);
-        Assert.That(_context.CompilationResult!.Success, Is.True);
 
         var projectRoot = FindProjectRoot(AppContext.BaseDirectory);
         var monitorScript = Path.Combine(projectRoot, "test/GameVM.Compiler.Specs/monitor.lua");

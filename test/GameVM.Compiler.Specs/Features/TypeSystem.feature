@@ -6,7 +6,8 @@ Feature: Type System
   Scenario: Valid type assignment
     Given a Pascal program with compatible types
     When I compile the program
-    And I run the program in MAME
+    Then the compilation succeeds
+    When I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     # x := 42, so zero-page $80 must hold $2A
     And MAME execution output should contain "$80: 2A"
@@ -20,7 +21,8 @@ Feature: Type System
   Scenario: Implicit type conversion
     Given a Pascal program with implicit type conversion
     When I compile the program
-    And I run the program in MAME
+    Then the compilation succeeds
+    When I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     # x := 42 into a Real, so zero-page $80 must hold $2A
     And MAME execution output should contain "$80: 2A"
@@ -30,7 +32,8 @@ Feature: Type System
   Scenario: In-bounds array access stores the value
     Given a Pascal program with array access
     When I compile the program
-    And I run the program in MAME
+    Then the compilation succeeds
+    When I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     # arr[1] := 42, so the element must hold $2A
     And MAME execution output should contain "$81: 2A"
