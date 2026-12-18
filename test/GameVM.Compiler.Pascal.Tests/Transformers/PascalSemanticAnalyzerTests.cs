@@ -272,4 +272,12 @@ public class PascalSemanticAnalyzerTests
         Assert.That(errors, Is.Empty,
             "F is a Boolean function — assigning true to its result is not a type mismatch, even though a global Integer f shares the name");
     }
+
+    [Test]
+    public void RealVariableDeclarationIsRejectedWithClearError()
+    {
+        var errors = Analyze("program Test;\nvar x: real;\nbegin\n  x := 1;\nend.");
+        Assert.That(errors, Is.Not.Empty, "A real variable declaration must be rejected with a clear error");
+        Assert.That(errors[0].Message, Does.Contain("real"), "The error must name the real type");
+    }
 }
