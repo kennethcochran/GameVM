@@ -183,7 +183,7 @@ namespace GameVM.Analyzers
         /// one word (legal) while Sub, CarryBranch, and RegisterMove
         /// expose their forbidden words.
         /// </summary>
-        private static IEnumerable<string> PascalCaseWords(string name)
+        internal static IEnumerable<string> PascalCaseWords(string name)
         {
             int start = 0;
             for (int i = 1; i < name.Length; i++)
