@@ -73,7 +73,8 @@ Feature: Type System
       end.
       """
     When I compile the program
-    And I run the program in MAME
+    Then the compilation succeeds
+    When I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     # s := 42, so zero-page $80 must hold $2A
     And MAME execution output should contain "$80: 2A"
