@@ -6,8 +6,9 @@ namespace GameVM.Compiler.Core.IR
     /// MLIR instruction kind enumeration for type discrimination.
     /// Values correspond to InstructionMetadataFlags.KindMask.
     /// MLIR has its own semantic kinds that are language-agnostic and do
-    /// not borrow LLIR kind values. The LLIR-to-MLIR boundary
-    /// (MlirBoundaryAnalyzer) flags any overlap as an error.
+    /// not borrow LLIR kind values. MlirAndLlirInstructionValuesDoNotOverlap
+    /// tests this separation; MlirBoundaryAnalyzer guards references, casts,
+    /// and member names at the MLIR-to-LLIR boundary.
     /// </summary>
     public enum MlirInstructionKind : byte
     {

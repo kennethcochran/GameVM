@@ -130,6 +130,62 @@ public class MlirBoundaryAnalyzerSpecTests
     }
 
     [Test]
+    public async Task AliasToLlirKindInMlirCodeIsFlagged()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
+            namespace GameVM.Compiler.Core.IR.Transformers
+            {
+                using Kind = GameVM.Compiler.Core.IR.LlirInstructionKind;
+                public sealed class HlirTreeToMlirTransformer
+                {
+                    public byte Borrowed() => (byte)Kind.Add;
+                }
+            }
+            """);
+
+        Assert.That(Gvm007(diagnostics), Is.Not.Empty,
+            "an alias does not launder an LLIR type into MLIR code; the guard resolves the alias");
+    }
+
+    [Test]
+    public async Task StaticImportOfLlirKindMembersInMlirCodeIsFlagged()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
+            namespace GameVM.Compiler.Optimizers.MidLevel
+            {
+                using static GameVM.Compiler.Core.IR.LlirInstructionKind;
+                public sealed class DefaultMidLevelOptimizer
+                {
+                    public byte Borrowed() => (byte)Add;
+                }
+            }
+            """);
+
+        Assert.That(Gvm007(diagnostics), Is.Not.Empty,
+            "a bare LLIR kind member brought in by a static import is still LLIR vocabulary in MLIR code");
+    }
+
+    [Test]
+    public async Task AliasToLlirKindAtLoweringBoundaryIsAllowed()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
+            namespace GameVM.Compiler.Backend.Atari2600
+            {
+                using Kind = GameVM.Compiler.Core.IR.LlirInstructionKind;
+                using GameVM.Compiler.Core.IR;
+                public sealed class MidToLowLevelTransformer
+                {
+                    public Kind Lower(MlirInstructionKind kind) =>
+                        (Kind)(byte)kind;
+                }
+            }
+            """);
+
+        Assert.That(Gvm007(diagnostics), Is.Empty,
+            "the lowering boundary may alias the LLIR kind enum; it is where both vocabularies meet");
+    }
+
+    [Test]
     public async Task CastFromMlirKindToLlirKindThroughByteIsFlagged()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """

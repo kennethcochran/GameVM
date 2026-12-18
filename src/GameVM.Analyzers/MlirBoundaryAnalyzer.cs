@@ -65,12 +65,27 @@ namespace GameVM.Analyzers
         private static void AnalyzeIdentifier(SyntaxNodeAnalysisContext context)
         {
             var identifier = (IdentifierNameSyntax)context.Node;
-            if (!identifier.Identifier.Text.StartsWith("Llir", StringComparison.Ordinal))
-                return;
-            if (context.SemanticModel.GetSymbolInfo(identifier, context.CancellationToken).Symbol
-                is not INamedTypeSymbol type)
-                return;
-            if (!IsLlirType(type))
+
+            // Resolve the symbol before judging the name: an alias
+            // (using Kind = ...LlirInstructionKind;) resolves to the
+            // LLIR type itself, and a bare member from a static import
+            // (using static ...LlirInstructionKind; Add) resolves to a
+            // field whose containing type is the LLIR type. Neither
+            // spelling contains "Llir", so a name test would let both
+            // borrow LLIR vocabulary unflagged.
+            ISymbol? symbol = context.SemanticModel
+                .GetSymbolInfo(identifier, context.CancellationToken).Symbol;
+            INamedTypeSymbol? type = symbol switch
+            {
+                INamedTypeSymbol named => named,
+                // A member reached through a qualifier (Kind.Add) is
+                // reported at the qualifier; only a bare member — the
+                // static-import form — is reported here.
+                _ when identifier.Parent is not MemberAccessExpressionSyntax
+                    => symbol?.ContainingType,
+                _ => null,
+            };
+            if (type == null || !IsLlirType(type))
                 return;
             if (!IsInMlirCode(context, identifier))
                 return;
