@@ -101,14 +101,23 @@ int InstList.GetOperandOffset(int instIdx, int operandIdx); // absolute index in
 
 The HLIR stage is an AoS tree (`HlirTree`, `HlirNodeKind`). The AST stage (`AstTree`) is frontend-internal — not exposed across the `ILanguageFrontend` boundary. The MLIR and LLIR stages reuse the `InstList` SoA slab with `MlirInstructionKind` and `LlirInstructionKind` tag bytes respectively:
 
+MLIR kinds are MLIR's own semantic vocabulary (issue #86): no MLIR kind value equals an LLIR kind value, so an MLIR stream cannot carry an LLIR kind byte the backend passes through by coincidence. The `MlirBoundaryAnalyzer` (GVM007) flags MLIR code referencing LLIR types, casting between the kind enums, or naming MLIR kinds with low-level vocabulary; the `MidToLowLevelTransformer` lowering boundary is the one place both vocabularies meet.
+
 | Kind (`MlirInstructionKind`) | Byte | Operands | Meaning |
 |---|---|---|---|
-| `Label` | 0x80 | `[functionNameHash]` | function entry / control-flow label |
-| `Branch` | 0x81 | `[targetBlockId]` | conditional / unconditional branch to a basic block by stable Block ID |
-| `Assign` | 0x82 | `[targetSlot, valueSlot]` | data movement (slot / pool-offset operands) |
-| `Call` | 0x83 | — | function call |
-| `Return` | 0x10 | `[expr?]` | return from current function |
-| `Variable` / `ExpressionStatement` | 0x08 / 0x11 | — | expression nodes re-emitted as `Assign` in most cases |
+| `Nop` | 1 | — | no operation |
+| `Label` | 2 | `[labelSlot]` | function entry / control-flow label |
+| `Branch` | 3 | `[targetBlockId]` | conditional / unconditional branch to a basic block by stable Block ID |
+| `Assign` | 4 | `[targetSlot, valueSlot]` | data movement (slot / pool-offset operands) |
+| `Call` | 5 | — | function call |
+| `Output` | 6 | `[0=write / 1=writeln]` | built-in output; backends without a console reject it loudly |
+| `Add` / `Subtract` / `Multiply` | 7 / 8 / 9 | `[leftSlot, rightSlot]` | arithmetic on values |
+| `BitwiseAnd` / `BitwiseOr` / `BitwiseNot` | 10 / 11 / 12 | `[leftSlot, rightSlot]` / `[operandSlot]` | bitwise operations on values |
+| `Compare` | 13 | `[leftSlot, rightSlot]` | relates two values without naming processor flags |
+| `Constant` | 14 | `[literalSlot]` | materializes a literal value |
+| `BranchOnEqual` / `BranchOnGreaterOrEqual` | 15 / 16 | — | the following `Branch` is taken when the preceding `Compare` found the values equal / the left greater than or equal to the right |
+| `Return` | 17 | `[expr?]` | return from current function |
+| `Variable` / `ExpressionStatement` | 18 / 20 | — | declaration / expression scaffolding |
 
 Operands are either **slot IDs** (`StringPool` offsets for temporaries/constants/labels) or **`InstIndex` handles** referencing other instructions. Identifiers are always interned pool offsets — never `string.GetHashCode()`, which is non-reversible.
 
@@ -364,7 +373,7 @@ correctly or throw a `GameVmException` naming it — never a quiet `Nop`.
 ## 3. Current Platform Reality
 
 - **Backend:** Atari 2600 (`Atari2600CodeGenerator`) — emits 4KB ROM images (`$F000`-`$FFFF`). Uses zero-page pointer promotion and strict cycle budgeting.
-- **Conditional branch polarity:** `if x <> 0 then y := 1` lowers through the pipeline as `Cmp(x,0); Transition; Branch(blockId)` (BEQ → skip when x==0) and `if x = 0 then y := 1` as `Cmp(x,0); Branch(blockId)` (BNE → skip when x!=0), where `blockId` is the Block ID of the block the end label opens; the MLIR→LLIR lowering resolves it to the label's pool offset. The operator payload drives the marker: `<>` emits `Transition` → BEQ; `=` emits no `Transition` → BNE (invert semantics selected by ProcessIf/ProcessWhile). `ProcessBranch` preserves the `Transition` marker so the codegen's `lastWasTransition` flag selects BEQ/BNE correctly.
+- **Conditional branch polarity:** `if x <> 0 then y := 1` lowers to MLIR `Compare(x,0); BranchOnEqual; Branch(blockId)` (skip when x==0) and `if x = 0 then y := 1` to `Compare(x,0); Branch(blockId)` (skip when x!=0), where `blockId` is the Block ID of the block the end label opens; the MLIR→LLIR lowering resolves it to the label's pool offset and renders `BranchOnEqual` as the LLIR `Transition` marker ahead of the LLIR `Branch`, so codegen selects BEQ where the MLIR branch condition is equality and BNE where no branch-condition kind precedes the branch. Relational conditions carry `BranchOnGreaterOrEqual`, rendered as the LLIR `Bcs` marker (BCS).
 - **Atari 2600 codegen mechanics:** `GenerateFromSlab` emits 6502 opcodes — `LLIR_LOAD` → `LDA #imm` (`0xA9`) for a single-operand immediate; `LDA` zero-page (`0xA5`) when two operands form an address `< $100`, else absolute (`0xAD`). `LLIR_STORE` → `STA` zero-page (`0x85`) when addr `< $100`, else absolute (`0x8D`). `LLIR_SUB` → `SEC; SBC #imm` (`0x38 0xE9`). `LLIR_CMP` → `CMP #imm` (`0xC9`). A loaded cartridge has total machine control, so the emitted program never returns: codegen emits a 13-byte reset prologue at `$F000` (`SEI; CLD; LDX #$FF; TXS;` then a loop zeroing all 256 zero-page bytes, which also parks the TIA in a safe state), every LLIR `Return` on the main path is patched to `JMP` the halt loop (never `RTS` — there is no caller and the stack was just initialized), while a `Return` lowered inside a function body carries the `CalleeReturn` flag (set at HLIR→MLIR lowering, where function nesting is known) and emits a real `RTS` (`0x60`, 1 byte) so a `JSR` caller resumes; nested callable declarations are branched over at the same lowering (an unconditional `Branch` to an `L_after_fn_N` label placed after the body) so sequential execution — above all the program entry path, which reaches declarations before the program's own statements — can never fall through into a callee body and hit its `RTS` with an empty stack; `EmitSize` sizes flagged returns as 1 and entry returns as 3 so label addresses stay exact; a conditional branch whose target lies outside the 6502 relative range (-128..+127) is relaxed at layout time to the inverse branch over an absolute `JMP` to the target (5 bytes), so a long skipped arm compiles instead of failing `BranchOutOfRange`, while in-range branches keep the 2-byte encoding; and a **self-loop** (`JMP *` → `0x4C <self>`) is appended so the CPU holds the final state instead of falling into zeroed ROM. Reset/IRQ vectors (`$FFFC`-`$FFFF`) point to `$F000`. Variables resolve via the shared `StringPool`: known TIA registers map to hardware per the full 45-register Stella Programmer's Guide write map (`VSYNC`→`$00` … `CXCLR`→`$2C`; e.g. `COLUBK`→`$09`, `COLUPF`→`$08`, `COLUP0`→`$06`, `RESP0`→`$10`, `GRP0`→`$1B`, `HMOVE`→`$2A`), user variables allocate zero-page from `$80` upward.
 
 ### Aspirational / Not Yet Implemented

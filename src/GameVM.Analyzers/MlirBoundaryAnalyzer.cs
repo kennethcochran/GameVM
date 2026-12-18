@@ -1,0 +1,202 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
+
+namespace GameVM.Analyzers
+{
+    /// <summary>
+    /// Guards the MLIR/LLIR boundary (issue #86): MLIR represents only
+    /// source-level operations and data, so MLIR code must not borrow
+    /// LLIR vocabulary. Identification is by fully qualified name
+    /// because this project cannot reference GameVM.Compiler.Core
+    /// (Core loads the analyzers).
+    ///
+    /// MLIR code is a type in GameVM.Compiler.Optimizers.MidLevel (or a
+    /// sub-namespace), or a type whose name contains "Mlir" or
+    /// "MidLevel". The lowering boundary — a *MidToLowLevelTransformer
+    /// in a GameVM.Compiler.Backend.* namespace — is the one place both
+    /// vocabularies may meet. LLIR types are types named Llir* in
+    /// GameVM.Compiler.Core.IR.
+    ///
+    /// Rules, all GVM007: MLIR code may not reference LLIR types; may
+    /// not cast between the MLIR and LLIR kind enums, directly or
+    /// through byte (encoding MLIR's own kind to its storage byte and
+    /// decoding it back remain allowed); and MlirInstructionKind
+    /// member names may not use low-level vocabulary words.
+    /// </summary>
+    [DiagnosticAnalyzer(LanguageNames.CSharp)]
+    public sealed class MlirBoundaryAnalyzer : DiagnosticAnalyzer
+    {
+        private const string DiagnosticId = "GVM007";
+        private const string IrNamespace = "GameVM.Compiler.Core.IR";
+        private const string MidLevelNamespace = "GameVM.Compiler.Optimizers.MidLevel";
+        private const string BackendNamespacePrefix = "GameVM.Compiler.Backend.";
+
+        private static readonly HashSet<string> ForbiddenKindWords = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Register", "Flag", "Carry", "Opcode", "Accumulator",
+            "Transition", "Bcs", "Cmp", "Sub", "Load",
+        };
+
+        private static readonly DiagnosticDescriptor Rule = new DiagnosticDescriptor(
+            id: DiagnosticId,
+            title: "MLIR code must not borrow LLIR vocabulary",
+            messageFormat: "MLIR boundary violated: {0}",
+            category: "Design",
+            defaultSeverity: DiagnosticSeverity.Error,
+            isEnabledByDefault: true,
+            description: "MLIR represents only source-level operations and data. MLIR code may not reference LLIR types, cast between the MLIR and LLIR kind enums, or name MLIR kinds with low-level vocabulary. The MidToLowLevelTransformer lowering boundary is exempt.");
+
+        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(Rule);
+
+        public override void Initialize(AnalysisContext context)
+        {
+            context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+            context.EnableConcurrentExecution();
+            context.RegisterSyntaxNodeAction(AnalyzeIdentifier, SyntaxKind.IdentifierName);
+            context.RegisterSyntaxNodeAction(AnalyzeCast, SyntaxKind.CastExpression);
+            context.RegisterSyntaxNodeAction(AnalyzeEnumDeclaration, SyntaxKind.EnumDeclaration);
+        }
+
+        private static void AnalyzeIdentifier(SyntaxNodeAnalysisContext context)
+        {
+            var identifier = (IdentifierNameSyntax)context.Node;
+            if (!identifier.Identifier.Text.StartsWith("Llir", StringComparison.Ordinal))
+                return;
+            if (context.SemanticModel.GetSymbolInfo(identifier, context.CancellationToken).Symbol
+                is not INamedTypeSymbol type)
+                return;
+            if (!IsLlirType(type))
+                return;
+            if (!IsInMlirCode(context, identifier))
+                return;
+
+            context.ReportDiagnostic(Diagnostic.Create(
+                Rule,
+                identifier.GetLocation(),
+                $"MLIR code references the LLIR type '{type.Name}'; MLIR must use its own semantic kinds, not LLIR vocabulary"));
+        }
+
+        private static void AnalyzeCast(SyntaxNodeAnalysisContext context)
+        {
+            var cast = (CastExpressionSyntax)context.Node;
+            var targetType = context.SemanticModel.GetTypeInfo(cast.Type, context.CancellationToken).Type as INamedTypeSymbol;
+            if (!IsKindEnum(targetType))
+                return;
+
+            // Unwrap byte casts: (LlirKind)(byte)MlirKind.Add converts
+            // between the vocabularies exactly as a direct cast does.
+            ExpressionSyntax source = cast.Expression;
+            while (source is CastExpressionSyntax inner
+                   && context.SemanticModel.GetTypeInfo(inner.Type, context.CancellationToken).Type?.SpecialType == SpecialType.System_Byte)
+            {
+                source = inner.Expression;
+            }
+
+            var sourceType = context.SemanticModel.GetTypeInfo(source, context.CancellationToken).Type as INamedTypeSymbol;
+            if (!IsKindEnum(sourceType) || SymbolEqualityComparer.Default.Equals(sourceType, targetType))
+                return;
+            if (!IsInMlirCode(context, cast))
+                return;
+
+            context.ReportDiagnostic(Diagnostic.Create(
+                Rule,
+                cast.GetLocation(),
+                $"MLIR code casts between the kind enums ('{sourceType!.Name}' to '{targetType!.Name}'); converting between MLIR and LLIR kinds belongs only at the lowering boundary"));
+        }
+
+        private static void AnalyzeEnumDeclaration(SyntaxNodeAnalysisContext context)
+        {
+            var declaration = (EnumDeclarationSyntax)context.Node;
+            if (declaration.Identifier.Text != "MlirInstructionKind")
+                return;
+
+            foreach (EnumMemberDeclarationSyntax member in declaration.Members)
+            {
+                string memberName = member.Identifier.Text;
+                foreach (string word in PascalCaseWords(memberName))
+                {
+                    if (!ForbiddenKindWords.Contains(word))
+                        continue;
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        Rule,
+                        member.GetLocation(),
+                        $"MLIR kind name '{memberName}' uses the low-level vocabulary word '{word}'; MLIR kinds name source-program operations"));
+                    break;
+                }
+            }
+        }
+
+        private static bool IsLlirType(INamedTypeSymbol type)
+        {
+            return type.Name.StartsWith("Llir", StringComparison.Ordinal)
+                   && NamespaceOf(type) == IrNamespace;
+        }
+
+        private static bool IsKindEnum(INamedTypeSymbol? type)
+        {
+            return type != null
+                   && NamespaceOf(type) == IrNamespace
+                   && (type.Name == "MlirInstructionKind" || type.Name == "LlirInstructionKind");
+        }
+
+        /// <summary>
+        /// Whether the node sits inside MLIR code: a type in the
+        /// mid-level optimizer namespace, or a type whose name contains
+        /// "Mlir" or "MidLevel" — and not inside the lowering boundary,
+        /// the one place both vocabularies may meet.
+        /// </summary>
+        private static bool IsInMlirCode(SyntaxNodeAnalysisContext context, SyntaxNode node)
+        {
+            for (SyntaxNode? current = node.Parent; current != null; current = current.Parent)
+            {
+                if (current is not BaseTypeDeclarationSyntax typeDeclaration)
+                    continue;
+                if (context.SemanticModel.GetDeclaredSymbol(typeDeclaration, context.CancellationToken)
+                    is not INamedTypeSymbol type)
+                    return false;
+
+                string ns = NamespaceOf(type);
+                if (type.Name.EndsWith("MidToLowLevelTransformer", StringComparison.Ordinal)
+                    && ns.StartsWith(BackendNamespacePrefix, StringComparison.Ordinal))
+                    return false;
+
+                return ns == MidLevelNamespace
+                       || ns.StartsWith(MidLevelNamespace + ".", StringComparison.Ordinal)
+                       || type.Name.Contains("Mlir")
+                       || type.Name.Contains("MidLevel");
+            }
+            return false;
+        }
+
+        private static string NamespaceOf(INamedTypeSymbol type)
+        {
+            return type.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+        }
+
+        /// <summary>
+        /// Splits a PascalCase member name into words, so Subtract is
+        /// one word (legal) while Sub, CarryBranch, and RegisterMove
+        /// expose their forbidden words.
+        /// </summary>
+        private static IEnumerable<string> PascalCaseWords(string name)
+        {
+            int start = 0;
+            for (int i = 1; i < name.Length; i++)
+            {
+                bool boundary = char.IsUpper(name[i])
+                                && (!char.IsUpper(name[i - 1])
+                                    || (i + 1 < name.Length && char.IsLower(name[i + 1])));
+                if (!boundary)
+                    continue;
+                yield return name.Substring(start, i - start);
+                start = i;
+            }
+            yield return name.Substring(start);
+        }
+    }
+}

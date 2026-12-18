@@ -147,7 +147,7 @@ public class MlirOwnTypesSpecTests
             "begin\n" +
             "  case a of\n" +
             "    1: x := 10;\n" +
-            "    2: x := 20\n" +
+            "    2: x := 20;\n" +
             "  else\n" +
             "    x := 30\n" +
             "  end;\n" +
@@ -185,7 +185,7 @@ public class MlirOwnTypesSpecTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(streamKinds, Is.SubsetOf(mlirValues),
+            Assert.That(streamKinds.Distinct(), Is.SubsetOf(mlirValues),
                 "every instruction in an MLIR stream must be a defined MLIR kind");
             Assert.That(streamKinds.Intersect(llirValues), Is.Empty,
                 "an MLIR stream must not carry LLIR kind values");

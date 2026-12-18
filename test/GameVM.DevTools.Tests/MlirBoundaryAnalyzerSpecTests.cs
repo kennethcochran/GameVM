@@ -95,9 +95,9 @@ public class MlirBoundaryAnalyzerSpecTests
     public async Task MlirTransformerReferencingLlirKindIsFlagged()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
-            using GameVM.Compiler.Core.IR;
             namespace GameVM.Compiler.Core.IR.Transformers
             {
+                using GameVM.Compiler.Core.IR;
                 public sealed class HlirTreeToMlirTransformer
                 {
                     public LlirInstructionKind Borrowed() => LlirInstructionKind.Add;
@@ -115,9 +115,9 @@ public class MlirBoundaryAnalyzerSpecTests
     public async Task MidLevelOptimizerReferencingLlirKindIsFlagged()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
-            using GameVM.Compiler.Core.IR;
             namespace GameVM.Compiler.Optimizers.MidLevel
             {
+                using GameVM.Compiler.Core.IR;
                 public sealed class DefaultMidLevelOptimizer
                 {
                     public LlirInstructionKind Borrowed() => LlirInstructionKind.Add;
@@ -133,9 +133,9 @@ public class MlirBoundaryAnalyzerSpecTests
     public async Task CastFromMlirKindToLlirKindThroughByteIsFlagged()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
-            using GameVM.Compiler.Core.IR;
             namespace GameVM.Compiler.Core.IR.Transformers
             {
+                using GameVM.Compiler.Core.IR;
                 public sealed class HlirTreeToMlirTransformer
                 {
                     public LlirInstructionKind Convert() =>
@@ -156,9 +156,9 @@ public class MlirBoundaryAnalyzerSpecTests
     public async Task CastFromLlirKindToMlirKindThroughByteIsFlagged()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
-            using GameVM.Compiler.Core.IR;
             namespace GameVM.Compiler.Optimizers.MidLevel
             {
+                using GameVM.Compiler.Core.IR;
                 public sealed class DefaultMidLevelOptimizer
                 {
                     public MlirInstructionKind Convert() =>
@@ -201,9 +201,9 @@ public class MlirBoundaryAnalyzerSpecTests
     public async Task LoweringBoundaryMayReferenceAndCastBetweenBothVocabularies()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
-            using GameVM.Compiler.Core.IR;
             namespace GameVM.Compiler.Backend.Atari2600
             {
+                using GameVM.Compiler.Core.IR;
                 public sealed class MidToLowLevelTransformer
                 {
                     public LlirInstructionKind Lower(MlirInstructionKind kind) =>
@@ -248,9 +248,9 @@ public class MlirBoundaryAnalyzerSpecTests
     public async Task EncodingAndDecodingMlirsOwnKindByteIsAllowed()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
-            using GameVM.Compiler.Core.IR;
             namespace GameVM.Compiler.Core.IR.Transformers
             {
+                using GameVM.Compiler.Core.IR;
                 public sealed class HlirTreeToMlirTransformer
                 {
                     public byte Encode() => (byte)MlirInstructionKind.Add;
@@ -268,9 +268,9 @@ public class MlirBoundaryAnalyzerSpecTests
     public async Task LowLevelCodeReferencingLlirKindIsAllowed()
     {
         ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
-            using GameVM.Compiler.Core.IR;
             namespace GameVM.Compiler.Optimizers.LowLevel
             {
+                using GameVM.Compiler.Core.IR;
                 public sealed class DefaultLowLevelOptimizer
                 {
                     public LlirInstructionKind Own() => LlirInstructionKind.Add;

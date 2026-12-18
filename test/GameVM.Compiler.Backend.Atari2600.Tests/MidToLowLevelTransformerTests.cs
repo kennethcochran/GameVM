@@ -304,7 +304,7 @@ public class MidToLowLevelTransformerTests
         uint tmpOffset = _stringPool.Intern("__tmp_0");
 
         var mlir = BuildMlirSlab(
-            ((byte)LlirInstructionKind.Add, new uint[] { xOffset, oneOffset }),
+            ((byte)MlirInstructionKind.Add, new uint[] { xOffset, oneOffset }),
             ((byte)MlirInstructionKind.Assign, new uint[] { tmpOffset, 0 }),
             ((byte)MlirInstructionKind.Assign, new uint[] { paramOffset, tmpOffset }),
             ((byte)MlirInstructionKind.Call, new uint[] { functionId }));
@@ -587,7 +587,7 @@ public class MidToLowLevelTransformerTests
 
         var builder = new InstListBuilder();
         // Sub(x, 1) - kind 201 (Sub)
-        builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.None, 0, xOffset, oneOffset);
+        builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.None, 0, xOffset, oneOffset);
         // Assign(__tmp_0, 0) - temp declaration (should be skipped)
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
         // Assign(x, __tmp_0) - store accumulator result into x
@@ -655,7 +655,7 @@ public class MidToLowLevelTransformerTests
         uint tmpOffset = _stringPool.Intern("__tmp_0");
 
         var builder = new InstListBuilder();
-        builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
+        builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
         var mlir = builder.Build();
@@ -717,7 +717,7 @@ public class MidToLowLevelTransformerTests
         uint tmpOffset = _stringPool.Intern("__tmp_0");
 
         var builder = new InstListBuilder();
-        builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.None, 0, xOffset, yOffset);
+        builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.None, 0, xOffset, yOffset);
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
         var mlir = builder.Build();
@@ -758,7 +758,7 @@ public class MidToLowLevelTransformerTests
         uint yOffset = _stringPool.Intern("y");
 
         var builder = new InstListBuilder();
-        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, xOffset, yOffset);
+        builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 0, xOffset, yOffset);
         var mlir = builder.Build();
 
         var result = _transformer.TransformSlab(mlir, _stringPool);
@@ -795,7 +795,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, _stringPool.Intern("500"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -890,7 +890,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, _stringPool.Intern("500"));
-            builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.None, 0, xOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.None, 0, xOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, wOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1142,7 +1142,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, literalOffset);
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, literalOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, literalOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1209,7 +1209,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, literalOffset);
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, literalOffset, aOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, literalOffset, aOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1276,7 +1276,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("5"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1343,7 +1343,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("5"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("255"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("255"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1409,7 +1409,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("255"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, bOffset, _stringPool.Intern("1"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, bOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, bOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1480,7 +1480,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("0"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, bOffset, _stringPool.Intern("1"));
-            builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.None, 0, aOffset, bOffset);
+            builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.None, 0, aOffset, bOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1548,7 +1548,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("5"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("0"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("0"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1600,7 +1600,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("5"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("1"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("1"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1699,7 +1699,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, _stringPool.Intern("500"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, colubkOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1745,9 +1745,9 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, _stringPool.Intern("500"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmp0Offset, 0);
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, tmp0Offset, _stringPool.Intern("1"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, tmp0Offset, _stringPool.Intern("1"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmp1Offset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmp1Offset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, colubkOffset, tmp0Offset);
@@ -1847,7 +1847,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
-            builder.Add((byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, 0, xOffset);
+            builder.Add((byte)MlirInstructionKind.BitwiseNot, InstructionFlag.None, 0, xOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1933,8 +1933,8 @@ public class MidToLowLevelTransformerTests
             uint endOff = pool.Intern("L_end");
 
             var builder = new InstListBuilder();
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, xOff, zeroOff);
-            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 0);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 0, xOff, zeroOff);
+            builder.Add((byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None, 0);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 2, 2u);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOff);
             var mlir = builder.Build();
@@ -1990,7 +1990,7 @@ public class MidToLowLevelTransformerTests
             uint tmpOffset = _stringPool.Intern("__tmp_0");
 
             var mlir = BuildMlirSlab(
-                ((byte)LlirInstructionKind.Sub, new uint[] { zeroOffset, yOffset }),
+                ((byte)MlirInstructionKind.Subtract, new uint[] { zeroOffset, yOffset }),
                 ((byte)MlirInstructionKind.Assign, new uint[] { tmpOffset, 0 }),
                 ((byte)MlirInstructionKind.Assign, new uint[] { xOffset, tmpOffset }));
 
@@ -2049,7 +2049,7 @@ public class MidToLowLevelTransformerTests
             uint tmpOffset = _stringPool.Intern("__tmp_0");
 
             var builder = new InstListBuilder();
-            builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.WideResult, 0, zeroOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.WideResult, 0, zeroOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
             var mlir = builder.Build();
@@ -2112,7 +2112,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, zeroOffset);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, zeroOffset);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
@@ -2170,7 +2170,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, selectorOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, labelOffset);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, labelOffset);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, skipOffset);
@@ -2225,8 +2225,8 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, oneOffset);
-            builder.Add((byte)LlirInstructionKind.Bcs, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, oneOffset);
+            builder.Add((byte)MlirInstructionKind.BranchOnGreaterOrEqual, InstructionFlag.None, 1);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
@@ -2288,8 +2288,8 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, zeroOffset);
-            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, zeroOffset);
+            builder.Add((byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None, 1);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
@@ -2352,8 +2352,8 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, zeroOffset);
-            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, zeroOffset);
+            builder.Add((byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None, 1);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
@@ -2439,7 +2439,7 @@ public class MidToLowLevelTransformerTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
-                Assert.That(ex.Message, Does.Contain("0x08"));
+                Assert.That(ex.Message, Does.Contain($"0x{(byte)MlirInstructionKind.Variable:X2}"));
                 Assert.That(ex.Context["SlabIndex"], Is.Zero);
             }
         }

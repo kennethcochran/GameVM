@@ -266,18 +266,16 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// would silently drop the computation from the ROM.</summary>
         private static byte MapToLlirKind(byte kind, int instIdx)
         {
-            byte llirKind = kind switch
+            byte llirKind = (MlirInstructionKind)kind switch
             {
-                7 => (byte)LlirInstructionKind.Add,        // MlirInstructionKind.Add = 7
-                8 => (byte)LlirInstructionKind.Sub,        // MlirInstructionKind.Subtract = 8
-                9 => (byte)LlirInstructionKind.Multiply,   // MlirInstructionKind.Multiply = 9
-                10 => (byte)LlirInstructionKind.BitwiseAnd, // MlirInstructionKind.BitwiseAnd = 10
-                11 => (byte)LlirInstructionKind.BitwiseOr,  // MlirInstructionKind.BitwiseOr = 11
-                12 => (byte)LlirInstructionKind.BitwiseNot, // MlirInstructionKind.BitwiseNot = 12
-                13 => (byte)LlirInstructionKind.Cmp,        // MlirInstructionKind.Compare = 13
-                14 => (byte)LlirInstructionKind.Load,       // MlirInstructionKind.Constant = 14
-                15 => (byte)LlirInstructionKind.Nop,        // MlirInstructionKind.BranchOnEqual = 15 (consumed by lowering, not emitted as LLIR kind)
-                16 => (byte)LlirInstructionKind.Nop,        // MlirInstructionKind.BranchOnGreaterOrEqual = 16 (same)
+                MlirInstructionKind.Add => (byte)LlirInstructionKind.Add,
+                MlirInstructionKind.Subtract => (byte)LlirInstructionKind.Sub,
+                MlirInstructionKind.Multiply => (byte)LlirInstructionKind.Multiply,
+                MlirInstructionKind.BitwiseAnd => (byte)LlirInstructionKind.BitwiseAnd,
+                MlirInstructionKind.BitwiseOr => (byte)LlirInstructionKind.BitwiseOr,
+                MlirInstructionKind.BitwiseNot => (byte)LlirInstructionKind.BitwiseNot,
+                MlirInstructionKind.Compare => (byte)LlirInstructionKind.Cmp,
+                MlirInstructionKind.Constant => (byte)LlirInstructionKind.Load,
                 _ => (byte)LlirInstructionKind.Nop
             };
 
@@ -415,12 +413,12 @@ namespace GameVM.Compiler.Backend.Atari2600
             if (nextIdx < inputSlab.Count)
             {
                 byte nextKind = inputSlab.GetKind(nextIdx);
-                if (nextKind == (byte)LlirInstructionKind.Transition)
+                if (nextKind == (byte)MlirInstructionKind.BranchOnEqual)
                 {
                     hasTransition = true;
                     nextIdx++;
                 }
-                else if (nextKind == (byte)LlirInstructionKind.Bcs)
+                else if (nextKind == (byte)MlirInstructionKind.BranchOnGreaterOrEqual)
                 {
                     hasBcs = true;
                     nextIdx++;
@@ -1015,13 +1013,13 @@ namespace GameVM.Compiler.Backend.Atari2600
             for (int j = instIdx + 1; j < inputSlab.Count; j++)
             {
                 byte kind = inputSlab.GetKind(j);
-                if (kind != (byte)LlirInstructionKind.Add
-                    && kind != (byte)LlirInstructionKind.Sub
-                    && kind != (byte)LlirInstructionKind.Multiply
-                    && kind != (byte)LlirInstructionKind.BitwiseAnd
-                    && kind != (byte)LlirInstructionKind.BitwiseOr
-                    && kind != (byte)LlirInstructionKind.BitwiseNot
-                    && kind != (byte)LlirInstructionKind.Cmp
+                if (kind != (byte)MlirInstructionKind.Add
+                    && kind != (byte)MlirInstructionKind.Subtract
+                    && kind != (byte)MlirInstructionKind.Multiply
+                    && kind != (byte)MlirInstructionKind.BitwiseAnd
+                    && kind != (byte)MlirInstructionKind.BitwiseOr
+                    && kind != (byte)MlirInstructionKind.BitwiseNot
+                    && kind != (byte)MlirInstructionKind.Compare
                     && kind != (byte)MlirInstructionKind.Call)
                     continue;
                 ReadOnlySpan<uint> operands = inputSlab.GetOperands(j);
@@ -1072,14 +1070,14 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// The polarity of the branch at <paramref name="instIdx"/>: whether
         /// it can fall through, and which marker precedes it. Conditionality
         /// is the Conditional flag the transformer sets at emit time; the
-        /// marker only selects the 6502 conditional: a marker with value 15
-        /// (BranchOnEqual) inverts the branch (BEQ), a marker with value 16
-        /// (BranchOnGreaterOrEqual) sets the carry flag (BCS).
+        /// marker only selects the 6502 conditional: BranchOnEqual
+        /// inverts the branch (BEQ), BranchOnGreaterOrEqual branches
+        /// on carry set (BCS).
         /// </summary>
         private static (bool IsConditional, bool Invert, bool CarrySet) BranchPolarity(InstList inputSlab, int instIdx)
         {
-            bool invert = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == 15; // BranchOnEqual
-            bool carrySet = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == 16; // BranchOnGreaterOrEqual
+            bool invert = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)MlirInstructionKind.BranchOnEqual;
+            bool carrySet = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)MlirInstructionKind.BranchOnGreaterOrEqual;
             bool isConditional = ((InstructionFlag)inputSlab.GetFlags(instIdx)).HasFlag(InstructionFlag.Conditional);
             return (isConditional, invert, carrySet);
         }
@@ -1203,14 +1201,14 @@ namespace GameVM.Compiler.Backend.Atari2600
                         case (byte)MlirInstructionKind.Assign:
                             changed |= InferAssignWidth(operands, stringPool);
                             break;
-                        case (byte)LlirInstructionKind.Add:
-                        case (byte)LlirInstructionKind.Sub:
+                        case (byte)MlirInstructionKind.Add:
+                        case (byte)MlirInstructionKind.Subtract:
                             changed |= InferArithmeticWidth(inputSlab, i, operands, stringPool);
                             break;
-                        case (byte)LlirInstructionKind.Multiply:
-                        case (byte)LlirInstructionKind.BitwiseAnd:
-                        case (byte)LlirInstructionKind.BitwiseOr:
-                        case (byte)LlirInstructionKind.BitwiseNot:
+                        case (byte)MlirInstructionKind.Multiply:
+                        case (byte)MlirInstructionKind.BitwiseAnd:
+                        case (byte)MlirInstructionKind.BitwiseOr:
+                        case (byte)MlirInstructionKind.BitwiseNot:
                             changed |= InferResultTempWidth(inputSlab, i, 1, stringPool);
                             break;
                     }
@@ -1301,7 +1299,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         {
             (long leftMin, long leftMax) = OperandRange(operands[0], stringPool);
             (long rightMin, long rightMax) = OperandRange(operands[1], stringPool);
-            if (kind == (byte)LlirInstructionKind.Add)
+            if (kind == (byte)MlirInstructionKind.Add)
                 return leftMax + rightMax <= 255;
             return leftMin - rightMax >= 0 && leftMax - rightMin <= 255;
         }
