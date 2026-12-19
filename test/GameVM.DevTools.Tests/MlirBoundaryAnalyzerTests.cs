@@ -137,6 +137,26 @@ public class MlirBoundaryAnalyzerTests
             "MLIR's own kind-byte encoding stays allowed, parenthesized or not");
     }
 
+    [TestCase("enum @MlirInstructionKind { Load }")]
+    [TestCase("""enum MlirInstructionKind { L\u006fad }""")]
+    public async Task ForbiddenKindNameBehindVerbatimOrEscapedIdentifierIsFlagged(string declaration)
+    {
+        // A verbatim (@) enum name and a unicode-escaped member name
+        // denote the same identifiers as their plain spellings, so the
+        // low-level vocabulary check must read identifier values, not
+        // raw token text, or either spelling launders a forbidden
+        // kind name past it.
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync($$"""
+            namespace GameVM.Compiler.Core.IR
+            {
+                public {{declaration}}
+            }
+            """);
+
+        Assert.That(Gvm007(diagnostics), Is.Not.Empty,
+            "verbatim and escaped spellings of the MLIR kind enum and its members must not bypass the vocabulary check");
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string source)
     {
         SyntaxTree tree = CSharpSyntaxTree.ParseText(source);

@@ -148,12 +148,12 @@ namespace GameVM.Analyzers
         private static void AnalyzeEnumDeclaration(SyntaxNodeAnalysisContext context)
         {
             var declaration = (EnumDeclarationSyntax)context.Node;
-            if (declaration.Identifier.Text != "MlirInstructionKind")
+            if (declaration.Identifier.ValueText != "MlirInstructionKind")
                 return;
 
             foreach (EnumMemberDeclarationSyntax member in declaration.Members)
             {
-                string memberName = member.Identifier.Text;
+                string memberName = member.Identifier.ValueText;
                 foreach (string word in PascalCaseWords(memberName))
                 {
                     if (!ForbiddenKindWords.Contains(word))
