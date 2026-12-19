@@ -31,10 +31,10 @@ namespace GameVM.Analyzers
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public sealed class MlirBoundaryAnalyzer : DiagnosticAnalyzer
     {
-        private const string DiagnosticId = "GVM007";
-        private const string IrNamespace = "GameVM.Compiler.Core.IR";
-        private const string MidLevelNamespace = "GameVM.Compiler.Optimizers.MidLevel";
-        private const string BackendNamespacePrefix = "GameVM.Compiler.Backend.";
+        private const string DIAGNOSTIC_ID = "GVM007";
+        private const string IR_NAMESPACE = "GameVM.Compiler.Core.IR";
+        private const string MID_LEVEL_NAMESPACE = "GameVM.Compiler.Optimizers.MidLevel";
+        private const string BACKEND_NAMESPACE_PREFIX = "GameVM.Compiler.Backend.";
 
         private static readonly HashSet<string> ForbiddenKindWords = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -43,7 +43,7 @@ namespace GameVM.Analyzers
         };
 
         private static readonly DiagnosticDescriptor Rule = new DiagnosticDescriptor(
-            id: DiagnosticId,
+            id: DIAGNOSTIC_ID,
             title: "MLIR code must not borrow LLIR vocabulary",
             messageFormat: "MLIR boundary violated: {0}",
             category: "Design",
@@ -170,13 +170,13 @@ namespace GameVM.Analyzers
         private static bool IsLlirType(INamedTypeSymbol type)
         {
             return type.Name.StartsWith("Llir", StringComparison.Ordinal)
-                   && NamespaceOf(type) == IrNamespace;
+                   && NamespaceOf(type) == IR_NAMESPACE;
         }
 
         private static bool IsKindEnum(INamedTypeSymbol? type)
         {
             return type != null
-                   && NamespaceOf(type) == IrNamespace
+                   && NamespaceOf(type) == IR_NAMESPACE
                    && (type.Name == "MlirInstructionKind" || type.Name == "LlirInstructionKind");
         }
 
@@ -198,11 +198,11 @@ namespace GameVM.Analyzers
 
                 string ns = NamespaceOf(type);
                 if (type.Name.EndsWith("MidToLowLevelTransformer", StringComparison.Ordinal)
-                    && ns.StartsWith(BackendNamespacePrefix, StringComparison.Ordinal))
+                    && ns.StartsWith(BACKEND_NAMESPACE_PREFIX, StringComparison.Ordinal))
                     return false;
 
-                return ns == MidLevelNamespace
-                       || ns.StartsWith(MidLevelNamespace + ".", StringComparison.Ordinal)
+                return ns == MID_LEVEL_NAMESPACE
+                       || ns.StartsWith(MID_LEVEL_NAMESPACE + ".", StringComparison.Ordinal)
                        || type.Name.Contains("Mlir")
                        || type.Name.Contains("MidLevel");
             }
