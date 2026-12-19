@@ -139,10 +139,24 @@ public class CodegenPinsTests
     }
 
     [Test]
+    public void Compile_BitwiseAnd_UsesAndInstruction()
+    {
+        var rom = Compile("program BitwiseOps;\nvar x, y, z: Integer;\nbegin\n  y := 12;\n  z := 10;\n  x := y and z;\n  x := y or z;\n  x := not y;\nend.");
+        AssertContainsSequence(rom, "a5 82 25 83 85 80"); // x takes two slots: not y is a 16-bit complement
+    }
+
+    [Test]
     public void Compile_BitwiseOr_UsesOraInstruction()
     {
         var rom = Compile("program BitwiseOps;\nvar x, y, z: Integer;\nbegin\n  y := 12;\n  z := 10;\n  x := y and z;\n  x := y or z;\n  x := not y;\nend.");
         AssertContainsSequence(rom, "a5 82 05 83 85 80"); // x takes two slots: not y is a 16-bit complement
+    }
+
+    [Test]
+    public void Compile_BitwiseNot_UsesEorInstruction()
+    {
+        var rom = Compile("program BitwiseOps;\nvar x, y, z: Integer;\nbegin\n  y := 12;\n  z := 10;\n  x := y and z;\n  x := y or z;\n  x := not y;\nend.");
+        AssertContainsSequence(rom, "a5 82 49 ff 85 80"); // x takes two slots: not y is a 16-bit complement
     }
 
     [Test]

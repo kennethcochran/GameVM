@@ -153,14 +153,15 @@ Feature: Atari 2600 Backend
     When I compile the program
     And I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
-    # x ends as not y = not 12 = 243, so zero-page $80 must hold $F3
+    # x ends as not y = not 12 = $FFF3, so its low byte at $80 must hold $F3
+    # (x takes two slots for the 16-bit complement, so y is at $82 and z at $83)
     And MAME execution output should contain "$80: F3"
-    # y and z (12 and 10 = 8) must use the 6502 AND: LDA $81; AND $82; STA $80
+    # y and z (12 and 10 = 8) must use the 6502 AND: LDA $82; AND $83; STA $80
     # (never the comparison path, which would store 1)
-    And the output binary should contain the hex sequence "a5 81 25 82 85 80"
-    # not y (not 12 = 243) must complement with EOR #$FF: LDA $81; EOR #$FF; STA $80
+    And the output binary should contain the hex sequence "a5 82 25 83 85 80"
+    # not y must complement with EOR #$FF: LDA $82; EOR #$FF; STA $80
     # (never dropped — today the whole statement vanishes silently)
-    And the output binary should contain the hex sequence "a5 81 49 ff 85 80"
+    And the output binary should contain the hex sequence "a5 82 49 ff 85 80"
 
   Scenario: And, or, and not used as branch conditions are evaluated before branching
     Given the following Pascal program:
