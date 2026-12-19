@@ -685,7 +685,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                 string directTempName = stringPool.Resolve(nextOps[1]);
                 if (!directTempName.StartsWith(TempPrefix, StringComparison.Ordinal))
                     return NewWideTemp();
-                if (TempIsReadByLaterOperation(inputSlab, nextIdx, nextOps[1]))
+                if (TempIsReadByLaterOperation(inputSlab, nextIdx, nextOps[1], skipForwardingAssign: false))
                     return directTempName;
                 consumed.Add(nextIdx);
                 return stringPool.Resolve(nextOps[0]);
@@ -1160,17 +1160,32 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// <summary>
         /// Whether a later MLIR instruction reads <paramref name="tempSlot"/>
         /// as an operand of an arithmetic/compare op (Add/Sub/Multiply/Cmp),
-        /// a bitwise op (BitwiseAnd/BitwiseOr/BitwiseNot), or a Call argument.
-        /// Such a read loads the temp from its zero-page address, so the temp
-        /// must be stored to memory when it is assigned. A temp consumed only
-        /// by the Assign that stores it into its real target reads the
-        /// accumulator directly and needs no store.
+        /// a bitwise op (BitwiseAnd/BitwiseOr/BitwiseNot), a Call argument,
+        /// or an Assign source. Such a read loads the temp from its
+        /// zero-page address, so the temp must be stored to memory when it
+        /// is assigned. The first Assign reading the temp is the forwarding
+        /// assignment into its real target, which reads the accumulator
+        /// directly and needs no store; it is skipped unless the caller
+        /// already stands on it (<paramref name="skipForwardingAssign"/>
+        /// false), in which case every later Assign read counts.
         /// </summary>
-        private static bool TempIsReadByLaterOperation(InstList inputSlab, int instIdx, uint tempSlot)
+        private static bool TempIsReadByLaterOperation(InstList inputSlab, int instIdx, uint tempSlot, bool skipForwardingAssign = true)
         {
+            bool forwardingSkipped = !skipForwardingAssign;
             for (int j = instIdx + 1; j < inputSlab.Count; j++)
             {
                 byte kind = inputSlab.GetKind(j);
+                if (kind == (byte)MlirInstructionKind.Assign)
+                {
+                    ReadOnlySpan<uint> assignOps = inputSlab.GetOperands(j);
+                    if (assignOps.Length >= 2 && assignOps[1] == tempSlot)
+                    {
+                        if (forwardingSkipped)
+                            return true;
+                        forwardingSkipped = true;
+                    }
+                    continue;
+                }
                 if (kind != (byte)MlirInstructionKind.Add
                     && kind != (byte)MlirInstructionKind.Subtract
                     && kind != (byte)MlirInstructionKind.Multiply

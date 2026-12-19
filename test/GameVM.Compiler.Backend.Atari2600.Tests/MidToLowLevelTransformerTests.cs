@@ -1869,6 +1869,36 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
+        public void WideResultTemp_LaterAssignReadsIt_KeepsTempSlots()
+        {
+            // a := 300; b := 2; x := a * b; y := __tmp_0 (hand-built
+            // MLIR, direct shape). The second Assign reads the wide
+            // result temp, so the product must live in the temp's own
+            // slots; storing straight into x leaves y copying
+            // unwritten temp slots.
+            uint aOffset = _stringPool.Intern("a");
+            uint bOffset = _stringPool.Intern("b");
+            uint xOffset = _stringPool.Intern("x");
+            uint yOffset = _stringPool.Intern("y");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, bOffset, _stringPool.Intern("2"));
+            builder.Add((byte)MlirInstructionKind.Multiply, InstructionFlag.None, 0, aOffset, bOffset);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            // a (2) + b (1) + wide Multiply (1) + copy to x (4) +
+            // copy to y (4).
+            Assert.That(result.Count, Is.EqualTo(12),
+                "the product stays in the temp and both Assigns copy both bytes");
+        }
+
+        [Test]
         public void WideMultiply_WideOperand_EmitsSixteenBitMultiplyStoringBothBytes()
         {
             // a := 300; b := 2; x := a * b. The product is 600, which
