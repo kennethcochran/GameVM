@@ -1899,6 +1899,60 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
+        public void DirectAddResult_InferredWide_EmitsWideAdd()
+        {
+            // a := 6; Add(a, 1); Assign(z, __tmp_0) — direct shape, no
+            // Assign(tmp, 0) marker. Inference marks the result temp
+            // wide (a can hold 255, so the sum can carry), so emission
+            // must take the wide path too; the narrow path leaves z's
+            // high slot copying an unwritten temp slot.
+            uint aOffset = _stringPool.Intern("a");
+            uint zOffset = _stringPool.Intern("z");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("6"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("1"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            // Assign a, then Load/Add/Store per byte into z.
+            Assert.That(result.Count, Is.EqualTo(7),
+                "the direct-form result temp's inferred width drives wide emission");
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.Store),
+                "the high byte of the sum is stored, not dropped");
+            bool carryInAdd = false;
+            for (int i = 0; i < result.Count; i++)
+                carryInAdd |= result.GetKind(i) == (byte)LlirInstructionKind.Add
+                    && ((InstructionFlag)result.GetFlags(i)).HasFlag(InstructionFlag.CarryIn);
+            Assert.That(carryInAdd, Is.True,
+                "the high pair consumes the low pair's carry");
+        }
+
+        [Test]
+        public void DirectAddResult_ProvablyFitsInByte_StaysNarrow()
+        {
+            // a := 6; Add(a, 0); Assign(z, __tmp_0). The sum provably
+            // fits in one byte, so the narrow lowering is exact.
+            uint aOffset = _stringPool.Intern("a");
+            uint zOffset = _stringPool.Intern("z");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("6"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("0"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            Assert.That(result.Count, Is.EqualTo(4),
+                "Assign a, Load a, Add 0, Store z — one slot throughout");
+        }
+
+        [Test]
         public void WideMultiply_WideOperand_EmitsSixteenBitMultiplyStoringBothBytes()
         {
             // a := 300; b := 2; x := a * b. The product is 600, which

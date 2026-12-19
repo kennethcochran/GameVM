@@ -561,7 +561,8 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// <summary>
         /// Width recorded for the op result temp at
         /// <paramref name="instIdx"/> (the temp named by the following
-        /// Assign(tmp, 0); 1 when there is none). The emit path must
+        /// marker Assign, or by the direct Assign shape inference also
+        /// records; 1 when there is none). The emit path must
         /// agree with inference on the RESULT's width, not only the
         /// operands': a result that cannot provably fit in one byte
         /// records width 2 with one-byte operands, and lowering it
@@ -576,10 +577,14 @@ namespace GameVM.Compiler.Backend.Atari2600
                 return 1;
 
             ReadOnlySpan<uint> nextOps = inputSlab.GetOperands(nextIdx);
-            if (nextOps.Length < 2 || nextOps[1] != 0)
+            if (nextOps.Length < 2)
                 return 1;
 
-            string tempName = stringPool.Resolve(nextOps[0]);
+            // Marker shape: temp is the target. Direct shape: temp
+            // is the source. Inference records both; emission must
+            // read both or a direct wide result lowers narrow.
+            uint tempSlot = nextOps[1] == 0 ? nextOps[0] : nextOps[1];
+            string tempName = stringPool.Resolve(tempSlot);
             if (tempName.StartsWith(TempPrefix, StringComparison.Ordinal)
                 && _variableWidths.TryGetValue(tempName, out int width))
                 return width;
