@@ -402,9 +402,10 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// <summary>Lowers a 16-bit Cmp as two byte compares feeding the
         /// following conditional branch. The Cmp is wide only when the
         /// branch group follows it directly — Cmp, then an optional
-        /// Transition/Bcs marker, then the Branch — because only the
-        /// branch reads the flags: a Cmp in expression position (followed
-        /// by Assign(tmp, 1)) has no flag consumer, so it stays narrow.
+        /// Transition/Bcs marker, then a Conditional Branch — because
+        /// only the branch reads the flags: a Cmp in expression
+        /// position (followed by Assign(tmp, 1)) has no flag consumer,
+        /// so it stays narrow.
         /// Returns false when the group does not follow, and the caller
         /// falls back to the narrow lowering. The marker selects the
         /// shape, and the branch fires exactly when the condition is
@@ -449,6 +450,19 @@ namespace GameVM.Compiler.Backend.Atari2600
 
             if (nextIdx >= inputSlab.Count
                 || (MlirInstructionKind)inputSlab.GetKind(nextIdx) != MlirInstructionKind.Branch)
+                return false;
+
+            // An unflagged Branch is an unconditional jump, not this
+            // compare's branch group: its target is reached regardless
+            // of the compared bytes, so the compare result has no
+            // consumer, and a polarity marker does not make it
+            // conditional. Claiming it here would reach the target
+            // only when a compared byte differs and fall through when
+            // both are equal. Returning false leaves the marker to be
+            // elided and the Branch to ProcessBranch, which emits the
+            // Jump; the narrow compare's flags go unread.
+            if (!((InstructionFlag)inputSlab.GetFlags(nextIdx))
+                    .HasFlag(InstructionFlag.Conditional))
                 return false;
 
             ReadOnlySpan<uint> branchOperands = inputSlab.GetOperands(nextIdx);

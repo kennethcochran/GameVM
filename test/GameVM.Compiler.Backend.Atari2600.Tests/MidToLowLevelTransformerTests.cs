@@ -2670,6 +2670,64 @@ public class MidToLowLevelTransformerTests
             }
         }
 
+        [TestCase("none")]
+        [TestCase("equal")]
+        [TestCase("greaterOrEqual")]
+        public void Transform_WideCompareFollowedByUnconditionalBranch_EmitsJump(string marker)
+        {
+            // Regression: a wide Compare followed by a Branch WITHOUT the
+            // Conditional flag is an unconditional jump whose target is
+            // reached regardless of the compared bytes — the compare
+            // result has no consumer. The wide-compare lowering must not
+            // claim that Branch as its conditional branch group: with
+            // both bytes equal (x = 256 compared against 256) its
+            // branch-when-differ pairs would fall through into the
+            // Assign(y, 1) the jump was meant to skip. A polarity marker
+            // between the Compare and the Branch selects only which
+            // conditional a Conditional branch would use; it does not
+            // make an unflagged Branch conditional.
+            // MLIR: Assign(x, 256); Cmp(x, 256); [marker]; Branch(L_end)
+            //       unconditional; Assign(y, 1); Label(L_end).
+            uint xOffset = _stringPool.Intern("x");
+            uint wideOffset = _stringPool.Intern("256");
+            uint yOffset = _stringPool.Intern("y");
+            uint oneOffset = _stringPool.Intern("1");
+            uint endOffset = _stringPool.Intern("L_end");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, wideOffset);
+            if (marker == "equal")
+                builder.Add((byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None, 1);
+            else if (marker == "greaterOrEqual")
+                builder.Add((byte)MlirInstructionKind.BranchOnGreaterOrEqual, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 1, 2u);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            var kinds = new List<byte>();
+            for (int i = 0; i < result.Count; i++)
+                kinds.Add(result.GetKind(i));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(kinds, Does.Not.Contain((byte)LlirInstructionKind.Branch),
+                    "No conditional branch may decide whether the unconditional jump is taken");
+                Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Jump),
+                    "The unflagged Branch lowers to an unconditional Jump");
+                Assert.That(result.GetOperands(4)[0], Is.EqualTo(endOffset),
+                    "The Jump targets L_end, skipping the fall-through Assign");
+                Assert.That(result.GetKind(5), Is.EqualTo((byte)LlirInstructionKind.Assign),
+                    "The skipped Assign stays after the Jump");
+                Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.Label));
+                Assert.That(result.GetOperands(6)[0], Is.EqualTo(endOffset));
+                Assert.That(result.Count, Is.EqualTo(7));
+            }
+        }
+
         #endregion
 
         #region Fail-Loud Tests (Slice 1, L1)
