@@ -90,9 +90,14 @@ DOTNET_ROOT=$HOME/dotnet PATH=$HOME/.dotnet/tools:$HOME/dotnet:$PATH \
 environment.)
 
 **Never suppress a diagnostic to appease the compiler.** No `#pragma warning
-disable`, no `[SuppressMessage]`, no `.editorconfig` severity overrides — the
-only exception is ANTLR-generated code under `src/*/ANTLR/`. If the build
-fails, fix the code; the nudge report names the exact dodges to avoid.
+disable`, no `[SuppressMessage]`, no `.editorconfig` severity overrides — with
+two exceptions: ANTLR-generated code under `src/*/ANTLR/`, and a tightly
+scoped `#pragma warning disable S1135` / `#pragma warning restore S1135` pair
+wrapped around a single TODO comment that names the slice that owns removing
+it, permitted only until that slice lands (the MLIR-transition TODOs, for
+example, until that transition completes). An unscoped or unnamed S1135
+suppression is not permitted. If the build fails, fix the code; the nudge
+report names the exact dodges to avoid.
 
 ### Code Organization
 - **Core compiler logic**: `GameVM.Compiler.Core` namespace
@@ -165,7 +170,7 @@ Documentation for platforms is in `/docs/platforms/specs/`.
 - Maintain clear separation of concerns
 - Avoid deep nesting
 - Write testable code with dependency injection
-- **All warnings are treated as errors** - including SonarQube warnings and Roslyn analyzer warnings. Do not ignore or suppress warnings; fix the root cause instead.
+- **All warnings are treated as errors** - including SonarQube warnings and Roslyn analyzer warnings. Do not ignore or suppress warnings; fix the root cause instead. (The ANTLR and scoped-S1135 exceptions above are the only ones.)
 
 ## Contributing
 See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed contribution guidelines including:
