@@ -1238,28 +1238,30 @@ public class PascalProcedureRomTests
 
         // Setup stays intact, and pins the addresses the op sequences
         // below rely on: variables allocate from $80 in declaration order
-        // (x = $80, y = $81, z = $82).
-        int yStore = IndexOfSequence(rom, bodyStart, 0xA9, 0x0C, 0x85, 0x81);
+        // (x = $80/$81 — not y is a 16-bit complement, so x takes
+        // two slots — y = $82, z = $83).
+        int yStore = IndexOfSequence(rom, bodyStart, 0xA9, 0x0C, 0x85, 0x82);
         Assert.That(yStore, Is.GreaterThanOrEqualTo(0),
-            "the ROM must contain y := 12 (LDA #12; STA $81)");
-        int zStore = IndexOfSequence(rom, yStore + 4, 0xA9, 0x0A, 0x85, 0x82);
+            "the ROM must contain y := 12 (LDA #12; STA $82)");
+        int zStore = IndexOfSequence(rom, yStore + 4, 0xA9, 0x0A, 0x85, 0x83);
         Assert.That(zStore, Is.GreaterThanOrEqualTo(0),
-            "the ROM must contain z := 10 (LDA #10; STA $82)");
+            "the ROM must contain z := 10 (LDA #10; STA $83)");
 
-        // y and z (12 and 10 = 8): LDA $81; AND $82; STA $80.
-        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x81, 0x25, 0x82, 0x85, 0x80),
+        // y and z (12 and 10 = 8): LDA $82; AND $83; STA $80.
+        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x82, 0x25, 0x83, 0x85, 0x80),
             Is.GreaterThanOrEqualTo(0),
-            "x := y and z must use the 6502 AND (LDA $81; AND $82; STA $80), not the comparison path");
+            "x := y and z must use the 6502 AND (LDA $82; AND $83; STA $80), not the comparison path");
 
-        // y or z (12 or 10 = 14): LDA $81; ORA $82; STA $80.
-        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x81, 0x05, 0x82, 0x85, 0x80),
+        // y or z (12 or 10 = 14): LDA $82; ORA $83; STA $80.
+        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x82, 0x05, 0x83, 0x85, 0x80),
             Is.GreaterThanOrEqualTo(0),
-            "x := y or z must use the 6502 ORA (LDA $81; ORA $82; STA $80), not the comparison path");
+            "x := y or z must use the 6502 ORA (LDA $82; ORA $83; STA $80), not the comparison path");
 
-        // not y (not 12 = 243): LDA $81; EOR #$FF; STA $80.
-        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x81, 0x49, 0xFF, 0x85, 0x80),
+        // not y (not 12 = $FFF3): LDA $82; EOR #$FF; STA $80, then the
+        // high byte LDA #0; EOR #$FF; STA $81.
+        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x82, 0x49, 0xFF, 0x85, 0x80, 0xA9, 0x00, 0x49, 0xFF, 0x85, 0x81),
             Is.GreaterThanOrEqualTo(0),
-            "x := not y must complement with EOR #$FF (LDA $81; EOR #$FF; STA $80) — the statement must not be dropped");
+            "x := not y must complement both bytes with EOR #$FF — the statement must not be dropped");
 
         // Literal operands must fold to their bitwise values, not to 0.
         Assert.That(IndexOfSequence(rom, zStore + 4, 0xA9, 0x08, 0x85, 0x80),
@@ -1268,13 +1270,13 @@ public class PascalProcedureRomTests
         Assert.That(IndexOfSequence(rom, zStore + 4, 0xA9, 0x0E, 0x85, 0x80),
             Is.GreaterThanOrEqualTo(0),
             "x := 12 or 10 must fold to 14 (LDA #14; STA $80), not to 0");
-        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA9, 0xF3, 0x85, 0x80),
+        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA9, 0xF3, 0x85, 0x80, 0xA9, 0xFF, 0x85, 0x81),
             Is.GreaterThanOrEqualTo(0),
-            "x := not 12 must fold to 243 (LDA #243; STA $80) — the statement must not be dropped");
+            "x := not 12 must fold to $FFF3 (LDA #$F3; STA $80; LDA #$FF; STA $81) — the statement must not be dropped");
 
-        // The comparison path must be gone: no CMP $82 anywhere in the
+        // The comparison path must be gone: no CMP $83 anywhere in the
         // program body (the program contains no comparison).
-        Assert.That(ContainsSequence(rom, 0xC5, 0x82), Is.False,
+        Assert.That(ContainsSequence(rom, 0xC5, 0x83), Is.False,
             "`and`/`or` must not lower through a CMP — there is no comparison in this program");
     }
 

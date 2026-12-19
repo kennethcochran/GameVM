@@ -1953,6 +1953,34 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
+        public void BitwiseNotOfNarrowVariable_ComplementsFullIntegerWidth()
+        {
+            // a := 12; y := not a. Integer values are 16-bit, so the
+            // complement is $FFF3, not $00F3: narrowing to the
+            // operand's slot width makes the result depend on whether
+            // some later assignment widens a for the whole slab.
+            uint aOffset = _stringPool.Intern("a");
+            uint yOffset = _stringPool.Intern("y");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("12"));
+            builder.Add((byte)MlirInstructionKind.BitwiseNot, InstructionFlag.None, 0, aOffset);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            // Assign a, then Load + BitwiseNot + Store per byte into
+            // y's two slots (a's missing high byte complements 0).
+            Assert.That(result.Count, Is.EqualTo(7),
+                "both bytes of the complement are stored");
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.Store),
+                "the high complement byte is stored, not left zero");
+        }
+
+        [Test]
         public void WideMultiply_WideOperand_EmitsSixteenBitMultiplyStoringBothBytes()
         {
             // a := 300; b := 2; x := a * b. The product is 600, which

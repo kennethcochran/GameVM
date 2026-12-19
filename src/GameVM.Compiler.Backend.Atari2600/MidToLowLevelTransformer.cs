@@ -1515,15 +1515,17 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// bounds (see OperandRange), mirroring the Add/Sub rule — a
         /// result that cannot provably fit takes two slots, because
         /// the narrow lowering would silently drop its high byte.
-        /// BitwiseNot takes its operand's width: complementing a wide
-        /// value is a 16-bit complement, complementing a narrow one
-        /// stays the established 8-bit complement. Shared by width
-        /// inference and the emit paths so the two cannot disagree.
+        /// BitwiseNot is always a 16-bit complement: integer values
+        /// are 16-bit, so complementing a one-slot operand still
+        /// produces a high byte (not 12 is $FFF3, not $00F3), and
+        /// narrowing to slot width would make the result depend on
+        /// whether a later assignment widens the operand. Shared by
+        /// width inference and the emit paths so they cannot disagree.
         /// </summary>
         private int ResultWidth(byte llirKind, ReadOnlySpan<uint> operands, StringPool stringPool)
         {
             if (llirKind == (byte)LlirInstructionKind.BitwiseNot)
-                return operands.Length >= 1 ? InferOperandWidth(operands[0], stringPool) : 1;
+                return 2;
             if (operands.Length < 2)
                 return 1;
 
