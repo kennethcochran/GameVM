@@ -101,7 +101,7 @@ int InstList.GetOperandOffset(int instIdx, int operandIdx); // absolute index in
 
 The HLIR stage is an AoS tree (`HlirTree`, `HlirNodeKind`). The AST stage (`AstTree`) is frontend-internal — not exposed across the `ILanguageFrontend` boundary. The MLIR and LLIR stages reuse the `InstList` SoA slab with `MlirInstructionKind` and `LlirInstructionKind` tag bytes respectively:
 
-MLIR kinds are MLIR's own semantic vocabulary (issue #86): no MLIR kind value equals an LLIR kind value, so an MLIR stream cannot carry an LLIR kind byte the backend passes through by coincidence. The `MlirBoundaryAnalyzer` (GVM007) flags MLIR code referencing LLIR types, casting between the kind enums, or naming MLIR kinds with low-level vocabulary; the `MidToLowLevelTransformer` lowering boundary is the one place both vocabularies meet.
+MLIR kinds are MLIR's own semantic vocabulary (issue #86): no emitted MLIR kind value equals an LLIR kind value, so an MLIR stream cannot carry an LLIR kind byte the backend passes through by coincidence. The one exception is the `Unknown` sentinel, which is byte `0` in both enums — it is not an instruction either stage may emit, so it sits outside the non-overlap invariant. The `MlirBoundaryAnalyzer` (GVM007) flags MLIR code referencing LLIR types, casting between the kind enums, or naming MLIR kinds with low-level vocabulary; the `MidToLowLevelTransformer` lowering boundary is the one place both vocabularies meet.
 
 | Kind (`MlirInstructionKind`) | Byte | Operands | Meaning |
 |---|---|---|---|
@@ -109,7 +109,7 @@ MLIR kinds are MLIR's own semantic vocabulary (issue #86): no MLIR kind value eq
 | `Label` | 2 | `[labelSlot]` | function entry / control-flow label |
 | `Branch` | 3 | `[targetBlockId]` | conditional / unconditional branch to a basic block by stable Block ID |
 | `Assign` | 4 | `[targetSlot, valueSlot]` | data movement (slot / pool-offset operands) |
-| `Call` | 5 | — | function call |
+| `Call` | 5 | `[calleeSlot]` | function call; argument values are assigned to the callee's parameter slots before the `Call`, never carried as its operands |
 | `Output` | 6 | `[0=write / 1=writeln]` | built-in output; backends without a console reject it loudly |
 | `Add` / `Subtract` / `Multiply` | 7 / 8 / 9 | `[leftSlot, rightSlot]` | arithmetic on values |
 | `BitwiseAnd` / `BitwiseOr` / `BitwiseNot` | 10 / 11 / 12 | `[leftSlot, rightSlot]` / `[operandSlot]` | bitwise operations on values |
