@@ -157,6 +157,24 @@ public class MlirBoundaryAnalyzerTests
             "verbatim and escaped spellings of the MLIR kind enum and its members must not bypass the vocabulary check");
     }
 
+    [Test]
+    public async Task SameNamedEnumOutsideIrNamespaceIsNotFlagged()
+    {
+        // Identification is by fully qualified name: an enum that merely
+        // shares the MlirInstructionKind name outside
+        // GameVM.Compiler.Core.IR is not the MLIR kind enum, so its
+        // members are not subject to the low-level vocabulary check.
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync("""
+            namespace Somewhere.Else
+            {
+                public enum MlirInstructionKind { Load }
+            }
+            """);
+
+        Assert.That(Gvm007(diagnostics), Is.Empty,
+            "a same-named enum outside the IR namespace must not be flagged");
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string source)
     {
         SyntaxTree tree = CSharpSyntaxTree.ParseText(source);

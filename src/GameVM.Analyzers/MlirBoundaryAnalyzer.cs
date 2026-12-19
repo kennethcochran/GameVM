@@ -148,7 +148,11 @@ namespace GameVM.Analyzers
         private static void AnalyzeEnumDeclaration(SyntaxNodeAnalysisContext context)
         {
             var declaration = (EnumDeclarationSyntax)context.Node;
-            if (declaration.Identifier.ValueText != "MlirInstructionKind")
+            // Identification is by fully qualified name: a same-named
+            // enum outside the IR namespace is not the MLIR kind enum.
+            if (declaration.Identifier.ValueText != "MlirInstructionKind"
+                || context.SemanticModel.GetDeclaredSymbol(declaration, context.CancellationToken) is not INamedTypeSymbol symbol
+                || !IsKindEnum(symbol))
                 return;
 
             foreach (EnumMemberDeclarationSyntax member in declaration.Members)
