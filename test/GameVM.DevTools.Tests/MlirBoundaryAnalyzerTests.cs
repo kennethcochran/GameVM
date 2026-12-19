@@ -175,6 +175,31 @@ public class MlirBoundaryAnalyzerTests
             "a same-named enum outside the IR namespace must not be flagged");
     }
 
+    [Test]
+    public async Task NestedMlirHelperInsideLoweringBoundaryIsNotFlagged()
+    {
+        // The lowering-boundary exemption covers every enclosing
+        // type: a nested helper whose own name contains Mlir, inside
+        // a backend MidToLowLevelTransformer, is at the boundary
+        // where both vocabularies may meet.
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
+            namespace GameVM.Compiler.Backend.Atari2600
+            {
+                using GameVM.Compiler.Core.IR;
+                public sealed class MidToLowLevelTransformer
+                {
+                    private sealed class MlirHelper
+                    {
+                        public LlirInstructionKind Convert() => LlirInstructionKind.Add;
+                    }
+                }
+            }
+            """);
+
+        Assert.That(Gvm007(diagnostics), Is.Empty,
+            "a nested helper inside the lowering boundary must not be flagged");
+    }
+
     private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string source)
     {
         SyntaxTree tree = CSharpSyntaxTree.ParseText(source);

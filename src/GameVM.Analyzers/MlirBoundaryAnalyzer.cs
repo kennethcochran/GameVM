@@ -192,6 +192,7 @@ namespace GameVM.Analyzers
         /// </summary>
         private static bool IsInMlirCode(SyntaxNodeAnalysisContext context, SyntaxNode node)
         {
+            bool inMlir = false;
             for (SyntaxNode? current = node.Parent; current != null; current = current.Parent)
             {
                 if (current is not BaseTypeDeclarationSyntax typeDeclaration)
@@ -205,12 +206,12 @@ namespace GameVM.Analyzers
                     && ns.StartsWith(BACKEND_NAMESPACE_PREFIX, StringComparison.Ordinal))
                     return false;
 
-                return ns == MID_LEVEL_NAMESPACE
-                       || ns.StartsWith(MID_LEVEL_NAMESPACE + ".", StringComparison.Ordinal)
-                       || type.Name.Contains("Mlir")
-                       || type.Name.Contains("MidLevel");
+                inMlir |= ns == MID_LEVEL_NAMESPACE
+                          || ns.StartsWith(MID_LEVEL_NAMESPACE + ".", StringComparison.Ordinal)
+                          || type.Name.Contains("Mlir")
+                          || type.Name.Contains("MidLevel");
             }
-            return false;
+            return inMlir;
         }
 
         private static string NamespaceOf(INamedTypeSymbol type)
