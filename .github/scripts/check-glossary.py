@@ -28,12 +28,18 @@ def _is_table_separator(stripped):
 
 
 def _strip_atx_closing(text):
-    """Remove an optional ATX closing sequence (hashes after space/tab)."""
-    stripped = text.rstrip(" \t")
+    """Remove an optional ATX closing sequence (hashes after space/tab).
+
+    A closing-only sequence (`### ###`) is an empty heading, so text
+    that is nothing but hashes normalizes to empty; hashes attached
+    to literal text (`C#`) are kept."""
+    stripped = text.strip()
+    if stripped and not stripped.strip("#"):
+        return ""
     head = stripped.rstrip("#")
     if head != stripped and head and head[-1] in " \t":
         return head.strip()
-    return text.strip()
+    return stripped
 
 
 def _heading_problem(number, level, text, state):
@@ -87,11 +93,23 @@ def _line_heading_problem(number, stripped, paragraph, state):
     return None
 
 
+_LIST_ITEM = re.compile(r"^(?:[-*+]|\d{1,9}[.)])[ \t]+\S")
+
+
 def _unquote(stripped):
-    """The line with blockquote markers removed: quoted markup counts."""
+    """(line, container): blockquote markers removed, container kept.
+
+    Quoted markup counts, but the container is part of the meaning:
+    a Setext underline only underlines a paragraph in the same
+    container. `> A definition.` followed by `---` is a blockquote
+    then a thematic break, not a heading; `> Architecture` followed
+    by `> ---` is a heading inside the quote. A list item is its
+    own container likewise."""
+    depth = 0
     while stripped.startswith(">"):
+        depth += 1
         stripped = stripped[1:].strip()
-    return stripped
+    return stripped, (depth, bool(_LIST_ITEM.match(stripped)))
 
 
 def check_lines(lines):
@@ -99,16 +117,23 @@ def check_lines(lines):
     problems = []
     state = {"title": False, "language": False}
     paragraph = []
+    paragraph_container = None
     for number, line in enumerate(lines, 1):
-        stripped = _unquote(line.strip())
+        stripped, container = _unquote(line.strip())
         problems.extend(_content_problems(number, line, stripped))
-        problem = _line_heading_problem(number, stripped, paragraph, state)
+        same_container = paragraph if container == paragraph_container else []
+        problem = _line_heading_problem(number, stripped, same_container, state)
         if problem:
             problems.append(problem)
         if stripped and not _HEADING.match(stripped) and set(stripped) not in ({"="}, {"-"}):
-            paragraph.append(stripped)
+            if container == paragraph_container:
+                paragraph.append(stripped)
+            else:
+                paragraph = [stripped]
+                paragraph_container = container
         else:
             paragraph = []
+            paragraph_container = None
 
     if not state["title"]:
         problems.append("missing '# {Context Name}' title")

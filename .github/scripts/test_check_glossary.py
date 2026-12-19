@@ -82,6 +82,26 @@ class CheckLinesTests(unittest.TestCase):
     def test_empty_atx_heading_is_rejected(self):
         self.assertTrue(any("empty heading" in p for p in problems("", "####")))
 
+    def test_closing_only_hashes_are_an_empty_heading(self):
+        self.assertTrue(any("empty heading" in p for p in problems("", "### ###")))
+
+    def test_literal_hash_in_heading_text_is_kept(self):
+        lines = ["# GameVM", "", "## Language", "", "### C# terms"]
+        self.assertEqual([], check_glossary.check_lines(lines))
+
+    def test_blockquoted_definition_then_break_is_not_setext(self):
+        self.assertEqual([], problems("", "> A definition.", "---"))
+
+    def test_prose_then_blockquoted_break_is_not_setext(self):
+        self.assertEqual([], problems("", "A definition.", "> ---"))
+
+    def test_list_item_then_break_is_not_setext(self):
+        self.assertEqual([], problems("", "- A definition.", "---"))
+
+    def test_blockquoted_setext_heading_is_rejected(self):
+        found = problems("", "> Architecture", "> ---")
+        self.assertTrue(any("Architecture" in p for p in found))
+
     def test_hash_number_is_prose_not_a_heading(self):
         self.assertEqual([], problems("", "See issue #123 for the history."))
 
