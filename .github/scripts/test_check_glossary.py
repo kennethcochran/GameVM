@@ -98,6 +98,22 @@ class CheckLinesTests(unittest.TestCase):
     def test_list_item_then_break_is_not_setext(self):
         self.assertEqual([], problems("", "- A definition.", "---"))
 
+    def test_list_continuation_then_break_is_not_setext(self):
+        self.assertEqual(
+            [], problems("", "- A definition", "  continued.", "---"))
+
+    def test_ordered_list_continuation_then_break_is_not_setext(self):
+        self.assertEqual(
+            [], problems("", "1. A definition", "   continued.", "---"))
+
+    def test_list_continuation_after_blank_then_break_is_not_setext(self):
+        self.assertEqual(
+            [], problems("", "- A definition", "", "  continued.", "---"))
+
+    def test_indented_setext_inside_list_item_is_rejected(self):
+        found = problems("", "- Architecture", "  ---")
+        self.assertTrue(any("Architecture" in p for p in found))
+
     def test_blockquoted_setext_heading_is_rejected(self):
         found = problems("", "> Architecture", "> ---")
         self.assertTrue(any("Architecture" in p for p in found))

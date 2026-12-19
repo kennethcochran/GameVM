@@ -93,23 +93,52 @@ def _line_heading_problem(number, stripped, paragraph, state):
     return None
 
 
-_LIST_ITEM = re.compile(r"^(?:[-*+]|\d{1,9}[.)])[ \t]+\S")
+_LIST_ITEM = re.compile(r"^([-*+]|\d{1,9}[.)])([ \t]+)\S")
 
 
 def _unquote(stripped):
-    """(line, container): blockquote markers removed, container kept.
+    """(line, quote depth, list content offset): markers removed.
 
     Quoted markup counts, but the container is part of the meaning:
     a Setext underline only underlines a paragraph in the same
     container. `> A definition.` followed by `---` is a blockquote
     then a thematic break, not a heading; `> Architecture` followed
     by `> ---` is a heading inside the quote. A list item is its
-    own container likewise."""
+    own container likewise, and its indented continuation lines
+    belong to it: `- A definition` / `  continued.` / `---` is a
+    list then a thematic break, not a heading 'continued.'."""
     depth = 0
     while stripped.startswith(">"):
         depth += 1
         stripped = stripped[1:].strip()
-    return stripped, (depth, bool(_LIST_ITEM.match(stripped)))
+    item = _LIST_ITEM.match(stripped)
+    offset = None
+    if item:
+        # Content starts after marker and spaces; more than four
+        # spaces makes the content start one space after the marker.
+        spaces = len(item.group(2).expandtabs(4))
+        offset = len(item.group(1)) + (spaces if spaces <= 4 else 1)
+    return stripped, depth, offset
+
+
+def _container(indent, depth, offset, list_indents):
+    """This line's container, tracking open list items by indent.
+
+    A list item opens a container at its content indent; a line
+    indented at least that far continues the item and shares its
+    container. An unindented line is outside every list."""
+    if offset is not None:
+        content_indent = indent + offset
+        while list_indents and list_indents[-1] > indent:
+            list_indents.pop()
+        if not list_indents or list_indents[-1] != content_indent:
+            list_indents.append(content_indent)
+        return depth, ("list", content_indent)
+    while list_indents and indent < list_indents[-1]:
+        list_indents.pop()
+    if list_indents:
+        return depth, ("list", list_indents[-1])
+    return depth, None
 
 
 def check_lines(lines):
@@ -118,8 +147,14 @@ def check_lines(lines):
     state = {"title": False, "language": False}
     paragraph = []
     paragraph_container = None
+    list_indents = []
     for number, line in enumerate(lines, 1):
-        stripped, container = _unquote(line.strip())
+        expanded = line.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        stripped, depth, offset = _unquote(line.strip())
+        # A blank line ends the paragraph but not an open list item.
+        container = (_container(indent, depth, offset, list_indents)
+                     if stripped else None)
         problems.extend(_content_problems(number, line, stripped))
         same_container = paragraph if container == paragraph_container else []
         problem = _line_heading_problem(number, stripped, same_container, state)
