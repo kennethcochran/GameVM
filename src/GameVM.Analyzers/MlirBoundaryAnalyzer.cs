@@ -105,16 +105,17 @@ namespace GameVM.Analyzers
 
             // Unwrap byte casts: (LlirKind)(byte)MlirKind.Add converts
             // between the vocabularies exactly as a direct cast does.
-            // Parentheses are stripped at every step:
-            // (MlirKind)((byte)Factory.GetKind()) is the same conversion
-            // with the byte cast parenthesized, and the qualified
+            // Parentheses and checked/unchecked wrappers are stripped
+            // at every step: (MlirKind)((byte)Factory.GetKind()) and
+            // (MlirKind)checked((byte)Factory.GetKind()) are the same
+            // conversion with the byte cast wrapped, and the qualified
             // factory call names no LLIR type for the identifier check
             // to catch.
-            ExpressionSyntax source = UnwrapParentheses(cast.Expression);
+            ExpressionSyntax source = UnwrapWrappers(cast.Expression);
             while (source is CastExpressionSyntax inner
                    && context.SemanticModel.GetTypeInfo(inner.Type, context.CancellationToken).Type?.SpecialType == SpecialType.System_Byte)
             {
-                source = UnwrapParentheses(inner.Expression);
+                source = UnwrapWrappers(inner.Expression);
             }
 
             var sourceType = context.SemanticModel.GetTypeInfo(source, context.CancellationToken).Type as INamedTypeSymbol;
@@ -129,11 +130,19 @@ namespace GameVM.Analyzers
                 $"MLIR code casts between the kind enums ('{sourceType!.Name}' to '{targetType!.Name}'); converting between MLIR and LLIR kinds belongs only at the lowering boundary"));
         }
 
-        private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expression)
+        private static ExpressionSyntax UnwrapWrappers(ExpressionSyntax expression)
         {
-            while (expression is ParenthesizedExpressionSyntax parenthesized)
-                expression = parenthesized.Expression;
-            return expression;
+            while (true)
+            {
+                expression = expression switch
+                {
+                    ParenthesizedExpressionSyntax parenthesized => parenthesized.Expression,
+                    CheckedExpressionSyntax checkedExpression => checkedExpression.Expression,
+                    _ => expression,
+                };
+                if (expression is not (ParenthesizedExpressionSyntax or CheckedExpressionSyntax))
+                    return expression;
+            }
         }
 
         private static void AnalyzeEnumDeclaration(SyntaxNodeAnalysisContext context)

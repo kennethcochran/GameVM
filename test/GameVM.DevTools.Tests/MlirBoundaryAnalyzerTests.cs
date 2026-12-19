@@ -68,6 +68,54 @@ public class MlirBoundaryAnalyzerTests
             "parentheses around the intermediate byte cast must not launder an LLIR-to-MLIR kind conversion");
     }
 
+    [TestCase("checked((byte)Factory.GetKind())")]
+    [TestCase("unchecked((byte)Factory.GetKind())")]
+    [TestCase("(byte)checked(Factory.GetKind())")]
+    [TestCase("(byte)unchecked(Factory.GetKind())")]
+    public async Task CheckedByteCastFromLlirFactoryCallInMlirCodeIsFlagged(string conversion)
+    {
+        // A checked/unchecked wrapper around (or inside) the byte cast
+        // converts between the vocabularies exactly as the bare cast
+        // does; it must not launder the conversion past the cast check.
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + $$"""
+            namespace GameVM.Compiler.Core.IR.Transformers
+            {
+                using GameVM.Compiler.Core.IR;
+                public static class Factory
+                {
+                    public static LlirInstructionKind GetKind() => LlirInstructionKind.Add;
+                }
+                public sealed class HlirTreeToMlirTransformer
+                {
+                    public MlirInstructionKind Convert() =>
+                        (MlirInstructionKind){{conversion}};
+                }
+            }
+            """);
+
+        Assert.That(Gvm007(diagnostics), Is.Not.Empty,
+            "checked/unchecked around the intermediate byte cast must not launder an LLIR-to-MLIR kind conversion");
+    }
+
+    [Test]
+    public async Task CheckedByteCastOfMlirsOwnKindIsAllowed()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await AnalyzeAsync(KindStubs + """
+            namespace GameVM.Compiler.Core.IR.Transformers
+            {
+                using GameVM.Compiler.Core.IR;
+                public sealed class HlirTreeToMlirTransformer
+                {
+                    public MlirInstructionKind RoundTrip() =>
+                        (MlirInstructionKind)checked((byte)MlirInstructionKind.Add);
+                }
+            }
+            """);
+
+        Assert.That(Gvm007(diagnostics), Is.Empty,
+            "MLIR's own kind-byte encoding stays allowed, checked or not");
+    }
+
     [Test]
     public async Task ParenthesizedByteCastOfMlirsOwnKindIsAllowed()
     {
