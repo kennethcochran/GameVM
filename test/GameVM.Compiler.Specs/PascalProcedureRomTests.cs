@@ -239,25 +239,27 @@ public class PascalProcedureRomTests
         const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
 
         // Setup stays intact: x := 6 and y := 7 store their literals.
-        // Variables allocate from $80 in first-use order: x = $80, y = $81.
-        int xStore = IndexOfSequence(rom, bodyStart, 0xA9, 0x06, 0x85, 0x80);
+        // The product x * y cannot provably fit in one byte, so x takes
+        // two slots ($80/$81) and y allocates after it at $82; x := 6
+        // writes both of x's bytes.
+        int xStore = IndexOfSequence(rom, bodyStart, 0xA9, 0x06, 0x85, 0x80, 0xA9, 0x00, 0x85, 0x81);
         Assert.That(xStore, Is.GreaterThanOrEqualTo(0),
-            "the ROM must contain x := 6 (LDA #6; STA $80)");
-        int yStore = IndexOfSequence(rom, xStore + 4, 0xA9, 0x07, 0x85, 0x81);
+            "the ROM must contain x := 6 (LDA #6; STA $80; LDA #0; STA $81)");
+        int yStore = IndexOfSequence(rom, xStore + 8, 0xA9, 0x07, 0x85, 0x82);
         Assert.That(yStore, Is.GreaterThanOrEqualTo(0),
-            "the ROM must contain y := 7 (LDA #7; STA $81)");
+            "the ROM must contain y := 7 (LDA #7; STA $82)");
 
         // The miscompilation must be gone: the product statement must not
-        // lower to LDA $80; CLC; ADC $81; STA $80 (x + y, stored to x).
+        // lower to LDA $80; CLC; ADC $82; STA $80 (x + y, stored to x).
         // No correct multiply emits that exact sequence — a shift-and-add
         // or repeated-addition multiply adds the multiplicand to a
         // partial-product temp, never x + y back into x with nothing
         // between.
-        Assert.That(IndexOfSequence(rom, bodyStart, 0xA5, 0x80, 0x18, 0x65, 0x81, 0x85, 0x80),
+        Assert.That(IndexOfSequence(rom, bodyStart, 0xA5, 0x80, 0x18, 0x65, 0x82, 0x85, 0x80),
             Is.EqualTo(-1),
-            "x := x * y must not lower to LDA $80; CLC; ADC $81; STA $80 — that computes x + y");
+            "x := x * y must not lower to LDA $80; CLC; ADC $82; STA $80 — that computes x + y");
 
-        // A real 8-bit multiply routine must be present past the prologue.
+        // A real multiply routine must be present past the prologue.
         // The buggy lowering emits no JSR, no branch, and no ASL here.
         Assert.That(HasMultiplyMachinery(rom, bodyStart), Is.True,
             "the ROM must contain multiply machinery (a JSR, a backward branch, or ASL) for x * y");
@@ -280,14 +282,17 @@ public class PascalProcedureRomTests
         const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
 
         // The var declarations allocate from $80 in order (x = $80, y =
-        // $81, z = $82, a = $83, b = $84), and the multiply scratch pair
-        // takes $85/$86. Each multiply starts by loading its left operand
-        // (LDA $80) and saving it to the multiplicand scratch (STA $85),
-        // then loading its right operand.
-        int first = IndexOfSequence(rom, bodyStart, 0xA5, 0x80, 0x85, 0x85, 0xA5, 0x81);
+        // $81, z = $82); neither product provably fits in one byte, so
+        // a and b each take two slots (a = $83/$84, b = $85/$86), and
+        // the four multiply scratch bytes follow at $87-$8A. Each wide
+        // multiply starts by copying its left operand to the
+        // multiplicand scratch (loading x, storing it to $87, and
+        // storing immediate 0 to $88 for x's absent high byte), then
+        // its right operand.
+        int first = IndexOfSequence(rom, bodyStart, 0xA5, 0x80, 0x85, 0x87, 0xA9, 0x00, 0x85, 0x88, 0xA5, 0x81);
         Assert.That(first, Is.GreaterThanOrEqualTo(0),
             "the first product must load x (LDA $80) before multiplying by y");
-        int second = IndexOfSequence(rom, first + 6, 0xA5, 0x80, 0x85, 0x85, 0xA5, 0x82);
+        int second = IndexOfSequence(rom, first + 10, 0xA5, 0x80, 0x85, 0x87, 0xA9, 0x00, 0x85, 0x88, 0xA5, 0x82);
         Assert.That(second, Is.GreaterThanOrEqualTo(0),
             "the second product must load x (LDA $80) before multiplying by z");
     }
@@ -983,6 +988,39 @@ public class PascalProcedureRomTests
     }
 
     [Test]
+    public void ProgramMultiplyingAValueAbove255KeepsBothProductBytes()
+    {
+        // a := 300; b := 2; x := a * b is 600 ($0258). An 8-bit
+        // multiply of the low bytes (44 * 2) yields 88 and drops a's
+        // high byte. The wide routine copies both operand bytes to
+        // scratch ($85-$88), zeroes the RAM result scratch
+        // ($89/$8A), and runs 16 shift-and-add iterations (LDX #16)
+        // before storing the product into x ($83/$84).
+        const string program =
+            "program Probe;\n" +
+            "var a, b, x: Integer;\n" +
+            "begin\n" +
+            "  a := 300;\n" +
+            "  b := 2;\n" +
+            "  x := a * b;\n" +
+            "end.";
+        var result = Compile(program);
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(result.Code, Is.Not.Null);
+        Assert.That(result.Code!.Length, Is.EqualTo(4096));
+
+        // The routine prologue: copy a low/high and b low (with an
+        // immediate-0 high byte) to scratch, zero both result-scratch
+        // bytes, and load the 16-iteration counter.
+        Assert.That(ContainsSequence(result.Code,
+            0xA5, 0x80, 0x85, 0x85, 0xA5, 0x81, 0x85, 0x86,
+            0xA5, 0x82, 0x85, 0x87, 0xA9, 0x00, 0x85, 0x88,
+            0xA9, 0x00, 0x85, 0x89, 0x85, 0x8A, 0xA2, 0x10), Is.True,
+            "300 * 2 must run the 16-bit multiply into both of x's slots, not an 8-bit multiply of the low bytes");
+    }
+
+    [Test]
     public void ProgramSubtractingTwoValuesAbove255BorrowsFromHighByte()
     {
         // 300 - 500 = -200. The low bytes (44 - 244) borrow, so the high
@@ -1200,28 +1238,30 @@ public class PascalProcedureRomTests
 
         // Setup stays intact, and pins the addresses the op sequences
         // below rely on: variables allocate from $80 in declaration order
-        // (x = $80, y = $81, z = $82).
-        int yStore = IndexOfSequence(rom, bodyStart, 0xA9, 0x0C, 0x85, 0x81);
+        // (x = $80/$81 — not y is a 16-bit complement, so x takes
+        // two slots — y = $82, z = $83).
+        int yStore = IndexOfSequence(rom, bodyStart, 0xA9, 0x0C, 0x85, 0x82);
         Assert.That(yStore, Is.GreaterThanOrEqualTo(0),
-            "the ROM must contain y := 12 (LDA #12; STA $81)");
-        int zStore = IndexOfSequence(rom, yStore + 4, 0xA9, 0x0A, 0x85, 0x82);
+            "the ROM must contain y := 12 (LDA #12; STA $82)");
+        int zStore = IndexOfSequence(rom, yStore + 4, 0xA9, 0x0A, 0x85, 0x83);
         Assert.That(zStore, Is.GreaterThanOrEqualTo(0),
-            "the ROM must contain z := 10 (LDA #10; STA $82)");
+            "the ROM must contain z := 10 (LDA #10; STA $83)");
 
-        // y and z (12 and 10 = 8): LDA $81; AND $82; STA $80.
-        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x81, 0x25, 0x82, 0x85, 0x80),
+        // y and z (12 and 10 = 8): LDA $82; AND $83; STA $80.
+        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x82, 0x25, 0x83, 0x85, 0x80),
             Is.GreaterThanOrEqualTo(0),
-            "x := y and z must use the 6502 AND (LDA $81; AND $82; STA $80), not the comparison path");
+            "x := y and z must use the 6502 AND (LDA $82; AND $83; STA $80), not the comparison path");
 
-        // y or z (12 or 10 = 14): LDA $81; ORA $82; STA $80.
-        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x81, 0x05, 0x82, 0x85, 0x80),
+        // y or z (12 or 10 = 14): LDA $82; ORA $83; STA $80.
+        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x82, 0x05, 0x83, 0x85, 0x80),
             Is.GreaterThanOrEqualTo(0),
-            "x := y or z must use the 6502 ORA (LDA $81; ORA $82; STA $80), not the comparison path");
+            "x := y or z must use the 6502 ORA (LDA $82; ORA $83; STA $80), not the comparison path");
 
-        // not y (not 12 = 243): LDA $81; EOR #$FF; STA $80.
-        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x81, 0x49, 0xFF, 0x85, 0x80),
+        // not y (not 12 = $FFF3): LDA $82; EOR #$FF; STA $80, then the
+        // high byte LDA #0; EOR #$FF; STA $81.
+        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA5, 0x82, 0x49, 0xFF, 0x85, 0x80, 0xA9, 0x00, 0x49, 0xFF, 0x85, 0x81),
             Is.GreaterThanOrEqualTo(0),
-            "x := not y must complement with EOR #$FF (LDA $81; EOR #$FF; STA $80) — the statement must not be dropped");
+            "x := not y must complement both bytes with EOR #$FF — the statement must not be dropped");
 
         // Literal operands must fold to their bitwise values, not to 0.
         Assert.That(IndexOfSequence(rom, zStore + 4, 0xA9, 0x08, 0x85, 0x80),
@@ -1230,13 +1270,13 @@ public class PascalProcedureRomTests
         Assert.That(IndexOfSequence(rom, zStore + 4, 0xA9, 0x0E, 0x85, 0x80),
             Is.GreaterThanOrEqualTo(0),
             "x := 12 or 10 must fold to 14 (LDA #14; STA $80), not to 0");
-        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA9, 0xF3, 0x85, 0x80),
+        Assert.That(IndexOfSequence(rom, zStore + 4, 0xA9, 0xF3, 0x85, 0x80, 0xA9, 0xFF, 0x85, 0x81),
             Is.GreaterThanOrEqualTo(0),
-            "x := not 12 must fold to 243 (LDA #243; STA $80) — the statement must not be dropped");
+            "x := not 12 must fold to $FFF3 (LDA #$F3; STA $80; LDA #$FF; STA $81) — the statement must not be dropped");
 
-        // The comparison path must be gone: no CMP $82 anywhere in the
+        // The comparison path must be gone: no CMP $83 anywhere in the
         // program body (the program contains no comparison).
-        Assert.That(ContainsSequence(rom, 0xC5, 0x82), Is.False,
+        Assert.That(ContainsSequence(rom, 0xC5, 0x83), Is.False,
             "`and`/`or` must not lower through a CMP — there is no comparison in this program");
     }
 

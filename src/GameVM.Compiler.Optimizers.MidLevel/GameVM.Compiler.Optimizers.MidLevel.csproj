@@ -3,6 +3,10 @@
   <ItemGroup>
     <ProjectReference Include="..\GameVM.Compiler.Application\GameVM.Compiler.Application.csproj" />
     <ProjectReference Include="..\GameVM.Compiler.Core\GameVM.Compiler.Core.csproj" />
+    <!-- MLIR boundary analyzer (GVM007): build-time only, never a runtime dependency. -->
+    <ProjectReference Include="..\GameVM.Analyzers\GameVM.Analyzers.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>
