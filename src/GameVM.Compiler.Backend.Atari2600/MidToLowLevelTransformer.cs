@@ -1179,36 +1179,49 @@ namespace GameVM.Compiler.Backend.Atari2600
             bool forwardingSkipped = !skipForwardingAssign;
             for (int j = instIdx + 1; j < inputSlab.Count; j++)
             {
-                byte kind = inputSlab.GetKind(j);
-                if (kind == (byte)MlirInstructionKind.Assign)
+                if (AssignReadsTemp(inputSlab, j, tempSlot))
                 {
-                    ReadOnlySpan<uint> assignOps = inputSlab.GetOperands(j);
-                    if (assignOps.Length >= 2 && assignOps[1] == tempSlot)
-                    {
-                        if (forwardingSkipped)
-                            return true;
-                        forwardingSkipped = true;
-                    }
-                    continue;
-                }
-                if (kind != (byte)MlirInstructionKind.Add
-                    && kind != (byte)MlirInstructionKind.Subtract
-                    && kind != (byte)MlirInstructionKind.Multiply
-                    && kind != (byte)MlirInstructionKind.BitwiseAnd
-                    && kind != (byte)MlirInstructionKind.BitwiseOr
-                    && kind != (byte)MlirInstructionKind.BitwiseNot
-                    && kind != (byte)MlirInstructionKind.Compare
-                    && kind != (byte)MlirInstructionKind.Call)
-                    continue;
-                ReadOnlySpan<uint> operands = inputSlab.GetOperands(j);
-                for (int k = 0; k < operands.Length; k++)
-                {
-                    if (operands[k] == tempSlot)
+                    if (forwardingSkipped)
                         return true;
+                    forwardingSkipped = true;
+                    continue;
                 }
+                if (OperationReadsTemp(inputSlab, j, tempSlot))
+                    return true;
             }
             return false;
         }
+
+        private static bool AssignReadsTemp(InstList inputSlab, int instIdx, uint tempSlot)
+        {
+            if (inputSlab.GetKind(instIdx) != (byte)MlirInstructionKind.Assign)
+                return false;
+            ReadOnlySpan<uint> assignOps = inputSlab.GetOperands(instIdx);
+            return assignOps.Length >= 2 && assignOps[1] == tempSlot;
+        }
+
+        private static bool OperationReadsTemp(InstList inputSlab, int instIdx, uint tempSlot)
+        {
+            if (!ReadsOperandsFromMemory(inputSlab.GetKind(instIdx)))
+                return false;
+            ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
+            for (int k = 0; k < operands.Length; k++)
+            {
+                if (operands[k] == tempSlot)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool ReadsOperandsFromMemory(byte kind) =>
+            kind == (byte)MlirInstructionKind.Add
+            || kind == (byte)MlirInstructionKind.Subtract
+            || kind == (byte)MlirInstructionKind.Multiply
+            || kind == (byte)MlirInstructionKind.BitwiseAnd
+            || kind == (byte)MlirInstructionKind.BitwiseOr
+            || kind == (byte)MlirInstructionKind.BitwiseNot
+            || kind == (byte)MlirInstructionKind.Compare
+            || kind == (byte)MlirInstructionKind.Call;
 
         private void ProcessBranch(InstList inputSlab, int instIdx, InstListBuilder builder)
         {
