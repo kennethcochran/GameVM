@@ -143,11 +143,10 @@ Documentation for platforms is in `/docs/platforms/specs/`.
 ## Common Tasks
 
 ### Adding a New Instruction to LLIR
-1. Define the instruction in the LLIR code (`GameVM.Compiler.Core/IR/`)
-2. Create instruction class in `GameVM.Compiler.Core/IR/LowLevelIR.cs`
-3. Implement handling in optimizer passes
-4. Implement in target backends (Atari2600, etc.)
-5. Add corresponding test cases
+1. Add a `LlirInstructionKind` value (`GameVM.Compiler.Core/IR/Enums/LlirInstructionKind.cs`) — the slab-based LLIR the backends dispatch on; `LowLevelIR.cs` is the obsolete legacy hierarchy and defines nothing for that pipeline
+2. Emit it from the lowering transformer and handle it in optimizer passes
+3. Implement in target backends (Atari2600, etc.)
+4. Add corresponding test cases
 
 ### Implementing a Backend Optimization
 1. Create file in appropriate optimizer project (MidLevel/LowLevel)

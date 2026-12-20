@@ -134,6 +134,32 @@ class CheckLinesTests(unittest.TestCase):
         found = problems("", "> | Term | Meaning |")
         self.assertTrue(any("table" in p for p in found))
 
+    def test_list_item_heading_is_rejected(self):
+        found = problems("", "- #### Architecture")
+        self.assertTrue(any("Architecture" in p for p in found))
+
+    def test_list_item_fence_is_rejected(self):
+        found = problems("", "- ```python", "  x = 1")
+        self.assertTrue(any("code fence" in p for p in found))
+
+    def test_lazy_list_continuation_then_break_is_not_setext(self):
+        self.assertEqual(
+            [], problems("", "- A definition", "continued.", "---"))
+
+    def test_star_break_ends_paragraph_before_dash_break(self):
+        self.assertEqual([], problems("", "A definition.", "***", "---"))
+
+    def test_underscore_break_ends_paragraph_before_dash_break(self):
+        self.assertEqual([], problems("", "A definition.", "___", "---"))
+
+    def test_blockquoted_list_setext_heading_is_rejected(self):
+        found = problems("", "> - Architecture", ">   ---")
+        self.assertTrue(any("Architecture" in p for p in found))
+
+    def test_blockquoted_list_continuation_then_break_is_not_setext(self):
+        self.assertEqual(
+            [], problems("", "> - A definition", ">   continued.", "> ---"))
+
     def test_missing_title_and_language_are_reported(self):
         found = check_glossary.check_lines(["Just prose."])
         self.assertTrue(any("title" in p for p in found))
@@ -165,6 +191,12 @@ class PathAndMainTests(unittest.TestCase):
 
     def test_main_directory_returns_bad_path_status(self):
         self.assertEqual(2, check_glossary.main(["check-glossary.py", "docs"]))
+
+    def test_main_invalid_utf8_returns_bad_input_status(self):
+        with tempfile.TemporaryDirectory(dir=".") as tmp:
+            target = pathlib.Path(tmp) / "GLOSSARY.md"
+            target.write_bytes(b"# GameVM\n\xff\n")
+            self.assertEqual(2, check_glossary.main(["check-glossary.py", str(target)]))
 
     def test_main_defaults_to_the_repo_glossary(self):
         if pathlib.Path("GLOSSARY.md").exists():

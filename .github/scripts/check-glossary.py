@@ -94,39 +94,52 @@ def _line_heading_problem(number, stripped, paragraph, state):
 
 
 _LIST_ITEM = re.compile(r"^([-*+]|\d{1,9}[.)])([ \t]+)\S")
+_THEMATIC_BREAK = re.compile(r"^([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 
 
-def _unquote(stripped):
-    """(line, quote depth, list content offset): markers removed.
+def _is_thematic_break(stripped):
+    return bool(_THEMATIC_BREAK.match(stripped))
+
+
+def _unquote(line):
+    """(content, quote depth, list offset, indent): markers removed.
 
     Quoted markup counts, but the container is part of the meaning:
     a Setext underline only underlines a paragraph in the same
-    container. `> A definition.` followed by `---` is a blockquote
-    then a thematic break, not a heading; `> Architecture` followed
-    by `> ---` is a heading inside the quote. A list item is its
-    own container likewise, and its indented continuation lines
-    belong to it: `- A definition` / `  continued.` / `---` is a
-    list then a thematic break, not a heading 'continued.'."""
+    container. Indentation is measured inside the blockquote, so
+    `> - Architecture` / `>   ---` is a heading in the quoted list,
+    while `> - A definition` / `>   continued.` / `> ---` is a list
+    then a thematic break. A list marker is removed so its content
+    (`- #### Architecture`, a list-item fence) is checked too."""
+    expanded = line.expandtabs(4)
     depth = 0
-    while stripped.startswith(">"):
+    while True:
+        stripped = expanded.lstrip(" ")
+        if not stripped.startswith(">"):
+            break
         depth += 1
-        stripped = stripped[1:].strip()
+        expanded = stripped[1:]
+        if expanded.startswith(" "):
+            expanded = expanded[1:]
+    indent = len(expanded) - len(expanded.lstrip(" "))
+    stripped = expanded.strip()
     item = _LIST_ITEM.match(stripped)
     offset = None
     if item:
-        # Content starts after marker and spaces; more than four
-        # spaces makes the content start one space after the marker.
         spaces = len(item.group(2).expandtabs(4))
         offset = len(item.group(1)) + (spaces if spaces <= 4 else 1)
-    return stripped, depth, offset
+        stripped = stripped[item.end() - 1:]
+    return stripped, depth, offset, indent
 
 
-def _container(indent, depth, offset, list_indents):
+def _container(indent, depth, offset, list_indents, stripped, paragraph_container):
     """This line's container, tracking open list items by indent.
 
     A list item opens a container at its content indent; a line
-    indented at least that far continues the item and shares its
-    container. An unindented line is outside every list."""
+    indented at least that far continues the item. An unindented
+    line continuing an open list paragraph is a lazy continuation
+    and stays in the item, unless it is itself a heading, Setext
+    underline, or thematic break."""
     if offset is not None:
         content_indent = indent + offset
         while list_indents and list_indents[-1] > indent:
@@ -135,15 +148,27 @@ def _container(indent, depth, offset, list_indents):
             list_indents.append(content_indent)
         return depth, ("list", content_indent)
     while list_indents and indent < list_indents[-1]:
+        if _is_lazy_continuation(stripped, depth, paragraph_container):
+            return paragraph_container
         list_indents.pop()
     if list_indents:
         return depth, ("list", list_indents[-1])
     return depth, None
 
 
+def _is_lazy_continuation(stripped, depth, paragraph_container):
+    if not paragraph_container or paragraph_container[0] != depth:
+        return False
+    if not isinstance(paragraph_container[1], tuple):
+        return False
+    return not (_HEADING.match(stripped) or _is_thematic_break(stripped)
+                or set(stripped) in ({"="}, {"-"}))
+
+
 def _advance_paragraph(paragraph, paragraph_container, stripped, container):
     """The open paragraph after this line: extended, replaced, or ended."""
-    if not stripped or _HEADING.match(stripped) or set(stripped) in ({"="}, {"-"}):
+    if (not stripped or _HEADING.match(stripped) or _is_thematic_break(stripped)
+            or set(stripped) in ({"="}, {"-"})):
         return [], None
     if container == paragraph_container:
         return paragraph + [stripped], container
@@ -158,11 +183,10 @@ def check_lines(lines):
     paragraph_container = None
     list_indents = []
     for number, line in enumerate(lines, 1):
-        expanded = line.expandtabs(4)
-        indent = len(expanded) - len(expanded.lstrip(" "))
-        stripped, depth, offset = _unquote(line.strip())
+        stripped, depth, offset, indent = _unquote(line)
         # A blank line ends the paragraph but not an open list item.
-        container = (_container(indent, depth, offset, list_indents)
+        container = (_container(indent, depth, offset, list_indents,
+                                stripped, paragraph_container)
                      if stripped else None)
         problems.extend(_content_problems(number, line, stripped))
         same_container = paragraph if container == paragraph_container else []
@@ -200,7 +224,7 @@ def main(argv):
         return 2
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         print(f"check-glossary: cannot read {path}: {error}", file=sys.stderr)
         return 2
     problems = check_lines(text.splitlines())
