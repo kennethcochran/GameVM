@@ -7,7 +7,33 @@ on:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 jobs:
+  # The glossary checker is the repo's only Python; its tests run under
+  # coverage.py so Sonar's new-code coverage sees it (the C# coverage
+  # report cannot). This runs in its own job with no secrets: pip
+  # installs third-party code, and that code must never share a job
+  # with the SONAR_TOKEN the test job later authenticates with. Only
+  # the coverage XML crosses into the test job, as an artifact.
+  glossary:
+    name: Glossary checker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Glossary stays a glossary
+        run: python3 .github/scripts/check-glossary.py
+      - name: Glossary checker tests with coverage
+        run: |
+          python3 -m pip install --quiet --only-binary :all: coverage==7.18.0
+          python3 -m coverage run --source=.github/scripts -m unittest discover -s .github/scripts -p 'test_*.py'
+          python3 -m coverage xml -o python-coverage.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage
+          path: python-coverage.xml
+
   test:
+    needs: glossary
     name: Test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -28,19 +54,12 @@ jobs:
         with:
           fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
 
-      - name: Glossary stays a glossary
+      # Coverage XML from the secret-free glossary job, fed to Sonar below.
+      - name: Download Python coverage
         if: matrix.os == 'ubuntu-latest'
-        run: python3 .github/scripts/check-glossary.py
-
-      # The glossary checker is the repo's only Python; its tests run under
-      # coverage.py so Sonar's new-code coverage sees it (the C# coverage
-      # report cannot). The XML is fed to the scanner below.
-      - name: Glossary checker tests with coverage
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          python3 -m pip install --quiet --only-binary :all: coverage==7.18.0
-          python3 -m coverage run --source=.github/scripts -m unittest discover -s .github/scripts -p 'test_*.py'
-          python3 -m coverage xml -o python-coverage.xml
+        uses: actions/download-artifact@v4
+        with:
+          name: python-coverage
 
       # --- Platform-Specific MAME Installation ---
 
