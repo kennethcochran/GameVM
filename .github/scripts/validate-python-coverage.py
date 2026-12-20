@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Validate the Python coverage report crossing into the Sonar job.
+
+The report is produced in a secret-free job that pip-installs
+third-party code, so the artifact is untrusted input to the job that
+authenticates to SonarQube Cloud. Enforce the single-report boundary:
+the download directory holds exactly this one file, the XML carries
+no DOCTYPE/entities, every class names a file under .github/scripts,
+and every rate is a proportion. Anything else fails the build rather
+than reaching the scanner or the workspace.
+"""
+import pathlib
+import sys
+import xml.etree.ElementTree as ElementTree
+
+MAX_BYTES = 5 * 1024 * 1024
+ALLOWED_PREFIXES = (".github/scripts/",)
+
+
+def _check_rate(element, attribute):
+    value = element.get(attribute)
+    if value is None:
+        return
+    try:
+        rate = float(value)
+    except ValueError:
+        raise ValueError(f"{attribute}={value!r} is not a number")
+    if not 0.0 <= rate <= 1.0:
+        raise ValueError(f"{attribute}={value!r} is outside [0, 1]")
+
+
+def validate(report):
+    report = pathlib.Path(report)
+    siblings = [p for p in report.parent.rglob("*") if p.is_file()]
+    if siblings != [report]:
+        raise ValueError(
+            f"coverage artifact must contain exactly {report.name}, "
+            f"found {[str(p.relative_to(report.parent)) for p in siblings]}")
+    data = report.read_bytes()
+    if len(data) > MAX_BYTES:
+        raise ValueError(f"coverage report is {len(data)} bytes, over {MAX_BYTES}")
+    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+        raise ValueError("coverage report must not carry a DOCTYPE or entities")
+    root = ElementTree.fromstring(data)
+    if root.tag != "coverage":
+        raise ValueError(f"root element is {root.tag!r}, not 'coverage'")
+    for element in root.iter():
+        _check_rate(element, "line-rate")
+        _check_rate(element, "branch-rate")
+        if element.tag == "class":
+            filename = element.get("filename", "")
+            normalized = filename.replace("\\", "/")
+            if normalized.startswith("./"):
+                normalized = normalized[2:]
+            if ".." in pathlib.PurePosixPath(normalized).parts:
+                raise ValueError(f"class filename escapes the tree: {filename!r}")
+            if "/" in normalized and not normalized.startswith(ALLOWED_PREFIXES):
+                raise ValueError(
+                    f"class filename outside .github/scripts: {filename!r}")
+            if "/" not in normalized and not normalized.endswith(".py"):
+                raise ValueError(f"class filename is not a Python file: {filename!r}")
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: validate-python-coverage.py <report.xml>", file=sys.stderr)
+        return 2
+    try:
+        validate(argv[1])
+    except (OSError, ValueError, ElementTree.ParseError) as error:
+        print(f"invalid Python coverage report: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

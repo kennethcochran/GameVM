@@ -31,9 +31,15 @@ jobs:
         with:
           name: python-coverage
           path: python-coverage.xml
+          if-no-files-found: error
 
   test:
+    # The glossary job must not gate the platform tests: only the
+    # Ubuntu leg consumes its coverage artifact, so a glossary or
+    # package-download failure still lets every test leg run (the
+    # Ubuntu leg then analyzes without Python coverage).
     needs: glossary
+    if: ${{ always() && !cancelled() }}
     name: Test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -54,12 +60,23 @@ jobs:
         with:
           fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
 
-      # Coverage XML from the secret-free glossary job, fed to Sonar below.
+      # Coverage XML from the secret-free glossary job, fed to Sonar
+      # below. The artifact is untrusted (third-party code ran in
+      # that job), so it lands outside the checkout, is validated
+      # against the single-report boundary, and only the validated
+      # report crosses into the workspace.
       - name: Download Python coverage
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && needs.glossary.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: python-coverage
+          path: ${{ runner.temp }}/python-coverage
+      - name: Validate Python coverage
+        if: matrix.os == 'ubuntu-latest' && needs.glossary.result == 'success'
+        run: |
+          python3 .github/scripts/validate-python-coverage.py \
+            "$RUNNER_TEMP/python-coverage/python-coverage.xml"
+          cp "$RUNNER_TEMP/python-coverage/python-coverage.xml" python-coverage.xml
 
       # --- Platform-Specific MAME Installation ---
 
@@ -192,7 +209,11 @@ jobs:
           # Note: dotnet test is hardcoded to vstest; GameVM uses the NUnitLite
           # TestRunner instead (vstest testhost deadlocks in some environments).
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
-            ~/.sonar/scanner/dotnet-sonarscanner begin /k:"kennethcochran_GameVM" /o:"kennethcochran" /d:sonar.host.url="https://sonarcloud.io" /d:sonar.token="$SONAR_TOKEN" /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml" /d:sonar.python.coverage.reportPaths="python-coverage.xml" /d:sonar.qualitygate.wait=true
+            python_coverage=()
+            if [ -f python-coverage.xml ]; then
+              python_coverage=(/d:sonar.python.coverage.reportPaths="python-coverage.xml")
+            fi
+            ~/.sonar/scanner/dotnet-sonarscanner begin /k:"kennethcochran_GameVM" /o:"kennethcochran" /d:sonar.host.url="https://sonarcloud.io" /d:sonar.token="$SONAR_TOKEN" /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml" "${python_coverage[@]}" /d:sonar.qualitygate.wait=true
             if [ $? -ne 0 ]; then exit 1; fi
           fi
 
