@@ -27,18 +27,21 @@ Pipeline: HLIR → MLIR → LLIR → ROM.
    targets are 8–32 bit with severely limited ROM, RAM, and
    registers.
 5. Never bypass pre-commit hooks (`--no-verify` is a severe
-   violation). If a hook fails, fix the cause and retry. The full
-   suite runs in GitHub `Build & Test`, not locally; failing spec
-   tests committed red are never blocked locally.
+   violation). If a hook fails, fix the cause and retry. The
+   full-suite gate runs in GitHub `Build & Test`, not as a local
+   hook; the local suite below still runs before pushing, and
+   failing spec tests committed red are never blocked locally.
 
 ## Commands
 
 Build/quality gate and local suite, exact:
 
 ```bash
-nudge --sln GameVM.sln --baseline .nudge/baseline.txt
-GAMEVM_SKIP_MAME=1 dotnet run --project test/GameVM.TestRunner
+dotnet tool restore
+dotnet tool run nudge -- --sln GameVM.sln --baseline .nudge/baseline.txt
+dotnet run --project test/GameVM.TestRunner
 # one fixture: append -- --test=<Full.Test.Name.Filter>
+# MAME unavailable: prefix the suite with GAMEVM_SKIP_MAME=1
 ```
 
 Never bare `dotnet build` or `dotnet test`. Name the executor
