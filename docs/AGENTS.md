@@ -22,8 +22,9 @@ If you are designing a feature that doesn't exist yet, specify it as failing tes
 **2. The Glossary Rule**
 `GLOSSARY.md` changes only when vocabulary changes: a new domain term, a sharpened definition, a synonym to avoid. Public API, pipeline, and invariant changes are documented in `docs/` and ADRs, never in the glossary. Implementation detail in `GLOSSARY.md` is a defect.
 
-**3. Vocabulary Enforcement**
-You MUST use the exact terminology defined in `GLOSSARY.md`. Do not invent synonyms. Do not use alternative capitalization or hyphenation.
+**3. Vocabulary**
+Use `GLOSSARY.md` terminology exactly (root rule); documentation is
+where synonym drift does the most damage.
 
 **4. Keep Docs Current**
 Updating `docs/` with semantic code changes is expected (`GLOSSARY.md` only on vocabulary change) — see `docs/DOC-IMPACT.md`.
