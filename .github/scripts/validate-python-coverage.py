@@ -67,7 +67,18 @@ def _read_report(report):
     data = report.read_bytes()
     if len(data) > MAX_BYTES:
         raise ValueError(f"coverage report is {len(data)} bytes, over {MAX_BYTES}")
-    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+    # coverage.py emits UTF-8. Reject anything else before parsing:
+    # a UTF-16 report would slip DOCTYPE/entity declarations past a
+    # byte search while the XML parser still expands them. NUL bytes
+    # betray UTF-16/32 encodings of ASCII markup, which are valid
+    # UTF-8 byte-wise, so decoding alone does not exclude them.
+    if b"\x00" in data:
+        raise ValueError("coverage report is not UTF-8 text")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"coverage report is not UTF-8 text: {error}")
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:
         raise ValueError("coverage report must not carry a DOCTYPE or entities")
     return data
 

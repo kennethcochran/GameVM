@@ -47,6 +47,15 @@ class ValidatePythonCoverageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.validate(directory)
 
+    def test_utf16_doctype_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = pathlib.Path(directory) / "python-coverage.xml"
+            report.write_bytes(VALID.replace(
+                "<coverage",
+                "<!DOCTYPE coverage [<!ENTITY x 'y'>]>\n<coverage").encode("utf-16"))
+            with self.assertRaises(ValueError):
+                module.validate(directory)
+
     def test_class_outside_glossary_scripts_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             report = self.write(

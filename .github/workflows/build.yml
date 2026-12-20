@@ -65,18 +65,29 @@ jobs:
       # that job), so it lands outside the checkout, is validated
       # against the single-report boundary, and only the validated
       # report crosses into the workspace.
+      # The report feeds only Sonar's Python coverage; it must never
+      # gate the platform tests. A failed download or a rejected
+      # report stays visible as a failed step, the Ubuntu leg then
+      # analyzes without Python coverage, and only a validated
+      # report is copied into the workspace.
       - name: Download Python coverage
+        id: python-coverage-download
         if: matrix.os == 'ubuntu-latest' && needs.glossary.result == 'success'
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: python-coverage
           path: ${{ runner.temp }}/python-coverage
       - name: Validate Python coverage
-        if: matrix.os == 'ubuntu-latest' && needs.glossary.result == 'success'
+        id: python-coverage-validate
+        if: matrix.os == 'ubuntu-latest' && steps.python-coverage-download.outcome == 'success'
+        continue-on-error: true
         run: |
           python3 .github/scripts/validate-python-coverage.py \
             "$RUNNER_TEMP/python-coverage"
-          cp "$RUNNER_TEMP/python-coverage/python-coverage.xml" python-coverage.xml
+      - name: Copy validated Python coverage
+        if: matrix.os == 'ubuntu-latest' && steps.python-coverage-validate.outcome == 'success'
+        run: cp "$RUNNER_TEMP/python-coverage/python-coverage.xml" python-coverage.xml
 
       # --- Platform-Specific MAME Installation ---
 
