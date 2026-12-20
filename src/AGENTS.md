@@ -45,9 +45,10 @@ rather than waiting for Sonar to flag complexity.
 
 - Classes, methods, namespaces: PascalCase. Variables: camelCase.
   Constants: UPPER_SNAKE_CASE.
-- XML documentation comments on public APIs.
-- Comments are a necessary evil: express it in code first; a
-  comment must earn its place and states why, never what.
+- Comments are a necessary evil (Clean Code): express it in code
+  first. A comment earns its place only by stating what the code
+  cannot express — why it is written this way, or why a design was
+  chosen over another — never what the code does.
 
 ## Adding an LLIR instruction
 
