@@ -9,12 +9,24 @@ no DOCTYPE/entities, every class names a file under .github/scripts,
 and every rate is a proportion. Anything else fails the build rather
 than reaching the scanner or the workspace.
 """
+import os
 import pathlib
 import sys
+import tempfile
 import xml.etree.ElementTree as ElementTree
 
 MAX_BYTES = 5 * 1024 * 1024
 ALLOWED_PREFIXES = (".github/scripts/",)
+
+
+def _resolved_report(report):
+    resolved = pathlib.Path(os.path.realpath(report))
+    roots = [pathlib.Path.cwd(), pathlib.Path(tempfile.gettempdir())]
+    if os.environ.get("RUNNER_TEMP"):
+        roots.append(pathlib.Path(os.environ["RUNNER_TEMP"]))
+    if not any(resolved.is_relative_to(root.resolve()) for root in roots):
+        raise ValueError(f"coverage report path escapes allowed roots: {report}")
+    return resolved
 
 
 def _check_rate(element, attribute):
@@ -29,8 +41,20 @@ def _check_rate(element, attribute):
         raise ValueError(f"{attribute}={value!r} is outside [0, 1]")
 
 
-def validate(report):
-    report = pathlib.Path(report)
+def _check_class(element):
+    filename = element.get("filename", "")
+    normalized = filename.replace("\\", "/")
+    if normalized.startswith("./"):
+        normalized = normalized[2:]
+    if ".." in pathlib.PurePosixPath(normalized).parts:
+        raise ValueError(f"class filename escapes the tree: {filename!r}")
+    if "/" in normalized and not normalized.startswith(ALLOWED_PREFIXES):
+        raise ValueError(f"class filename outside .github/scripts: {filename!r}")
+    if "/" not in normalized and not normalized.endswith(".py"):
+        raise ValueError(f"class filename is not a Python file: {filename!r}")
+
+
+def _read_report(report):
     siblings = [p for p in report.parent.rglob("*") if p.is_file()]
     if siblings != [report]:
         raise ValueError(
@@ -41,24 +65,18 @@ def validate(report):
         raise ValueError(f"coverage report is {len(data)} bytes, over {MAX_BYTES}")
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
         raise ValueError("coverage report must not carry a DOCTYPE or entities")
-    root = ElementTree.fromstring(data)
+    return data
+
+
+def validate(report):
+    root = ElementTree.fromstring(_read_report(_resolved_report(report)))
     if root.tag != "coverage":
         raise ValueError(f"root element is {root.tag!r}, not 'coverage'")
     for element in root.iter():
         _check_rate(element, "line-rate")
         _check_rate(element, "branch-rate")
         if element.tag == "class":
-            filename = element.get("filename", "")
-            normalized = filename.replace("\\", "/")
-            if normalized.startswith("./"):
-                normalized = normalized[2:]
-            if ".." in pathlib.PurePosixPath(normalized).parts:
-                raise ValueError(f"class filename escapes the tree: {filename!r}")
-            if "/" in normalized and not normalized.startswith(ALLOWED_PREFIXES):
-                raise ValueError(
-                    f"class filename outside .github/scripts: {filename!r}")
-            if "/" not in normalized and not normalized.endswith(".py"):
-                raise ValueError(f"class filename is not a Python file: {filename!r}")
+            _check_class(element)
 
 
 def main(argv):
