@@ -141,6 +141,15 @@ def _container(indent, depth, offset, list_indents):
     return depth, None
 
 
+def _advance_paragraph(paragraph, paragraph_container, stripped, container):
+    """The open paragraph after this line: extended, replaced, or ended."""
+    if not stripped or _HEADING.match(stripped) or set(stripped) in ({"="}, {"-"}):
+        return [], None
+    if container == paragraph_container:
+        return paragraph + [stripped], container
+    return [stripped], container
+
+
 def check_lines(lines):
     """Return the list of glossary-format problems in these lines."""
     problems = []
@@ -160,15 +169,8 @@ def check_lines(lines):
         problem = _line_heading_problem(number, stripped, same_container, state)
         if problem:
             problems.append(problem)
-        if stripped and not _HEADING.match(stripped) and set(stripped) not in ({"="}, {"-"}):
-            if container == paragraph_container:
-                paragraph.append(stripped)
-            else:
-                paragraph = [stripped]
-                paragraph_container = container
-        else:
-            paragraph = []
-            paragraph_container = None
+        paragraph, paragraph_container = _advance_paragraph(
+            paragraph, paragraph_container, stripped, container)
 
     if not state["title"]:
         problems.append("missing '# {Context Name}' title")
