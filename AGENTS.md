@@ -131,7 +131,9 @@ Five canonical roles mapped 1:1 to label strings: `needs-triage`, `needs-info`, 
 
 ### Domain docs
 
-Single-context: one `GLOSSARY.md` + `docs/adr/` at repo root. `GLOSSARY.md` is vocabulary only — term definitions and avoided synonyms, no implementation detail; update it only when vocabulary changes. See `docs/agents/domain.md`.
+Single-context: one `GLOSSARY.md` + `docs/adr/` at repo root. See `docs/agents/domain.md`.
+
+`GLOSSARY.md` is the project's ubiquitous language: every agent uses its terms, with its meanings, in code, tests, issues, and discussion, and does not drift to synonyms it lists under `_Avoid_`. It is a glossary and nothing else — no implementation detail, no spec, no scratch pad. The component that designs or proposes work (the domain-modeling step, before spec-writing) owns updating it: when a term is resolved or sharpened during design, update `GLOSSARY.md` inline at that moment, in the same change. Format: under `## Language` (grouped under subheadings when natural clusters emerge), each entry is `**Term**:` followed by a one-or-two-sentence definition of what the term IS, bolding other glossary terms it mentions, then an `_Avoid_:` line listing rejected synonyms. Only terms specific to this project belong; general programming concepts do not. There is deliberately no checker or test suite for this file — the format is enforced by these instructions and by review.
 
 ### Idea generation
 
