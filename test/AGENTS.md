@@ -11,18 +11,9 @@ For agents writing tests under `test/`. Supplements the
   the silent miscompile it guards.
 - Every assertion must discriminate: it fails if the behavior is
   wrong, and no skip, fallback, or early exit bypasses it.
-
-## Running tests
-
-Use the NUnitLite TestRunner, not `dotnet test` (vstest's testhost
-deadlocks on startup in the dev VM):
-
-```bash
-dotnet run --project test/GameVM.TestRunner
-dotnet run --project test/GameVM.TestRunner -- --test=GameVM.Compiler.Core.Tests.MyFixture
-```
-
-Name the executor when reporting results.
+- The hex-sequence step (`the output binary should contain the
+  hex sequence`) is not available for new scenarios; assert what
+  the programmer observes, via the behavioral step library.
 
 ## MAME scenarios
 

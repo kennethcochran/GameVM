@@ -27,16 +27,11 @@ For agents touching compiler source under `src/`. Supplements the
 .NET 10 SDK; JDK 21+ only for ANTLR parser generation. All warnings
 are errors, including Sonar and Roslyn analyzer warnings.
 
-Build via nudge, never bare `dotnet build`. Follow each guide's
+Build via nudge (command in root AGENTS.md). Follow each guide's
 "Do this"; heed "AVOID" — it names the metric-gaming dodges. Fix the
 underlying issue, then rebuild to confirm the diagnostic is gone
 because the code changed. If a guide is wrong or missing, file it at
 `kennethcochran/nudge`.
-
-```bash
-DOTNET_ROOT=$HOME/dotnet PATH=$HOME/.dotnet/tools:$HOME/dotnet:$PATH \
-  nudge --sln GameVM.sln --baseline .nudge/baseline.txt
-```
 
 ## Sonar
 

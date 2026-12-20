@@ -22,12 +22,28 @@ Pipeline: HLIR → MLIR → LLIR → ROM.
 4. Silent miscompilation is the worst defect. Semantics are defined
    once in the IR, identical on every backend. Never narrow, drop a
    carry, or wrap silently where source semantics define a wider
-   result. Do not assume a wide machine: targets are 8–32 bit with
-   severely limited ROM, RAM, and registers.
+   result. Silent failure is a defect: loud error or correct
+   behavior, never a quiet no-op. Do not assume a wide machine:
+   targets are 8–32 bit with severely limited ROM, RAM, and
+   registers.
 5. Never bypass pre-commit hooks (`--no-verify` is a severe
    violation). If a hook fails, fix the cause and retry. The full
    suite runs in GitHub `Build & Test`, not locally; failing spec
    tests committed red are never blocked locally.
+
+## Commands
+
+Build/quality gate and local suite, exact:
+
+```bash
+nudge --sln GameVM.sln --baseline .nudge/baseline.txt
+GAMEVM_SKIP_MAME=1 dotnet run --project test/GameVM.TestRunner
+# one fixture: append -- --test=<Full.Test.Name.Filter>
+```
+
+Never bare `dotnet build` or `dotnet test`. Name the executor
+(NUnitLite TestRunner) when reporting results; a test run that
+never executed is a blocker to report, not a pass.
 
 ## Glossary
 
