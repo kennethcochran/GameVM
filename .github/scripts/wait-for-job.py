@@ -62,7 +62,7 @@ def main(argv=None):
     try:
         conclusion = wait(fetch_jobs, args.job, args.timeout_seconds,
                           args.interval_seconds)
-    except (TimeoutError, KeyError, OSError, ValueError) as error:
+    except (KeyError, OSError, ValueError) as error:
         print(f"wait-for-job: {error}", file=sys.stderr)
         return 1
     print(f"{args.job} completed: {conclusion}")
