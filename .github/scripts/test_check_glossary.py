@@ -163,6 +163,18 @@ class CheckLinesTests(unittest.TestCase):
     def test_list_item_thematic_break_after_definition_is_not_setext(self):
         self.assertEqual([], problems("", "- A definition", "- ---"))
 
+    def test_spaced_star_break_then_setext_heading_is_rejected(self):
+        found = problems("", "* * *", "Architecture", "---")
+        self.assertTrue(any("Architecture" in p for p in found))
+
+    def test_consecutive_list_items_are_not_setext(self):
+        self.assertEqual([], problems("", "- A definition", "- ==="))
+
+    def test_fresh_list_item_starts_a_new_paragraph(self):
+        found = problems("", "- A definition", "- Architecture", "  ---")
+        self.assertTrue(any("'Architecture'" in p for p in found))
+        self.assertFalse(any("A definition" in p for p in found))
+
     def test_missing_title_and_language_are_reported(self):
         found = check_glossary.check_lines(["Just prose."])
         self.assertTrue(any("title" in p for p in found))

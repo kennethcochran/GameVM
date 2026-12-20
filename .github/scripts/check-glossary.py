@@ -123,7 +123,10 @@ def _unquote(line):
             expanded = expanded[1:]
     indent = len(expanded) - len(expanded.lstrip(" "))
     stripped = expanded.strip()
-    item = _LIST_ITEM.match(stripped)
+    # A thematic break is classified before list markers are stripped:
+    # `* * *` (and `- ---`) is a break, not a list item whose content
+    # happens to be a marker.
+    item = None if _is_thematic_break(stripped) else _LIST_ITEM.match(stripped)
     offset = None
     if item:
         spaces = len(item.group(2).expandtabs(4))
@@ -165,12 +168,16 @@ def _is_lazy_continuation(stripped, depth, paragraph_container):
                 or set(stripped) in ({"="}, {"-"}))
 
 
-def _advance_paragraph(paragraph, paragraph_container, stripped, container):
-    """The open paragraph after this line: extended, replaced, or ended."""
+def _advance_paragraph(paragraph, paragraph_container, stripped, container,
+                       new_item=False):
+    """The open paragraph after this line: extended, replaced, or ended.
+
+    A fresh list item always starts a new paragraph, even in the same
+    container as the previous item."""
     if (not stripped or _HEADING.match(stripped) or _is_thematic_break(stripped)
             or set(stripped) in ({"="}, {"-"})):
         return [], None
-    if container == paragraph_container:
+    if container == paragraph_container and not new_item:
         return paragraph + [stripped], container
     return [stripped], container
 
@@ -189,16 +196,16 @@ def check_lines(lines):
                                 stripped, paragraph_container)
                      if stripped else None)
         problems.extend(_content_problems(number, line, stripped))
-        # A thematic break as list-item content (`- ---`) is a break,
-        # not a Setext underline for the previous item's paragraph.
-        list_break = offset is not None and _is_thematic_break(stripped)
+        # A fresh list item starts a new paragraph: its content (`- ===`,
+        # `- ---`) never underlines the previous item's paragraph.
         same_container = (paragraph if container == paragraph_container
-                          and not list_break else [])
+                          and offset is None else [])
         problem = _line_heading_problem(number, stripped, same_container, state)
         if problem:
             problems.append(problem)
         paragraph, paragraph_container = _advance_paragraph(
-            paragraph, paragraph_container, stripped, container)
+            paragraph, paragraph_container, stripped, container,
+            new_item=offset is not None)
 
     if not state["title"]:
         problems.append("missing '# {Context Name}' title")
