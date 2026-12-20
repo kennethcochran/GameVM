@@ -34,12 +34,15 @@ jobs:
           if-no-files-found: error
 
   test:
-    # The glossary job must not gate the platform tests: only the
-    # Ubuntu leg consumes its coverage artifact, so a glossary or
+    # No job-level needs on the glossary job: only the Ubuntu leg
+    # consumes its coverage artifact, so every leg starts at once and
+    # the Ubuntu leg waits for the glossary job at download time,
+    # after its own setup has run in parallel. A glossary or
     # package-download failure still lets every test leg run (the
     # Ubuntu leg then analyzes without Python coverage).
-    needs: glossary
-    if: ${{ always() && !cancelled() }}
+    permissions:
+      contents: read
+      actions: read
     name: Test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -60,36 +63,12 @@ jobs:
         with:
           fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
 
-      # Coverage XML from the secret-free glossary job, fed to Sonar
-      # below. The artifact is untrusted (third-party code ran in
-      # that job), so it lands outside the checkout, is validated
-      # against the single-report boundary, and only the validated
-      # report crosses into the workspace.
-      # The report feeds only Sonar's Python coverage; it must never
-      # gate the platform tests. A failed download, a rejected
-      # report, or a failed copy stays visible as a failed step, the
-      # Ubuntu leg then analyzes without Python coverage, and only a
-      # validated report is copied into the workspace.
-      - name: Download Python coverage
-        id: python-coverage-download
-        if: matrix.os == 'ubuntu-latest' && needs.glossary.result == 'success'
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: python-coverage
-          path: ${{ runner.temp }}/python-coverage
-      - name: Validate Python coverage
-        id: python-coverage-validate
-        if: matrix.os == 'ubuntu-latest' && steps.python-coverage-download.outcome == 'success'
-        continue-on-error: true
-        run: |
-          python3 .github/scripts/validate-python-coverage.py \
-            "$RUNNER_TEMP/python-coverage"
-      - name: Copy validated Python coverage
-        if: matrix.os == 'ubuntu-latest' && steps.python-coverage-validate.outcome == 'success'
-        continue-on-error: true
-        run: |
-          cp "$RUNNER_TEMP/python-coverage/python-coverage.xml" python-coverage.xml || { rm -f python-coverage.xml; exit 1; }
+      # A python-coverage.xml the checkout itself brought in is not
+      # the validated report and must never reach Sonar as if it
+      # were; only the handoff below may create that file.
+      - name: Remove any checkout-supplied Python coverage
+        if: matrix.os == 'ubuntu-latest'
+        run: rm -f python-coverage.xml
 
       # --- Platform-Specific MAME Installation ---
 
@@ -176,6 +155,49 @@ jobs:
         run: |
           dotnet tool install --global dotnet-coverage
 
+      # Coverage XML from the secret-free glossary job, fed to Sonar
+      # below. The artifact is untrusted (third-party code ran in
+      # that job), so it lands outside the checkout, is validated
+      # against the single-report boundary, and only the validated
+      # report crosses into the workspace.
+      # The report feeds only Sonar's Python coverage; it must never
+      # gate the platform tests. A failed wait, download, validation,
+      # or copy stays visible as a failed step, the Ubuntu leg then
+      # analyzes without Python coverage, and only a validated
+      # report is copied into the workspace. The wait sits here, not
+      # in a job-level needs, so the other legs never wait on the
+      # glossary job and this leg's setup above runs in parallel.
+      - name: Wait for Glossary checker
+        id: glossary-wait
+        if: matrix.os == 'ubuntu-latest'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/wait-for-job.py \
+            --job "Glossary checker" --timeout-seconds 900
+      - name: Download Python coverage
+        id: python-coverage-download
+        if: matrix.os == 'ubuntu-latest' && steps.glossary-wait.outputs.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: python-coverage
+          path: ${{ runner.temp }}/python-coverage
+      - name: Validate Python coverage
+        id: python-coverage-validate
+        if: matrix.os == 'ubuntu-latest' && steps.python-coverage-download.outcome == 'success'
+        continue-on-error: true
+        run: |
+          python3 .github/scripts/validate-python-coverage.py \
+            "$RUNNER_TEMP/python-coverage"
+      - name: Copy validated Python coverage
+        id: python-coverage-copy
+        if: matrix.os == 'ubuntu-latest' && steps.python-coverage-validate.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cp "$RUNNER_TEMP/python-coverage/python-coverage.xml" python-coverage.xml || { rm -f python-coverage.xml; exit 1; }
+
       - name: Build and analyze (Windows)
         if: matrix.os == 'windows-latest'
         env:
@@ -208,6 +230,10 @@ jobs:
         if: matrix.os != 'windows-latest'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          # The copy step's own outcome is the proof of validation;
+          # the file's mere presence is not, since a checkout could
+          # have supplied it.
+          PYTHON_COVERAGE_PROMOTED: ${{ steps.python-coverage-copy.outcome }}
         shell: bash
         run: |
           # Tee the build log so the nudge dogfooding step can analyze the diagnostics.
@@ -223,7 +249,7 @@ jobs:
           # TestRunner instead (vstest testhost deadlocks in some environments).
           if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
             python_coverage=()
-            if [ -f python-coverage.xml ]; then
+            if [ "$PYTHON_COVERAGE_PROMOTED" = "success" ] && [ -f python-coverage.xml ]; then
               python_coverage=(/d:sonar.python.coverage.reportPaths="python-coverage.xml")
             fi
             ~/.sonar/scanner/dotnet-sonarscanner begin /k:"kennethcochran_GameVM" /o:"kennethcochran" /d:sonar.host.url="https://sonarcloud.io" /d:sonar.token="$SONAR_TOKEN" /d:sonar.cs.vscoveragexml.reportsPaths="coverage.xml" "${python_coverage[@]}" /d:sonar.qualitygate.wait=true
