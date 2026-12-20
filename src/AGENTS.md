@@ -7,7 +7,9 @@ For agents touching compiler source under `src/`. Supplements the
 
 - **HLIR**: language-agnostic tree preserving high-level semantics.
 - **MLIR**: control-flow graph; optimizations and resource
-  management. MLIR has its own types and uses no LLIR types.
+  management. The intended design gives MLIR its own types, with
+  no LLIR types; arithmetic and branch markers still borrow LLIR
+  kinds, and separating them is tracked under `MLIR-own-types`.
 - **LLIR**: accumulator-based virtual ISA, close to machine code.
   Definitions live in `GameVM.Compiler.Core/IR/`; there is no
   separate ISA document. `LowLevelIR.cs` is the obsolete legacy
