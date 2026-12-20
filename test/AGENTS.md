@@ -1,47 +1,33 @@
 # GameVM Agent Instructions — test/
 
-This file provides guidance for AI assistants and coding agents writing tests in the `test/`
-folder. It supplements the [root AGENTS.md](../AGENTS.md).
+For agents writing tests under `test/`. Supplements the
+[root AGENTS.md](../AGENTS.md).
 
-## Testing Strategy
+- Unit tests: NUnit, `test/GameVM.Compiler.*.Tests/`.
+- Acceptance/end-to-end: Reqnroll/Gherkin,
+  `test/GameVM.Compiler.Specs/`.
+- A `Then` step asserts observable behavior, never emitted bytes.
+  Exact codegen belongs in NUnit; a byte pin needs a comment naming
+  the silent miscompile it guards.
+- Every assertion must discriminate: it fails if the behavior is
+  wrong, and no skip, fallback, or early exit bypasses it.
 
-### Unit Tests (NUnit)
-- Located in `test/GameVM.Compiler.*.Tests/`
-- Test individual components in isolation
-- Use descriptive test names following pattern: `Method_Scenario_ExpectedResult`
+## Running tests
 
-### BDD Tests (Reqnroll/Gherkin)
-- Located in `test/GameVM.Compiler.Specs/`
-- Scenario-based end-to-end tests covering language features
-- Validate backend code generation
-- Verify behavior correctness
-
-### Running Tests
-
-The default test runner is `test/GameVM.TestRunner`, a NUnitLite-based console
-app that runs all test assemblies in-process. Use it instead of `dotnet test`:
-vstest's testhost deadlocks on startup in some environments (notably the
-project's dev VM), while the NUnitLite runner executes the same NUnit tests
-directly with no testhost, no sockets, and no datacollector.
+Use the NUnitLite TestRunner, not `dotnet test` (vstest's testhost
+deadlocks on startup in the dev VM):
 
 ```bash
-# Run all tests (default runner)
 dotnet run --project test/GameVM.TestRunner
-
-# Run with an NUnitLite filter (e.g. single fixture)
 dotnet run --project test/GameVM.TestRunner -- --test=GameVM.Compiler.Core.Tests.MyFixture
-
-# Legacy: dotnet test (vstest). Only use where vstest is known to work;
-# it hangs on testhost startup in the dev VM.
-dotnet test
 ```
 
-### MAME Execution Scenarios
+Name the executor when reporting results.
 
-The BDD scenarios in `test/GameVM.Compiler.Specs/Features/MameExecution.feature` run
-compiled ROMs in real MAME to verify behavioral correctness on the target hardware.
-They require a MAME install (`dotnet run --project src/GameVM.DevTools -- mame install`);
-on machines without MAME, or on headless hosts with no display, the scenarios report
-**skipped**, not failed. Set `GAMEVM_SKIP_MAME=1` to force the skip (and silence the
-skip message) when MAME is installed but unusable.
+## MAME scenarios
 
+`test/GameVM.Compiler.Specs/Features/MameExecution.feature` runs
+compiled ROMs in real MAME (`dotnet run --project
+src/GameVM.DevTools -- mame install`). Without MAME or a display,
+scenarios report skipped, not failed. `GAMEVM_SKIP_MAME=1` forces
+the skip.
