@@ -160,6 +160,9 @@ class CheckLinesTests(unittest.TestCase):
         self.assertEqual(
             [], problems("", "> - A definition", ">   continued.", "> ---"))
 
+    def test_list_item_thematic_break_after_definition_is_not_setext(self):
+        self.assertEqual([], problems("", "- A definition", "- ---"))
+
     def test_missing_title_and_language_are_reported(self):
         found = check_glossary.check_lines(["Just prose."])
         self.assertTrue(any("title" in p for p in found))

@@ -189,7 +189,11 @@ def check_lines(lines):
                                 stripped, paragraph_container)
                      if stripped else None)
         problems.extend(_content_problems(number, line, stripped))
-        same_container = paragraph if container == paragraph_container else []
+        # A thematic break as list-item content (`- ---`) is a break,
+        # not a Setext underline for the previous item's paragraph.
+        list_break = offset is not None and _is_thematic_break(stripped)
+        same_container = (paragraph if container == paragraph_container
+                          and not list_break else [])
         problem = _line_heading_problem(number, stripped, same_container, state)
         if problem:
             problems.append(problem)
