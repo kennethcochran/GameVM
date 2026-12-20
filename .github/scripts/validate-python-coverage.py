@@ -19,14 +19,18 @@ MAX_BYTES = 5 * 1024 * 1024
 ALLOWED_PREFIXES = (".github/scripts/",)
 
 
-def _resolved_report(report):
-    resolved = pathlib.Path(os.path.realpath(report))
-    roots = [pathlib.Path.cwd(), pathlib.Path(tempfile.gettempdir())]
+def _resolved_report(directory):
+    # The report name is fixed; only its directory is supplied, and
+    # that directory must resolve under an allowed root.
+    resolved_dir = os.path.realpath(directory)
+    roots = [os.path.realpath(pathlib.Path.cwd()),
+             os.path.realpath(tempfile.gettempdir())]
     if os.environ.get("RUNNER_TEMP"):
-        roots.append(pathlib.Path(os.environ["RUNNER_TEMP"]))
-    if not any(resolved.is_relative_to(root.resolve()) for root in roots):
-        raise ValueError(f"coverage report path escapes allowed roots: {report}")
-    return resolved
+        roots.append(os.path.realpath(os.environ["RUNNER_TEMP"]))
+    if not any(resolved_dir == root or resolved_dir.startswith(root + os.sep)
+               for root in roots):
+        raise ValueError(f"coverage directory escapes allowed roots: {directory}")
+    return pathlib.Path(resolved_dir) / "python-coverage.xml"
 
 
 def _check_rate(element, attribute):
@@ -81,7 +85,7 @@ def validate(report):
 
 def main(argv):
     if len(argv) != 2:
-        print("usage: validate-python-coverage.py <report.xml>", file=sys.stderr)
+        print("usage: validate-python-coverage.py <report-directory>", file=sys.stderr)
         return 2
     try:
         validate(argv[1])

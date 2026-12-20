@@ -75,8 +75,8 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && needs.glossary.result == 'success'
         run: |
           python3 .github/scripts/validate-python-coverage.py \
-            "$RUNNER_TEMP/python-coverage/python-coverage.xml"
-          cp "$RUNNER_TEMP/python-coverage/python-coverage.xml" python-coverage.xml
+            "$RUNNER_TEMP/python-coverage"
+          cp "$RUNNER_TEMP/python-coverage" python-coverage.xml
 
       # --- Platform-Specific MAME Installation ---
 
