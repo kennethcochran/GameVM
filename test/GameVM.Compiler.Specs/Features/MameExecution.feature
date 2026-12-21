@@ -189,7 +189,7 @@ Feature: MAME Execution Validation
       program FunctionReturn;
       var x: integer;
       var y: integer;
-      function Seven: Integer;
+      function Seven(n: Integer): Integer;
       begin
           Seven := 42;
           y := 7;
@@ -203,8 +203,10 @@ Feature: MAME Execution Validation
     # x allocates to $80 and y to $81. Seven returns 42 by assigning its
     # function name, then does other work (y := 7) before returning, so
     # the value x receives must be the returned 42 ($2A), not the 7 the
-    # callee computed last. The dummy argument is the call shape the
-    # frontend accepts today; parameter passing is a separate slice.
+    # callee computed last. Seven takes a parameter because that is the
+    # call shape the frontend accepts: parameter passing and arity
+    # checking landed with PR #83, and a bare zero-argument call is
+    # still rejected as an undefined variable.
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 2A"
     And MAME execution output should contain "$81: 07"
@@ -215,7 +217,7 @@ Feature: MAME Execution Validation
       program FunctionReturnExpression;
       var x: integer;
       var y: integer;
-      function Seven: Integer;
+      function Seven(n: Integer): Integer;
       begin
           Seven := 42;
           y := 7;
@@ -237,7 +239,7 @@ Feature: MAME Execution Validation
       program FunctionReturnTwice;
       var x: integer;
       var y: integer;
-      function Seven: Integer;
+      function Seven(n: Integer): Integer;
       begin
           y := y + 1;
           Seven := y;
@@ -250,10 +252,9 @@ Feature: MAME Execution Validation
     When I compile the program
     And I run the program in MAME
     # The first call returns 41 and the second 42, so x ($80) must
-    # hold 83 ($53) and y ($82) must end at 42 ($2A). Capturing each
+    # hold 83 ($53) and y ($81) must end at 42 ($2A). Capturing each
     # call's value at call time is what keeps the first result from
-    # being overwritten by the second call; today both calls yield
-    # the accumulator's leftover high byte and x ends at 0.
+    # being overwritten by the second call.
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 53"
-    And MAME execution output should contain "$82: 2A"
+    And MAME execution output should contain "$81: 2A"

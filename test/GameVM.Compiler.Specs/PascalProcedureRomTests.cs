@@ -365,20 +365,22 @@ public class PascalProcedureRomTests
     {
         // `x := Seven(0)` must store 42 — the value Seven assigned to its
         // function name — not 7, the value of the callee's last statement
-        // (`y := 7`). Today the caller stores the accumulator straight
-        // after the JSR (JSR Seven; STA $80), and the accumulator holds
-        // whatever the callee computed last, so x silently becomes 7.
-        // The result sits in the function-name slot ($82: x = $80,
-        // y = $81, Seven = $82); capturing it means loading that slot
-        // either in the callee just before its RTS or in the caller just
-        // after the JSR, before the store to x. This pin accepts either
-        // side — what it forbids is the silent miscompile where neither
-        // load exists and the stale accumulator is stored.
+        // (`y := 7`). Seven takes a parameter because that is the call
+        // shape the frontend accepts (parameter passing and arity
+        // checking landed with PR #83; a dummy argument on a
+        // zero-parameter function is rejected, and a bare zero-argument
+        // call is still rejected as an undefined variable). The result
+        // sits in the function-name slot ($82: x = $80, y = $81,
+        // Seven = $82); capturing it means loading that slot either in
+        // the callee just before its RTS or in the caller after the JSR,
+        // before the store to x (directly or through a temp). This pin
+        // accepts either side — what it forbids is the silent miscompile
+        // where neither load exists and the stale accumulator is stored.
         var result = Compile(
             "program Probe;\n" +
             "var x: Integer;\n" +
             "var y: Integer;\n" +
-            "function Seven: Integer;\n" +
+            "function Seven(n: Integer): Integer;\n" +
             "begin\n" +
             "  Seven := 42;\n" +
             "  y := 7;\n" +
@@ -408,13 +410,15 @@ public class PascalProcedureRomTests
         // so the accumulator holds 42 again when control returns.
         bool calleeReloads = rom.AsSpan(bodyStart + 8, 3).ToArray()
             .SequenceEqual(new byte[] { 0xA5, 0x82, 0x60 });
-        // Caller-side capture: LDA $82; STA $80 right after the JSR, so x
-        // is stored from the function-name slot, not the accumulator.
-        bool callerLoads = rom.AsSpan(jsrAt + 3, 4).ToArray()
-            .SequenceEqual(new byte[] { 0xA5, 0x82, 0x85, 0x80 });
+        // Caller-side capture: LDA $82 after the JSR and before the store
+        // to x (STA $80), directly or through a temp, so x is stored from
+        // the function-name slot, not the accumulator.
+        int loadAt = IndexOfSequence(rom, jsrAt + 3, 0xA5, 0x82);
+        int storeAt = IndexOfSequence(rom, jsrAt + 3, 0x85, 0x80);
+        bool callerLoads = loadAt >= 0 && storeAt > loadAt;
 
         Assert.That(calleeReloads || callerLoads, Is.True,
-            "the return value must be captured from the function-name slot $82 (LDA $82 before the callee's RTS, or LDA $82; STA $80 after the caller's JSR) — storing the accumulator straight after the JSR stores 7, the callee's last assignment, not the 42 it returned");
+            "the return value must be captured from the function-name slot $82 (LDA $82 before the callee's RTS, or LDA $82 after the caller's JSR and before STA $80) — storing the accumulator straight after the JSR stores 7, the callee's last assignment, not the 42 it returned");
     }
 
     [Test]
@@ -430,7 +434,7 @@ public class PascalProcedureRomTests
         var result = Compile(
             "program Probe;\n" +
             "var x: Integer;\n" +
-            "function Seven: Integer;\n" +
+            "function Seven(n: Integer): Integer;\n" +
             "begin\n" +
             "  Seven := 42;\n" +
             "end;\n" +
@@ -455,13 +459,14 @@ public class PascalProcedureRomTests
 
         bool storesAccumulator = rom.AsSpan(jsrAt + 3, 2).ToArray()
             .SequenceEqual(new byte[] { 0x85, 0x80 });
-        bool callerLoads = rom.AsSpan(jsrAt + 3, 4).ToArray()
-            .SequenceEqual(new byte[] { 0xA5, 0x81, 0x85, 0x80 });
+        int loadAt = IndexOfSequence(rom, jsrAt + 3, 0xA5, 0x81);
+        int storeAt = IndexOfSequence(rom, jsrAt + 3, 0x85, 0x80);
+        bool callerLoads = loadAt >= 0 && storeAt > loadAt;
         bool calleeReloads = rom.AsSpan(bodyStart + 4, 3).ToArray()
             .SequenceEqual(new byte[] { 0xA5, 0x81, 0x60 });
 
         Assert.That(storesAccumulator || callerLoads || calleeReloads, Is.True,
-            "x must receive Seven's result: STA $80 after the JSR, LDA $81; STA $80 after the JSR, or LDA $81 before the callee's RTS");
+            "x must receive Seven's result: STA $80 after the JSR, LDA $81 after the JSR and before STA $80, or LDA $81 before the callee's RTS");
     }
 
     [Test]

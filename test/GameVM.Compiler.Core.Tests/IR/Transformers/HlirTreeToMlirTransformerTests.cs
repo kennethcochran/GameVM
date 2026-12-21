@@ -2732,20 +2732,22 @@ public class HlirTreeToMlirTransformerTests
     {
         // `x := Seven(0)` must capture the value the callee assigned to
         // its function name (42), even though the callee does other work
-        // afterwards (`y := 7`). Today the call expression lowers to
-        // Call(seven); Assign(__tmp_0, 0); Assign(x, __tmp_0): the temp
-        // declaration names whatever the accumulator happens to hold on
-        // return — here 7, the callee's last assignment — and nothing in
-        // the stream ever reads the function-name slot where 42 sits.
-        // The capture may live on either side of the call: the caller
-        // assigns its result temp from the callee's return slot, or the
-        // callee loads that slot into the return path immediately before
-        // its CalleeReturn. What may not happen is neither.
+        // afterwards (`y := 7`). Seven takes a parameter because that is
+        // the call shape the frontend accepts: parameter passing and
+        // arity checking landed with PR #83, so a dummy argument on a
+        // zero-parameter function is now rejected before return capture
+        // is exercised, and a bare zero-argument call (`x := Seven`) is
+        // still rejected as an undefined variable. The capture may live
+        // on either side of the call: the caller assigns its result temp
+        // from the callee's return slot, or the callee loads that slot
+        // into the return path immediately before its CalleeReturn. What
+        // may not happen is neither — a bare temp declaration after the
+        // call captures whatever the accumulator last held (7, not 42).
         const string source =
             "program Probe;\n" +
             "var x: Integer;\n" +
             "var y: Integer;\n" +
-            "function Seven: Integer;\n" +
+            "function Seven(n: Integer): Integer;\n" +
             "begin\n" +
             "  Seven := 42;\n" +
             "  y := 7;\n" +
@@ -2767,11 +2769,14 @@ public class HlirTreeToMlirTransformerTests
             if (mlir.GetKind(i) == (byte)MlirInstructionKind.Return &&
                 ((InstructionFlag)mlir.GetFlags(i)).HasFlag(InstructionFlag.CalleeReturn))
                 returnIdx = i;
+            // Caller-side capture: an Assign after the Call whose value
+            // operand is the callee's return slot — named for the
+            // function (`seven`) or its result slot (`__result$seven`).
             if (callIdx >= 0 && i > callIdx &&
                 mlir.GetKind(i) == (byte)MlirInstructionKind.Assign &&
                 ops.Length > 1 &&
-                pool.Resolve(ops[0]).StartsWith("__tmp_", StringComparison.Ordinal) &&
-                string.Equals(pool.Resolve(ops[1]), "seven", StringComparison.OrdinalIgnoreCase))
+                (string.Equals(pool.Resolve(ops[1]), "seven", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(pool.Resolve(ops[1]), "__result$seven", StringComparison.OrdinalIgnoreCase)))
                 callerCaptures = true;
         }
 
@@ -2809,7 +2814,7 @@ public class HlirTreeToMlirTransformerTests
         }
 
         Assert.That(callerCaptures || calleeCaptures, Is.True,
-            "the MLIR must capture the callee's return value: either the caller assigns its result temp from the seven return slot after the Call, or the callee loads that slot into the return path before its CalleeReturn — Assign(__tmp_0, 0) alone captures whatever the accumulator last held (7, not 42)");
+            "the MLIR must capture the callee's return value: either the caller assigns a slot from the seven return slot (__result$seven) after the Call, or the callee loads that slot into the return path before its CalleeReturn — a bare temp declaration alone captures whatever the accumulator last held (7, not 42)");
     }
 
     [Test]
