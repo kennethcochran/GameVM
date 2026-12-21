@@ -5,6 +5,8 @@
             "excludePaths": [
                 ".github/**",
                 ".greptile/**",
+                "**/.greptile/**",
+                "Directory.Build.targets",
                 ".coderabbit.yaml",
                 "test/**/stryker-config.json",
                 "AGENTS.md",
