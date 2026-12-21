@@ -1,0 +1,17 @@
+[
+    {
+        "description": "Project overview and high-level rules every change must follow.",
+        "path": "AGENTS.md"
+    },
+    {
+        "description": "Project glossary: the ubiquitous language for compiler concepts.",
+        "path": "CONTEXT.md"
+    },
+    {
+        "description": "Compiler architecture, development guidelines, and code standards.",
+        "path": "src/AGENTS.md",
+        "scope": [
+            "src/**"
+        ]
+    }
+]

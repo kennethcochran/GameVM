@@ -1,0 +1,25 @@
+{
+    "autoApprove": {
+        "enabled": true,
+        "filters": {
+            "excludePaths": [
+                ".github/**",
+                ".greptile/**",
+                ".coderabbit.yaml"
+            ]
+        },
+        "riskCeiling": "high"
+    },
+    "autoReview": [
+        "open",
+        "push"
+    ],
+    "commentTypes": [
+        "syntax",
+        "logic",
+        "style"
+    ],
+    "ignorePatterns": "**/ANTLR/*.cs\n**/ANTLR/*.interp\n**/ANTLR/*.tokens\n**/*.generated.cs\n**/obj/**\n**/bin/**",
+    "statusCheck": true,
+    "strictness": 2
+}
