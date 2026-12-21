@@ -7,6 +7,8 @@
                 ".greptile/**",
                 "**/.greptile/**",
                 "Directory.Build.targets",
+                "Directory.Build.props",
+                ".editorconfig",
                 ".coderabbit.yaml",
                 "test/**/stryker-config.json",
                 "AGENTS.md",
