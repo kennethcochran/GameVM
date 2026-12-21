@@ -5,7 +5,11 @@
             "excludePaths": [
                 ".github/**",
                 ".greptile/**",
-                ".coderabbit.yaml"
+                ".coderabbit.yaml",
+                "test/**/stryker-config.json",
+                "AGENTS.md",
+                "CONTEXT.md",
+                "src/AGENTS.md"
             ]
         },
         "riskCeiling": "high"

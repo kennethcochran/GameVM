@@ -15,4 +15,8 @@
   Architecture Decision Records under `docs/adr/` are exempt: they record
   decisions and guidance for future work, so forward-looking content is
   their purpose. For ADRs, restrict findings to factual errors, broken or
-  non-relative links, and internal inconsistencies.
+  non-relative links, and internal inconsistencies. A non-ADR doc whose
+  subject is an approved decision or guidance for future work may describe
+  the decided behavior, provided it states plainly at the top that the
+  behavior is not yet implemented; flag a forward-looking doc only when
+  that notice is missing.
