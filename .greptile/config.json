@@ -9,7 +9,9 @@
                 "test/**/stryker-config.json",
                 "AGENTS.md",
                 "CONTEXT.md",
-                "src/AGENTS.md"
+                "src/AGENTS.md",
+                ".config/dotnet-tools.json",
+                "tools/GameVM.CrapGate/**"
             ]
         },
         "riskCeiling": "high"
