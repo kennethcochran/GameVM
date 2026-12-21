@@ -962,6 +962,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 program Test;
                 var a: array[1..10] of integer;
                 var i: integer;
+                var x: integer;
                 begin
                     x := a[i];
                 end.

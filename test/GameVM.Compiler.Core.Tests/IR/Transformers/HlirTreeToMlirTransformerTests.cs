@@ -3035,16 +3035,26 @@ public class HlirTreeToMlirTransformerTests
     {
         // Drive the real seam: Pascal source with an indexed access
         // (a[i]) goes through the frontend to HLIR and then to MLIR.
-        // The indexed access must compute the address as base + index
-        // * element size: the product (index * element size) lowers to
-        // Multiply, the sum (base + product) lowers to Add, and no
-        // comparison may appear.
+        // The indexed access must compute the element address from the
+        // base and the index (base + (index - lower bound) * element
+        // size) and load through it. Today the frontend emits a
+        // BinaryOp with '[' as operator, which the MLIR transformer
+        // rejects loudly in a value position — so the program does not
+        // compile at all, and no address is ever computed.
+        //
+        // The assertions name no MLIR kind values: MLIR is getting its
+        // own kinds (PR #87, "Spec: MLIR has its own types (#86)"), and
+        // pinning borrowed LLIR kinds (Cmp/Add) or a literal kind byte
+        // here would break the moment that lands. What is pinned is
+        // the shape: an arithmetic instruction computes from the index
+        // i, and x is assigned the loaded element — not a comparison
+        // result, and not the array base itself.
         string source = "program Test;\n" +
             "var a: array[1..10] of Integer;\n" +
             "var i: Integer;\n" +
             "var x: Integer;\n" +
             "begin\n" +
-            "  i := 1;\n" +
+            "  i := 2;\n" +
             "  x := a[i];\n" +
             "end.";
         var frontend = new PascalFrontend();
@@ -3063,24 +3073,43 @@ public class HlirTreeToMlirTransformerTests
             }
         }
         Assert.That(foundBracket, Is.False,
-            "a[i] must not produce a BinaryOp with '[' as operator; it must compute base + index * element size");
+            "a[i] must not produce a BinaryOp with '[' as operator; it must compute base + (index - lower bound) * element size");
 
         var pool = frontend.StringPool!;
         var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
 
-        // An indexed access is a value computation: no comparison.
-        Assert.That(FindKindIndex(result, (byte)LlirInstructionKind.Cmp), Is.EqualTo(-1),
-            "an indexed access must not lower to a comparison");
-
-        // '*' (index * element size) lowers to Multiply.
-        int mulIdx = FindKindIndex(result, 210);
-        Assert.That(mulIdx, Is.GreaterThanOrEqualTo(0),
-            "'*' (index * element size) must lower to Multiply, not a comparison");
-
-        // '+' (base + product) lowers to Add.
-        int addIdx = FindKindIndex(result, (byte)LlirInstructionKind.Add);
-        Assert.That(addIdx, Is.GreaterThanOrEqualTo(0),
-            "'+' (base plus the product) must lower to Add");
+        // The address computation is arithmetic on the index: some
+        // instruction that is not a move/control kind takes i as an
+        // operand. (Which arithmetic kind is MLIR's own business once
+        // PR #87 lands; a comparison kind would not be computing an
+        // address, and the end-to-end scenarios pin the values.)
+        byte[] nonArithmeticKinds =
+        {
+            (byte)MlirInstructionKind.Nop,
+            (byte)MlirInstructionKind.Label,
+            (byte)MlirInstructionKind.Branch,
+            (byte)MlirInstructionKind.Assign,
+            (byte)MlirInstructionKind.Call,
+            (byte)MlirInstructionKind.Output,
+            (byte)MlirInstructionKind.Return,
+        };
+        bool computesFromIndex = false;
+        bool assignsX = false;
+        for (int i = 0; i < result.Count; i++)
+        {
+            var ops = result.GetOperands(i);
+            if (!nonArithmeticKinds.Contains(result.GetKind(i)) &&
+                ops.ToArray().Any(op => pool.Resolve(op) == "i"))
+                computesFromIndex = true;
+            if (result.GetKind(i) == (byte)MlirInstructionKind.Assign &&
+                ops.Length > 1 && pool.Resolve(ops[0]) == "x" &&
+                pool.Resolve(ops[1]) != "a")
+                assignsX = true;
+        }
+        Assert.That(computesFromIndex, Is.True,
+            "the element address must be computed arithmetically from the index i (base + (index - lower bound) * element size)");
+        Assert.That(assignsX, Is.True,
+            "x must be assigned the loaded element, not the array base a");
     }
 
     private static int FindKindIndex(InstList mlir, byte kind) => FindKindIndex(mlir, kind, 0);

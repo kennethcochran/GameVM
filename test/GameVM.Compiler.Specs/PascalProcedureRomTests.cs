@@ -1492,42 +1492,4 @@ public class PascalProcedureRomTests
         "  x := 5;\n" +
         "  if x = 5 then x := 1;\n" +
         "end.";
-
-    private const string ArrayWriteAndReadProgram =
-        "program Probe;\n" +
-        "var a: array[1..10] of Integer;\n" +
-        "var i: Integer;\n" +
-        "var x: Integer;\n" +
-        "begin\n" +
-        "  i := 1;\n" +
-        "  a[i] := 7;\n" +
-        "  x := a[i];\n" +
-        "end.";
-
-    [Test]
-    public void ProgramWritingAndReadingArrayElements()
-    {
-        // End to end: writing an array element (a[i] := 7) and reading it
-        // back (x := a[i]) must use the indexed address base + index*element
-        // size, so the store and the load hit the same array slot.
-        var result = Compile(ArrayWriteAndReadProgram);
-
-        Assert.That(result.Success, Is.True, result.ErrorMessage);
-        Assert.That(result.Code, Is.Not.Null);
-        Assert.That(result.Code!.Length, Is.EqualTo(4096));
-
-        byte[] rom = result.Code;
-        const int bodyStart = 15; // past the reset prologue (SEI..BNE clear loop)
-
-        // The write stores 7 into the slot for element i=1: LDA #7; STA <addr>.
-        int storeIdx = IndexOfSequence(rom, bodyStart, 0xA9, 0x07, 0x85);
-        Assert.That(storeIdx, Is.GreaterThanOrEqualTo(0),
-            "the ROM must contain the array element write (LDA #7; STA <addr>)");
-        byte addr = rom[storeIdx + 3];
-
-        // The read loads from that same slot: LDA <addr>.
-        int loadIdx = IndexOfSequence(rom, storeIdx + 4, 0xA5, addr);
-        Assert.That(loadIdx, Is.GreaterThanOrEqualTo(0),
-            "the ROM must load from the written array slot (LDA <addr>)");
-    }
 }

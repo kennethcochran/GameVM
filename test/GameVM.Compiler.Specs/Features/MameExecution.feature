@@ -182,3 +182,57 @@ Feature: MAME Execution Validation
     # reached its JMP * halt loop (termination); no hardcoded PC address needed.
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 03"
+
+  Scenario: Array Elements Are Written And Read Back
+    Given the following Pascal program:
+      """
+      program ArrayAccess;
+      var x: integer;
+      var y: integer;
+      var i: integer;
+      var a: array[5..10] of Integer;
+      begin
+          i := 5;
+          a[i] := 7;
+          i := 10;
+          a[i] := 9;
+          i := 5;
+          x := a[i];
+          i := 10;
+          y := a[i];
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # x allocates to $80 and y to $81. The array's lower bound is 5, so
+    # a[5] is the first element and a[10] the last: writing 7 to a[5]
+    # and 9 to a[10] through a variable index, then reading both back,
+    # must leave 7 in x and 9 in y — each element its own slot, addressed
+    # as base + (index - lower bound) * element size.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 07"
+    And MAME execution output should contain "$81: 09"
+
+  Scenario: Multi Dimensional Array Elements Are Written And Read Back
+    Given the following Pascal program:
+      """
+      program ArrayAccess2D;
+      var x: integer;
+      var y: integer;
+      var a: array[1..3, 1..3] of Integer;
+      begin
+          a[2, 3] := 7;
+          a[3, 2] := 9;
+          x := a[2, 3];
+          y := a[3, 2];
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # x allocates to $80 and y to $81. a[2, 3] and a[3, 2] are different
+    # elements: writing 7 to the first and 9 to the second, then reading
+    # both back, must leave 7 in x and 9 in y — every index contributes
+    # to the address, in order.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 07"
+    And MAME execution output should contain "$81: 09"
