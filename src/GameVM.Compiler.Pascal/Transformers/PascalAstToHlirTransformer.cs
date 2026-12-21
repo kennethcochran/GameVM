@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using GameVM.Compiler.Core.Enums;
+using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR.Buffers;
 using GameVM.Compiler.Core.IR.Hlir;
 using GameVM.Compiler.Core.IR.Soa;
@@ -15,7 +17,8 @@ namespace GameVM.Compiler.Pascal.Transformers
     /// Content contract (visitor is authority, transformer aligns):
     ///  - VisitProgram emits Program -> MethodDeclaration(name="main", child=body Block).
     ///  - VariableDeclaration has an Identifier + TypeDefinition child (payload = pool
-    ///    offset of the type-name text).
+    ///    offset of the type-name text). A TypeDefinition with children is a type
+    ///    declaration (Identifier name + underlying type); it lowers to a Nop.
     ///  - The transformer finds the Program root, lowers its MethodDeclaration body
     ///    recursively (blocks nested in blocks included), and processes function
     ///    MethodDeclaration nodes (payload = name pool offset, child = body Block).
@@ -31,6 +34,53 @@ namespace GameVM.Compiler.Pascal.Transformers
         private readonly StringPool _pool = null!;
         private readonly HlirBuilder _builder = new();
         private readonly Dictionary<uint, uint> _constantValues = new();
+
+        // Identifier scopes, innermost callable last: source name ->
+        // storage slot pool offset. A formal parameter's slot and an
+        // ordinary local's slot are mangled with the declaring
+        // callable's name, so neither shares storage with a
+        // same-named global or another callable's parameter or local
+        // (the backend allocates one slot per name, and a caller's
+        // local is live across the call that would replace it).
+        // Program-level variables are the globals and keep their own
+        // name's slot, as do constants and program-level callables.
+        // A callable declared inside another callable instead gets a
+        // scoped identity (`__callable$outer$helper`): Pascal admits
+        // a same-named declaration in each lexical scope, and the
+        // bare name would make both scopes' helpers share one label,
+        // signature, and result slot downstream. The function result
+        // gets its own slot mangled with that identity
+        // (`__result$helper`), never the identity itself: a top-level
+        // function's identity is its bare name, and a result slot
+        // reusing it would alias any same-named variable — on the
+        // Atari backend, a function named like a TIA write register
+        // would store its result into the hardware register and the
+        // caller would read that address back. These entries also stop an
+        // enclosing callable's parameter or local of the same name
+        // from capturing references that belong to the inner
+        // declaration.
+        private readonly List<Dictionary<string, uint>> _identifierScopes = new();
+
+        // Callable bindings, innermost callable last: source name ->
+        // callable identity pool offset. Kept apart from the
+        // identifier scopes because one name can declare both in a
+        // single scope: a function Q that declares a nested
+        // procedure Q binds `Q := 9` to its result slot and `Q;` to
+        // the nested callable. One shared map lets whichever entry
+        // registers first swallow the other declaration. A binding
+        // registers when its declaration is reached in walk order,
+        // never precollected for the whole scope: semantic analysis
+        // registers declarations in that same order, so a call in an
+        // earlier nested procedure to a visible outer callable binds
+        // to the outer declaration even when a later sibling declares
+        // the same name — precollecting the sibling would retarget
+        // the call to a declaration the analyzer never selected.
+        private readonly List<Dictionary<string, uint>> _callableScopes = new();
+
+        // The callable each scope belongs to, innermost last, parallel
+        // to _callableScopes: a declaration's identity is computed
+        // from its enclosing callable when the declaration is reached.
+        private readonly List<(bool IsProgramEntry, string CallableIdentity)> _callableScopeContexts = new();
         private readonly SymbolTableBuilder _symbolBuilder = new();
         private readonly DeclarationContextBuilder _contextBuilder = new();
         private int _currentContextId;
@@ -47,6 +97,9 @@ namespace GameVM.Compiler.Pascal.Transformers
                 return HlirTree.Empty;
 
             _constantValues.Clear();
+            _identifierScopes.Clear();
+            _callableScopes.Clear();
+            _callableScopeContexts.Clear();
             _currentContextId = _contextBuilder.Add(0, 0, ContextKind.Module);
 
             int programIdx = FindProgramRoot(astTree);
@@ -102,16 +155,76 @@ namespace GameVM.Compiler.Pascal.Transformers
             // body and later folds resolve to the wrong constant.
             var savedConstants = new Dictionary<uint, uint>(_constantValues);
 
-            // Pre-register constants and variable declarations declared in the
-            // method header so body expressions can reference them.
+            // A nested function's own name is its result variable inside its
+            // body, not the enclosing constant of the same name: remove that
+            // entry so identifiers in the body resolve to the result
+            // variable instead of folding to the constant's value. The
+            // restore below returns the enclosing constant afterward.
+            RemoveShadowedConstant(astTree, fnIdx, isProgramEntry);
+
+            // Pre-register constants declared in the method header so body
+            // expressions can reference them, and collect the formal
+            // parameters: a parameter shadows an enclosing constant of the
+            // same name inside the body, exactly as the function result
+            // variable does, or body reads would fold to the constant
+            // instead of loading the argument the caller stored.
+            //
+            // Each parameter gets a slot mangled with the callable's
+            // name (`__param$f$x`): parameters are locals, and carrying
+            // only the source name would share storage with a
+            // same-named global (calling F(2) would overwrite the
+            // caller's x) and with every other callable's x. The `$`
+            // separators cannot appear in a Pascal identifier, so the
+            // mangled name never collides with a user variable. Body
+            // references resolve through the scope pushed below, so
+            // reads and assignment targets name the parameter slot.
+            string callableName = _pool.Resolve(astTree[fnIdx].Payload);
+            // This callable's identity was registered in the enclosing
+            // scope when the walk reached its declaration: the bare
+            // name at program level, the scoped identity inside
+            // another callable. The program entry has no enclosing
+            // scope and keeps its own name.
+            uint identityOffset = isProgramEntry
+                ? astTree[fnIdx].Payload
+                : ResolveCallableIdentity(astTree[fnIdx].Payload)
+                    ?? ResolveIdentifierSlot(astTree[fnIdx].Payload);
+            string callableIdentity = _pool.Resolve(identityOffset);
+            var scope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            var parameterHlir = new List<int>();
             for (int i = 0; i < fnChildren.Length - 1; i++)
             {
                 int childIdx = fnChildren[i];
                 PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(childIdx);
                 if (kind == PascalAstNodeKind.ConstantDefinition)
                     RegisterConstant(astTree, childIdx);
+                else if (kind == PascalAstNodeKind.FunctionParameter)
+                {
+                    uint paramOffset = astTree[childIdx].Payload;
+                    string paramName = _pool.Resolve(paramOffset);
+                    RemoveShadowedConstantByName(paramName);
+                    uint slotOffset = _pool.Intern(
+                        $"__param${callableIdentity.ToLowerInvariant()}${paramName.ToLowerInvariant()}");
+                    scope[paramName] = slotOffset;
+                    parameterHlir.Add(_builder.Add((byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
+                }
             }
-            int bodyHlir = BuildBlock(astTree, bodyIdx);
+            AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, callableIdentity, scope);
+            CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
+            var callableScope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            _identifierScopes.Add(scope);
+            _callableScopes.Add(callableScope);
+            _callableScopeContexts.Add((isProgramEntry, callableIdentity));
+            int bodyHlir;
+            try
+            {
+                bodyHlir = BuildBlock(astTree, bodyIdx);
+            }
+            finally
+            {
+                _identifierScopes.RemoveAt(_identifierScopes.Count - 1);
+                _callableScopes.RemoveAt(_callableScopes.Count - 1);
+                _callableScopeContexts.RemoveAt(_callableScopeContexts.Count - 1);
+            }
 
             if (!isProgramEntry)
             {
@@ -127,7 +240,8 @@ namespace GameVM.Compiler.Pascal.Transformers
 
             uint nameOffset = astTree[fnIdx].Payload;
 
-            // Register function symbol and its context
+            // Register the function symbol under its source name. The
+            // scoped identity is the name lowering uses below.
             SymbolId fnSymbolId = _symbolBuilder.Add(
                 nameOffset, SymbolKind.Function, 0, (uint)_currentContextId,
                 0, 0, 0, StorageClass.Global);
@@ -141,17 +255,251 @@ namespace GameVM.Compiler.Pascal.Transformers
                 PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(childIdx);
                 if (kind == PascalAstNodeKind.VariableDeclaration)
                     RegisterVariableSymbol(astTree, childIdx, parentCtx);
+                else if (kind == PascalAstNodeKind.FunctionParameter)
+                    RegisterParameterSymbol(astTree, childIdx, parentCtx);
                 else if (kind == PascalAstNodeKind.ConstantDefinition)
                     RegisterConstantSymbol(astTree, childIdx, parentCtx);
             }
 
-            int functionHlir = _builder.Add((byte)HlirNodeKind.FunctionDeclaration, 0, nameOffset, HlirPayloadKind.PoolOffset, bodyHlir);
+            // HLIR FunctionDeclaration children: the formal parameters as
+            // Identifiers, then the body last — the shape the MLIR
+            // transformer reads to assign argument values to parameter
+            // slots at each call site.
+            parameterHlir.Add(bodyHlir);
+            int functionHlir = _builder.Add((byte)HlirNodeKind.FunctionDeclaration, 0, identityOffset, HlirPayloadKind.PoolOffset, parameterHlir.ToArray());
 
             _constantValues.Clear();
             foreach (var pair in savedConstants)
                 _constantValues[pair.Key] = pair.Value;
 
             return functionHlir;
+        }
+
+        private void AddResultVariableShadow(
+            AstTree astTree, int fnIdx, bool isProgramEntry,
+            string callableName, string callableIdentity,
+            Dictionary<string, uint> scope)
+        {
+            if (!isProgramEntry &&
+                (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0 &&
+                !scope.ContainsKey(callableName))
+            {
+                // The result variable is its own slot, mangled with
+                // this callable's identity (`__result$helper`): the
+                // slot a call site reads after the call, separate
+                // from the callable's label/signature identity and
+                // from any same-named variable or hardware register.
+                // The `$` cannot appear in a Pascal identifier, so
+                // the mangled name never collides with a user
+                // variable. HlirTreeToMlirTransformer derives the
+                // same slot name from the call target.
+                scope[callableName] = _pool.Intern($"__result${callableIdentity}");
+            }
+        }
+
+        /// <summary>
+        /// Adds entries to a callable's identifier scope for the
+        /// variable and constant names it declares — ordinary locals
+        /// with their own mangled slots, constants as identity
+        /// entries — so a reference to one of those names resolves to
+        /// its own slot and is never captured by an enclosing
+        /// callable's parameter or local of the same name. Nested
+        /// callables are not collected here: their bindings register
+        /// in declaration order (RegisterCallableDeclaration), as
+        /// semantic analysis registers them. Parameters already in
+        /// the scope win: a same-scope redeclaration is not legal
+        /// Pascal, and the parameter is the declaration the body was
+        /// written against.
+        /// </summary>
+        private void CollectDeclarationShadows(
+            AstTree astTree, int fnIdx, int bodyIdx, bool isProgramEntry,
+            string callableIdentity, Dictionary<string, uint> scope)
+        {
+            var fnChildren = astTree.Children(fnIdx);
+            for (int i = 0; i < fnChildren.Length - 1; i++)
+                AddDeclarationShadow(astTree, fnChildren[i], isProgramEntry, callableIdentity, scope);
+
+            var bodyChildren = astTree.Children(bodyIdx);
+            for (int i = 0; i < bodyChildren.Length; i++)
+                AddDeclarationShadow(astTree, bodyChildren[i], isProgramEntry, callableIdentity, scope);
+        }
+
+        /// <summary>
+        /// Registers a callable declaration in the enclosing scope at
+        /// the point the walk reaches it, before its body lowers —
+        /// the order semantic analysis registers declarations in, so
+        /// both passes resolve every call to the same declaration. A
+        /// later sibling of the same name therefore cannot capture a
+        /// call an earlier nested procedure made to a visible outer
+        /// callable. The binding lives apart from the identifier
+        /// scope, so a nested callable sharing its enclosing
+        /// function's name registers here even though that name
+        /// already names the function's result slot there; the
+        /// identifier shadow registers alongside it, so identifier
+        /// references after the declaration resolve to this callable
+        /// and earlier ones still resolve outward.
+        /// </summary>
+        private void RegisterCallableDeclaration(AstTree astTree, int declIdx)
+        {
+            if (_callableScopes.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    "Callable declaration reached outside any callable scope; " +
+                    "declarations lower only inside an enclosing callable body.");
+            }
+
+            var context = _callableScopeContexts[_callableScopeContexts.Count - 1];
+            string name = _pool.Resolve(astTree[declIdx].Payload);
+            if (name.Length == 0)
+                return;
+
+            uint identityOffset = CallableIdentityOffset(
+                astTree, declIdx, context.IsProgramEntry, context.CallableIdentity);
+            var callableScope = _callableScopes[_callableScopes.Count - 1];
+            if (!callableScope.ContainsKey(name))
+                callableScope[name] = identityOffset;
+            var identifierScope = _identifierScopes[_identifierScopes.Count - 1];
+            if (!identifierScope.ContainsKey(name))
+                identifierScope[name] = identityOffset;
+        }
+
+        // A program-level callable keeps its bare name, except one
+        // named Main: it shares the program entry's identity
+        // ("main"), so it takes a scoped identity exactly as a
+        // nested callable does — otherwise two FunctionDeclarations
+        // carry one payload and lowering refuses them as duplicates.
+        // A callable declared inside another callable gets a scoped
+        // identity naming its enclosing callable, so a same-named
+        // declaration in a sibling scope is a distinct callable
+        // downstream — distinct label, signature, result slot, and
+        // parameter/local slots (those mangle with this identity).
+        // The `$` separators cannot appear in a Pascal identifier.
+        private uint CallableIdentityOffset(
+            AstTree astTree, int declIdx, bool isProgramEntry, string callableIdentity)
+        {
+            string name = _pool.Resolve(astTree[declIdx].Payload);
+            if (isProgramEntry &&
+                !string.Equals(name, callableIdentity, StringComparison.OrdinalIgnoreCase))
+                return astTree[declIdx].Payload;
+
+            return _pool.Intern(
+                $"__callable${callableIdentity.ToLowerInvariant()}${name.ToLowerInvariant()}");
+        }
+
+        private void AddDeclarationShadow(
+            AstTree astTree, int declIdx, bool isProgramEntry,
+            string callableIdentity, Dictionary<string, uint> scope)
+        {
+            PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(declIdx);
+            if (kind != PascalAstNodeKind.VariableDeclaration &&
+                kind != PascalAstNodeKind.ConstantDefinition)
+                return;
+
+            var children = astTree.Children(declIdx);
+            if (children.Length == 0)
+                return;
+
+            uint nameOffset = astTree[children[0]].Payload;
+            if (kind == PascalAstNodeKind.VariableDeclaration && !isProgramEntry)
+            {
+                // An ordinary local gets its callable's own slot
+                // (`__local$f$x`), exactly as a parameter does: the
+                // bare name would share storage with a same-named
+                // global and with every other callable's local, so a
+                // callee could replace a caller value that is still
+                // live after return. The `$` separators cannot appear
+                // in a Pascal identifier, so the mangled name never
+                // collides with a user variable. A parameter of the
+                // same name already in the scope wins, as in
+                // AddShadow: a same-scope redeclaration is not legal
+                // Pascal.
+                string name = _pool.Resolve(nameOffset);
+                if (name.Length > 0 && !scope.ContainsKey(name))
+                {
+                    scope[name] = _pool.Intern(
+                        $"__local${callableIdentity.ToLowerInvariant()}${name.ToLowerInvariant()}");
+                }
+                return;
+            }
+
+            AddShadow(scope, nameOffset);
+        }
+
+        private void AddShadow(Dictionary<string, uint> scope, uint nameOffset)
+        {
+            string name = _pool.Resolve(nameOffset);
+            if (name.Length > 0 && !scope.ContainsKey(name))
+                scope[name] = nameOffset;
+        }
+
+        /// <summary>Resolves an identifier reference to its storage
+        /// slot: the innermost scope declaring the name decides, so a
+        /// parameter or local reference names that declaration's
+        /// mangled slot and every other declared name keeps its own.
+        /// A name no scope declares (an undeclared variable the
+        /// analyzer reports) keeps its source offset.</summary>
+        private uint ResolveIdentifierSlot(uint nameOffset)
+        {
+            string name = _pool.Resolve(nameOffset);
+            for (int i = _identifierScopes.Count - 1; i >= 0; i--)
+            {
+                if (_identifierScopes[i].TryGetValue(name, out uint slotOffset))
+                    return slotOffset;
+            }
+            return nameOffset;
+        }
+
+        /// <summary>Resolves a call target (or a nested declaration's
+        /// own identity) through the callable bindings: the innermost
+        /// scope declaring a callable of the name decides, so a call
+        /// inside a function to a nested callable sharing the
+        /// function's name targets the nested callable, never the
+        /// result slot the identifier scope binds that name to. Null
+        /// when no enclosing scope declares such a callable.</summary>
+        private uint? ResolveCallableIdentity(uint nameOffset)
+        {
+            string name = _pool.Resolve(nameOffset);
+            for (int i = _callableScopes.Count - 1; i >= 0; i--)
+            {
+                if (_callableScopes[i].TryGetValue(name, out uint identityOffset))
+                    return identityOffset;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Removes every enclosing constant shadowed by a nested function's own
+        /// name from the constant map, so identifiers in the function body
+        /// resolve to the result variable instead of folding to the
+        /// constant's value. A procedure has no result variable and the
+        /// program entry ("main") is not one either, so neither removes
+        /// anything. The match is by name, case-insensitively: the callable
+        /// name is interned lowercased while an enclosing constant keeps
+        /// source case, so their pool offsets differ and an offset-based
+        /// removal would miss the constant. Every match must go: nested
+        /// scopes can leave two differently cased keys in the map (a
+        /// program-level "Seven" and a procedure-level "SEVEN"), and a
+        /// leftover key still folds that spelling to the constant.
+        /// </summary>
+        private void RemoveShadowedConstant(AstTree astTree, int fnIdx, bool isProgramEntry)
+        {
+            if (isProgramEntry || (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) == 0)
+                return;
+
+            RemoveShadowedConstantByName(_pool.Resolve(astTree[fnIdx].Payload));
+        }
+
+        /// <summary>Removes every enclosing constant with the given name
+        /// (case-insensitively, every case variant) from the constant map.
+        /// Shared by the function-result shadowing above and formal
+        /// parameters, which shadow enclosing constants the same way.</summary>
+        private void RemoveShadowedConstantByName(string name)
+        {
+            List<uint> shadowed = _constantValues.Keys
+                .Where(key => string.Equals(_pool.Resolve(key), name, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (uint key in shadowed)
+                _constantValues.Remove(key);
         }
 
         /// <summary>
@@ -192,6 +540,14 @@ namespace GameVM.Compiler.Pascal.Transformers
                     RegisterConstant(astTree, stmtIdx);
                     RegisterConstantSymbol(astTree, stmtIdx, (uint)_currentContextId);
                     return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
+                case PascalAstNodeKind.TypeDefinition:
+                    // A type definition is a declaration only: the semantic
+                    // analyzer has already resolved the name to its
+                    // underlying type, and no code is emitted for it. It
+                    // must not fall through to the expression-statement
+                    // path, which would lower the declared name's
+                    // Identifier child as a variable read.
+                    return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
                 case PascalAstNodeKind.Assignment:
                     return ProcessAssignment(astTree, stmtIdx);
                 case PascalAstNodeKind.IfStatement:
@@ -200,6 +556,8 @@ namespace GameVM.Compiler.Pascal.Transformers
                     return ProcessWhileStatement(astTree, stmtIdx);
                 case PascalAstNodeKind.Repeat:
                     return ProcessRepeatStatement(astTree, stmtIdx);
+                case PascalAstNodeKind.Case:
+                    return ProcessCaseStatement(astTree, stmtIdx);
                 case PascalAstNodeKind.ForStatement:
                     return ProcessForStatement(astTree, stmtIdx);
                 case PascalAstNodeKind.Block:
@@ -209,10 +567,13 @@ namespace GameVM.Compiler.Pascal.Transformers
                 case PascalAstNodeKind.MethodCall:
                     return ProcessMethodCall(astTree, stmtIdx);
                 case PascalAstNodeKind.MethodDeclaration:
-                    // A user procedure declaration nested in a block: lower it
-                    // as a callable FunctionDeclaration (body + implicit
-                    // return) so HLIR->MLIR branches over it on the entry path
-                    // and emits its label for Call sites to target.
+                    // A user procedure declaration nested in a block: register
+                    // it in the enclosing scope now — declaration order is
+                    // visibility order — then lower it as a callable
+                    // FunctionDeclaration (body + implicit return) so
+                    // HLIR->MLIR branches over it on the entry path and emits
+                    // its label for Call sites to target.
+                    RegisterCallableDeclaration(astTree, stmtIdx);
                     return ProcessFunction(astTree, stmtIdx, isProgramEntry: false);
                 case PascalAstNodeKind.Nop:
                     return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
@@ -239,7 +600,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             }
             RegisterVariableSymbol(astTree, stmtIdx, (uint)_currentContextId);
 
-            int idHlir = _builder.Add((byte)HlirNodeKind.Identifier, 0, nameOffset, HlirPayloadKind.PoolOffset);
+            int idHlir = _builder.Add((byte)HlirNodeKind.Identifier, 0, ResolveIdentifierSlot(nameOffset), HlirPayloadKind.PoolOffset);
             int typeHlir = _builder.Add((byte)HlirNodeKind.TypeReference, 0, typeOffset, HlirPayloadKind.PoolOffset);
 
             return _builder.Add((byte)HlirNodeKind.VariableDeclaration, 0, 0, HlirPayloadKind.None, idHlir, typeHlir);
@@ -252,6 +613,15 @@ namespace GameVM.Compiler.Pascal.Transformers
 
             uint nameOffset = astTree[children[0]].Payload;
             uint typeOffset = children.Length > 1 ? astTree[children[1]].Payload : 0;
+
+            _symbolBuilder.Add(nameOffset, SymbolKind.Variable, typeOffset, scopeId, 0, 0, 0, StorageClass.Local);
+        }
+
+        private void RegisterParameterSymbol(AstTree astTree, int paramIdx, uint scopeId)
+        {
+            uint nameOffset = astTree[paramIdx].Payload;
+            var children = astTree.Children(paramIdx);
+            uint typeOffset = children.Length > 0 ? astTree[children[0]].Payload : 0;
 
             _symbolBuilder.Add(nameOffset, SymbolKind.Variable, typeOffset, scopeId, 0, 0, 0, StorageClass.Local);
         }
@@ -354,6 +724,155 @@ namespace GameVM.Compiler.Pascal.Transformers
             return _builder.Add((byte)HlirNodeKind.While, 0, 0, HlirPayloadKind.None, condHlir, bodyHlir);
         }
 
+        private int ProcessCaseStatement(AstTree astTree, int stmtIdx)
+        {
+            var children = astTree.Children(stmtIdx);
+            if (children.Length < 2)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case statement at AST index {stmtIdx} has no selector or branches; " +
+                    "a case needs a selector and at least one label/arm pair.");
+            }
+
+            // A named-constant selector folds through BuildExpression to a
+            // LiteralInt carrying the raw VALUE, but a literal label carries
+            // the pool offset of its decimal text, and every downstream layer
+            // treats a LiteralInt payload as that offset. Intern the value's
+            // text, as BuildCaseLabel already does for named labels, so the
+            // selector resolves exactly as the equivalent literal does.
+            // Other selector expressions stay on the BuildExpression path.
+            int selectorHlir;
+            var selectorNode = astTree[children[0]];
+            if ((PascalAstNodeKind)selectorNode.Kind == PascalAstNodeKind.Identifier &&
+                _constantValues.TryGetValue(selectorNode.Payload, out uint constVal))
+            {
+                selectorHlir = _builder.Add((byte)HlirNodeKind.LiteralInt, 0, _pool.Intern(constVal.ToString()), HlirPayloadKind.Immediate);
+            }
+            else
+            {
+                selectorHlir = BuildExpression(astTree, children[0]);
+            }
+            if (selectorHlir < 0)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case selector at AST index {children[0]} did not lower to an expression.");
+            }
+
+            // HLIR Case children are flat: [selector, label, arm, label, arm,
+            // ..., (else)]. A branch with several labels repeats its arm once
+            // per label, so the MLIR layer can test each label in turn.
+            var caseChildren = new List<int> { selectorHlir };
+            for (int i = 1; i < children.Length; i++)
+            {
+                if ((PascalAstNodeKind)astTree.GetKind(children[i]) == PascalAstNodeKind.CaseBranch)
+                {
+                    AppendCaseBranch(astTree, children[i], caseChildren);
+                }
+                else
+                {
+                    // The else arm: a Block of statements, lowered as one child.
+                    int elseHlir = ProcessStatement(astTree, children[i]);
+                    if (elseHlir < 0)
+                    {
+                        throw new GameVmException(
+                            ErrorCode.UnhandledInstruction,
+                            $"Case else arm at AST index {children[i]} did not lower to a statement.");
+                    }
+                    caseChildren.Add(elseHlir);
+                }
+            }
+
+            return _builder.Add((byte)HlirNodeKind.Case, 0, 0, HlirPayloadKind.None, caseChildren.ToArray());
+        }
+
+        private void AppendCaseBranch(AstTree astTree, int branchIdx, List<int> caseChildren)
+        {
+            var branchChildren = astTree.Children(branchIdx);
+            if (branchChildren.Length < 2)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case branch at AST index {branchIdx} has no label or no statement; " +
+                    "each branch needs at least one label and a statement.");
+            }
+
+            int armHlir = ProcessStatement(astTree, branchChildren[branchChildren.Length - 1]);
+            if (armHlir < 0)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case arm at AST index {branchChildren[branchChildren.Length - 1]} did not lower to a statement.");
+            }
+
+            for (int j = 0; j < branchChildren.Length - 1; j++)
+            {
+                caseChildren.Add(BuildCaseLabel(astTree, branchChildren[j]));
+                caseChildren.Add(armHlir);
+            }
+        }
+
+        /// <summary>
+        /// Lowers a case label to its HLIR LiteralInt. Only integer constants
+        /// lower: an unsigned literal, a registered named constant, or a signed
+        /// constant the unary-minus folder resolves. Anything else (a string or
+        /// character label, a non-constant expression) fails loudly here instead
+        /// of reaching the MLIR layer as a comparison against a value the
+        /// backend cannot classify.
+        /// </summary>
+        private int BuildCaseLabel(AstTree astTree, int labelIdx)
+        {
+            var labelNode = astTree[labelIdx];
+            var labelKind = (PascalAstNodeKind)labelNode.Kind;
+            // A UnaryOp label's payload is the operator character, not a
+            // pool offset: resolving it through the pool reads unrelated
+            // bytes as a string (and throws out of BitConverter when the
+            // buffer is only a few bytes longer than the offset).
+            string labelText = labelKind == PascalAstNodeKind.UnaryOp
+                ? ((char)labelNode.Payload).ToString()
+                : _pool.Resolve(labelNode.Payload);
+            bool isIntegerConstant = labelKind switch
+            {
+                PascalAstNodeKind.LiteralInt => uint.TryParse(labelText, out _),
+                PascalAstNodeKind.Identifier => _constantValues.ContainsKey(labelNode.Payload),
+                PascalAstNodeKind.UnaryOp => (char)labelNode.Payload == '-' &&
+                    astTree.Children(labelIdx).Length > 0 &&
+                    ResolveConstantOperand(astTree[astTree.Children(labelIdx)[0]]).HasValue,
+                _ => false,
+            };
+            if (!isIntegerConstant)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case label '{labelText}' at AST index {labelIdx} is not an integer constant; " +
+                    "case labels must be integer literals or named integer constants.");
+            }
+
+            if (labelKind == PascalAstNodeKind.Identifier)
+            {
+                // BuildExpression folds a named constant to a LiteralInt
+                // carrying the raw VALUE as its payload, but a literal
+                // label carries the pool offset of its decimal text, and
+                // every downstream layer treats a LiteralInt payload as
+                // that offset (the MLIR layer passes it through; the
+                // backend resolves it through the pool). Intern the
+                // value's text so a named label resolves exactly as the
+                // equivalent literal label does.
+                uint value = _constantValues[labelNode.Payload];
+                return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, _pool.Intern(value.ToString()), HlirPayloadKind.Immediate);
+            }
+
+            int labelHlir = BuildExpression(astTree, labelIdx);
+            if (labelHlir < 0)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Case label '{labelText}' at AST index {labelIdx} did not lower to a literal.");
+            }
+            return labelHlir;
+        }
+
         private int ProcessRepeatStatement(AstTree astTree, int stmtIdx)
         {
             var children = astTree.Children(stmtIdx);
@@ -424,10 +943,27 @@ namespace GameVM.Compiler.Pascal.Transformers
                 return _builder.Add((byte)HlirNodeKind.Output, 0, outputPayload, HlirPayloadKind.Immediate, argIndices.ToArray());
             }
 
+            // The call targets the callable this scope binds the
+            // name to: a nested callable's scoped identity, a
+            // program-level callable's bare name. Callable bindings
+            // are separate from identifier slots, so a call inside
+            // a function to a nested callable sharing the function's
+            // name reaches the nested callable while an assignment
+            // to that name still names the result slot. A name no
+            // scope binds as a callable (an undeclared callee the
+            // analyzer reports) keeps its identifier resolution,
+            // with a result-slot prefix stripped back to the
+            // identity the declaration carries.
+            uint targetOffset = ResolveCallableIdentity(nameOffset)
+                ?? ResolveIdentifierSlot(nameOffset);
+            string targetName = _pool.Resolve(targetOffset);
+            const string RESULT_PREFIX = "__result$";
+            if (targetName.StartsWith(RESULT_PREFIX, StringComparison.Ordinal))
+                targetOffset = _pool.Intern(targetName.Substring(RESULT_PREFIX.Length));
             if (argIndices.Count == 0)
-                return _builder.Add((byte)HlirNodeKind.Call, 0, nameOffset, HlirPayloadKind.PoolOffset);
+                return _builder.Add((byte)HlirNodeKind.Call, 0, targetOffset, HlirPayloadKind.PoolOffset);
 
-            return _builder.Add((byte)HlirNodeKind.Call, 0, nameOffset, HlirPayloadKind.PoolOffset, argIndices.ToArray());
+            return _builder.Add((byte)HlirNodeKind.Call, 0, targetOffset, HlirPayloadKind.PoolOffset, argIndices.ToArray());
         }
 
         private int BuildExpression(AstTree astTree, int exprIdx)
@@ -448,10 +984,18 @@ namespace GameVM.Compiler.Pascal.Transformers
                 case PascalAstNodeKind.Identifier:
                     if (_constantValues.TryGetValue(node.Payload, out uint constVal))
                     {
-                        // Named constant: fold to its literal value.
-                        return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, constVal, HlirPayloadKind.Immediate);
+                        // Named constant: fold to its literal value. Intern
+                        // the value as text, as the binary and unary folds do:
+                        // the backend resolves a LiteralInt payload as a pool
+                        // offset, so the raw value could name another pool
+                        // entry and load a variable's address instead.
+                        uint constOffset = _pool.Intern(constVal.ToString());
+                        return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, constOffset, HlirPayloadKind.Immediate);
                     }
-                    return _builder.Add((byte)HlirNodeKind.Identifier, 0, node.Payload, HlirPayloadKind.PoolOffset);
+                    // A parameter reference names the parameter's own
+                    // (mangled) slot, never a same-named global's.
+                    return _builder.Add((byte)HlirNodeKind.Identifier, 0,
+                        ResolveIdentifierSlot(node.Payload), HlirPayloadKind.PoolOffset);
                 case PascalAstNodeKind.BinaryOp:
                     return BuildBinaryOp(astTree, exprIdx);
                 case PascalAstNodeKind.UnaryOp:
@@ -475,25 +1019,17 @@ namespace GameVM.Compiler.Pascal.Transformers
                 : (char)astTree[exprIdx].Payload;
 
             // Fold constant integer expressions (e.g. 1 + 2 -> 3) so the target
-            // emits a single immediate load.
+            // emits a single immediate load. Only the ops with an explicit
+            // arm in FoldBinaryOp fold; every other op falls through to the
+            // BinaryOp node below and is evaluated at run time.
             var leftNode = astTree[children[0]];
             var rightNode = astTree[children[1]];
             if ((PascalAstNodeKind)leftNode.Kind == PascalAstNodeKind.LiteralInt &&
                 (PascalAstNodeKind)rightNode.Kind == PascalAstNodeKind.LiteralInt &&
                 uint.TryParse(_pool.Resolve(leftNode.Payload), out uint leftVal) &&
-                uint.TryParse(_pool.Resolve(rightNode.Payload), out uint rightVal))
+                uint.TryParse(_pool.Resolve(rightNode.Payload), out uint rightVal) &&
+                FoldBinaryOp(op, leftVal, rightVal) is uint folded)
             {
-                uint folded = op switch
-                {
-                    '+' => leftVal + rightVal,
-                    '-' => leftVal - rightVal,
-                    '*' => leftVal * rightVal,
-                    '/' => rightVal != 0 ? leftVal / rightVal : 0,
-                    '&' => leftVal & rightVal,
-                    '|' => leftVal | rightVal,
-                    '<' => leftVal < rightVal ? 1u : 0u,
-                    _ => 0
-                };
                 // Intern the folded value so the MLIR/backend layers treat it as a
                 // literal string (numeric) rather than a raw value or pool offset.
                 uint foldedOffset = _pool.Intern(folded.ToString());
@@ -507,6 +1043,32 @@ namespace GameVM.Compiler.Pascal.Transformers
             return _builder.Add((byte)HlirNodeKind.BinaryOp, 0, (uint)op, HlirPayloadKind.Immediate, leftHlir, rightHlir);
         }
 
+        /// <summary>
+        /// Folds a constant integer binary operation. Returns null for any
+        /// op without an explicit arm: those expressions must not fold, so
+        /// they stay BinaryOp nodes and are evaluated at run time.
+        /// </summary>
+        private static uint? FoldBinaryOp(char op, uint leftVal, uint rightVal)
+        {
+            return op switch
+            {
+                '+' => leftVal + rightVal,
+                '-' => leftVal - rightVal,
+                '*' => leftVal * rightVal,
+                '/' => rightVal != 0 ? leftVal / rightVal : 0,
+                '%' => rightVal != 0 ? leftVal % rightVal : 0,
+                '&' => leftVal & rightVal,
+                '|' => leftVal | rightVal,
+                '<' => leftVal < rightVal ? 1u : 0u,
+#pragma warning disable S1135 // Scoped suppression: the TODO below marks a real future slice (issue #84), not a forgotten note.
+                // TODO: fold arms for '>', '=', '<>', '<=', '>=' (encoded as '>', '=', '!', 'L', 'G').
+                // They must fold to the correct 0/1 value; the old default arm folded them to 0
+                // unconditionally, so `x := 3 > 2` assigned 0.
+#pragma warning restore S1135
+                _ => null,
+            };
+        }
+
         private int BuildUnaryOp(AstTree astTree, int exprIdx)
         {
             var children = astTree.Children(exprIdx);
@@ -515,9 +1077,14 @@ namespace GameVM.Compiler.Pascal.Transformers
             char op = (char)astTree[exprIdx].Payload;
             if (op != '-' && op != '!') return -1; // unary minus and `not` are the only unary ops the frontend produces
 
-            // Constant-fold: -N becomes its 8-bit two's complement value,
+            // Constant-fold: -N becomes its 16-bit two's complement value,
             // `not N` its 8-bit complement, interned as decimal text like
-            // every other integer literal in this pipeline.
+            // every other integer literal in this pipeline. The minus fold
+            // is 16-bit because integer values are 16-bit: -5 is 65531,
+            // not 251. (`not` stays 8-bit: the variable complement is a
+            // single-byte EOR and widening the literal fold alone would
+            // make `not 12` disagree with `not y` for y = 12; widening
+            // `not` end to end is a separate slice.)
             var operandNode = astTree[children[0]];
 
             // Logical `not` on a Boolean literal folds to the opposite Boolean
@@ -535,7 +1102,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             if (constVal.HasValue)
             {
                 uint folded = op == '-'
-                    ? (256 - (constVal.Value & 0xFF)) & 0xFF
+                    ? (65536 - (constVal.Value & 0xFFFF)) & 0xFFFF
                     : (~constVal.Value) & 0xFF;
                 uint foldedOffset = _pool.Intern(folded.ToString());
                 return _builder.Add((byte)HlirNodeKind.LiteralInt, 0, foldedOffset, HlirPayloadKind.Immediate);

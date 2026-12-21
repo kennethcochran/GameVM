@@ -752,33 +752,41 @@ public class Atari2600CodeGeneratorTests
     }
 
     [Test]
-    public void GenerateFromSlab_WithBranchBeyondRange_ThrowsBranchOutOfRange()
+    public void GenerateFromSlab_WithBranchBeyondRange_RelaxesToInverseBranchOverAbsoluteJump()
     {
-        // An if-body of five variable multiplications is 130 bytes (five
-        // times 26). The skip branch over it needs displacement +130,
-        // outside the 6502's -128..+127 relative range. The old code
-        // wrapped it to 0x82 and jumped backward into the body, so the
-        // generator must reject it.
+        // An if-body of 130 bytes puts the skip branch's target at
+        // displacement +130, outside the 6502's -128..+127 relative
+        // range. The generator relaxes the branch instead of rejecting
+        // the program: the inverse condition (BEQ becomes BNE) skips a
+        // 3-byte absolute jump to the end label, so the long arm
+        // compiles and control still reaches the label exactly when the
+        // original condition held.
         var pool = new StringPool();
         uint endOff = pool.Intern("L_end");
 
         var builder = new InstListBuilder();
         builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, 0x80, 0); // CMP $80 (2 bytes)
         builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 0); // polarity marker (0 bytes)
-        builder.Add((byte)LlirInstructionKind.Branch, InstructionFlag.None, 0, endOff); // skip branch (2 bytes)
+        builder.Add((byte)LlirInstructionKind.Branch, InstructionFlag.None, 0, endOff); // skip branch (relaxed to 5 bytes)
         for (int i = 0; i < 65; i++)
             builder.Add((byte)LlirInstructionKind.Load, InstructionFlag.None, 0, 0xEA); // 130 bytes of body
         builder.Add((byte)LlirInstructionKind.Label, InstructionFlag.None, 0, endOff);
         builder.Add((byte)LlirInstructionKind.Load, InstructionFlag.None, 0, 0x42);
         var slab = builder.Build();
 
-        var ex = Assert.Throws<GameVmException>(() =>
-            _codeGenerator.GenerateFromSlab(slab, pool, new CodeGenOptions()));
+        var rom = _codeGenerator.GenerateFromSlab(slab, pool, new CodeGenOptions());
 
+        int branchAt = PrologueSize + 2;
+        int endAt = branchAt + 5 + 130;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.BranchOutOfRange));
-            Assert.That(ex.Message, Does.Contain("130"));
+            Assert.That(rom[branchAt], Is.EqualTo(0xD0), "BEQ relaxes to its inverse, BNE");
+            Assert.That(rom[branchAt + 1], Is.EqualTo(3), "the inverse branch skips the absolute jump");
+            Assert.That(rom[branchAt + 2], Is.EqualTo(0x4C), "JMP abs to the end label");
+            Assert.That(rom[branchAt + 3], Is.EqualTo((byte)((0xF000 + endAt) & 0xFF)));
+            Assert.That(rom[branchAt + 4], Is.EqualTo((byte)(((0xF000 + endAt) >> 8) & 0xFF)));
+            Assert.That(rom[endAt], Is.EqualTo(0xA9), "the end label lands on the following load");
+            Assert.That(rom[endAt + 1], Is.EqualTo(0x42));
         }
     }
 

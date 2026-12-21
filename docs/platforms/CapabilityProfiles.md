@@ -2,8 +2,7 @@
 
 Status: provisional — records ADR-010. The capability profile system
 (the L1–L7 `GV.Spec` hardware-contract mechanism) is not yet implemented
-in code; only the Atari 2600 backend exists today (see
-[`CONTEXT.md`](../../CONTEXT.md)). Levels below are working definitions,
+in code; only the Atari 2600 backend exists today. Levels below are working definitions,
 not locked assignments.
 
 ## What a capability profile is

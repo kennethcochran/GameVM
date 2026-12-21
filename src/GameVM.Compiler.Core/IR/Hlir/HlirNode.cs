@@ -64,7 +64,7 @@ public enum HlirNodeKind : byte
     /// <summary>Variable declaration: children [identifier, type]; type payload = pool offset of type name.</summary>
     VariableDeclaration = 12,
 
-    /// <summary>Function declaration: payload = name pool offset, children [function body].</summary>
+    /// <summary>Function declaration: payload = name pool offset, children [parameter Identifiers..., function body].</summary>
     FunctionDeclaration = 13,
 
     /// <summary>Expression statement: child [expression].</summary>
@@ -93,6 +93,13 @@ public enum HlirNodeKind : byte
 
     /// <summary>Repeat statement: children [body, condition]. The body executes at least once; the loop repeats while the condition is false.</summary>
     Repeat = 23,
+
+    /// <summary>
+    /// Case dispatch; children [selector, label, arm, label, arm, ..., (else)].
+    /// Labels are LiteralInt immediates, arms are statements, the optional else
+    /// arm is the last child.
+    /// </summary>
+    Case = 24,
 }
 
 /// <summary>

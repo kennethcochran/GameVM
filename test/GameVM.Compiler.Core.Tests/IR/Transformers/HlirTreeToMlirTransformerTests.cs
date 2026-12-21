@@ -166,16 +166,44 @@ public class HlirTreeToMlirTransformerTests
     [Test]
     public void Transform_Jump_ProducesBranchToTarget()
     {
+        // A Jump lowers to a Branch targeting the block its label opens,
+        // by Block ID. The jump's label must be present in the stream: a
+        // branch naming a label with no Label instruction is malformed
+        // MLIR and fails loudly.
+        uint labelOffset = _pool.Intern("L1");
+        var builder = new HlirBuilder();
+        int jump = builder.Add((byte)HlirNodeKind.Jump, 0, labelOffset, HlirPayloadKind.PoolOffset);
+        int label = builder.Add((byte)HlirNodeKind.Label, 0, labelOffset, HlirPayloadKind.PoolOffset);
+        builder.Add((byte)HlirNodeKind.Block, 0, 0, HlirPayloadKind.None, jump, label);
+        var tree = builder.Build();
+
+        var result = _transformer.Transform(tree);
+
+        Assert.That(result.Count, Is.EqualTo(2));
+        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Branch));
+        Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Label));
+        Assert.That(result.GetOperand(0, 0), Is.EqualTo(result.GetBlockId(1)),
+            "the Branch must target the block opened by its label, by Block ID");
+    }
+
+    [Test]
+    public void Transform_JumpToMissingLabel_ThrowsGameVmException()
+    {
+        // A jump to a label with no Label instruction in the stream is
+        // malformed MLIR: the CFG step must fail loudly, never emit a
+        // branch to a target that does not exist.
         uint labelOffset = _pool.Intern("L1");
         var builder = new HlirBuilder();
         builder.Add((byte)HlirNodeKind.Jump, 0, labelOffset, HlirPayloadKind.PoolOffset);
         var tree = builder.Build();
 
-        var result = _transformer.Transform(tree);
-
-        Assert.That(result.Count, Is.EqualTo(1));
-        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Branch));
-        Assert.That(result.GetOperand(0, 0), Is.EqualTo(labelOffset));
+        var ex = Assert.Throws<GameVmException>(() => _transformer.Transform(tree));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex.Message, Does.Contain("no Label instruction"));
+            Assert.That(ex.Context["SlabIndex"], Is.Zero);
+        }
     }
 
     [Test]
@@ -444,6 +472,250 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void CaseSelectorMatchesAgainstEachCaseValue()
+    {
+        // `case x of 1: ...; 2: ...; 3: ...; else ... end` lowers to a chain
+        // of selector tests in source order: for each label, Cmp(selector,
+        // label) + Branch skipping the arm when the selector differs (the
+        // '=' relation's skip branch is BNE, so no Transition marker — the
+        // same machinery `if x = n` uses with invert=true), then the arm,
+        // then an unconditional Branch to the shared end label. The else
+        // arm sits in the fall-through position after the last test, then
+        // the end label. Arms stay in source order in the stream.
+        //
+        // HlirNodeKind.Case (24 — the next free value after Block = 22 and
+        // Repeat = 23, claimed by the repeat-until slice in draft PR #24),
+        // with children [selector, label, arm, label, arm, ..., (else)] in
+        // source order: labels are LiteralInt immediates, arms are Assign
+        // statements, the optional else arm is the last child.
+        const byte caseKind = (byte)HlirNodeKind.Case;
+        var pool = new StringPool();
+        var builder = new HlirBuilder();
+        uint xOffset = pool.Intern("x");
+
+        int selector = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+
+        int label1 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 1u, HlirPayloadKind.Immediate);
+        int target1 = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int value1 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 10u, HlirPayloadKind.Immediate);
+        int arm1 = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, target1, value1);
+
+        int label2 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 2u, HlirPayloadKind.Immediate);
+        int target2 = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int value2 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 20u, HlirPayloadKind.Immediate);
+        int arm2 = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, target2, value2);
+
+        int label3 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 3u, HlirPayloadKind.Immediate);
+        int target3 = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int value3 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 30u, HlirPayloadKind.Immediate);
+        int arm3 = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, target3, value3);
+
+        int elseTarget = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int elseValue = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 40u, HlirPayloadKind.Immediate);
+        int elseArm = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, elseTarget, elseValue);
+
+        // Case node: 8 children — selector, then label/arm pairs in source
+        // order, then the else arm.
+        builder.Add(caseKind, 0, 0, HlirPayloadKind.None,
+            selector, label1, arm1, label2, arm2, label3, arm3, elseArm);
+
+        var tree = builder.Build();
+        var transformer = new HlirTreeToMlirTransformer(pool);
+        var result = transformer.Transform(tree);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(17),
+                "Case lowers to: per label (Cmp, Branch, Assign, Branch), a label before each later test, else Assign, end Label");
+            Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Cmp), "Index 0: compare selector against label 1");
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 1: skip arm 1 when the selector differs");
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 2: arm 1 assignment");
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 3: arm 1 jumps to the shared end");
+            Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 4: next-test label");
+            Assert.That(result.GetKind(5), Is.EqualTo((byte)LlirInstructionKind.Cmp), "Index 5: compare selector against label 2");
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 6: skip arm 2 when the selector differs");
+            Assert.That(result.GetKind(7), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 7: arm 2 assignment");
+            Assert.That(result.GetKind(8), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 8: arm 2 jumps to the shared end");
+            Assert.That(result.GetKind(9), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 9: next-test label");
+            Assert.That(result.GetKind(10), Is.EqualTo((byte)LlirInstructionKind.Cmp), "Index 10: compare selector against label 3");
+            Assert.That(result.GetKind(11), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 11: skip arm 3 when the selector differs");
+            Assert.That(result.GetKind(12), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 12: arm 3 assignment");
+            Assert.That(result.GetKind(13), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 13: arm 3 jumps to the shared end");
+            Assert.That(result.GetKind(14), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 14: else label");
+            Assert.That(result.GetKind(15), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 15: else assignment");
+            Assert.That(result.GetKind(16), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 16: end label");
+        }
+
+        // Each compare tests the selector against its label, in source order.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.GetOperands(0).ToArray(), Is.EqualTo(new uint[] { xOffset, 1u }),
+                "First compare must test the selector against label 1");
+            Assert.That(result.GetOperands(5).ToArray(), Is.EqualTo(new uint[] { xOffset, 2u }),
+                "Second compare must test the selector against label 2");
+            Assert.That(result.GetOperands(10).ToArray(), Is.EqualTo(new uint[] { xOffset, 3u }),
+                "Third compare must test the selector against label 3");
+        }
+
+        // Each arm stores its own constant to x.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.GetOperands(2).ToArray(), Is.EqualTo(new uint[] { xOffset, 10u }),
+                "Arm 1 must assign 10 to x");
+            Assert.That(result.GetOperands(7).ToArray(), Is.EqualTo(new uint[] { xOffset, 20u }),
+                "Arm 2 must assign 20 to x");
+            Assert.That(result.GetOperands(12).ToArray(), Is.EqualTo(new uint[] { xOffset, 30u }),
+                "Arm 3 must assign 30 to x");
+            Assert.That(result.GetOperands(15).ToArray(), Is.EqualTo(new uint[] { xOffset, 40u }),
+                "Else arm must assign 40 to x");
+        }
+
+        // Branch wiring: each skip branch lands on the label starting the
+        // next test (or the else arm for the last label); every arm's jump
+        // lands on the shared end label; all four labels differ. Branches
+        // carry Block IDs, so the targets are the Block IDs of the blocks
+        // those labels open.
+        uint next1Block = (uint)result.GetBlockId(4);
+        uint next2Block = (uint)result.GetBlockId(9);
+        uint elseBlock = (uint)result.GetBlockId(14);
+        uint endBlock = (uint)result.GetBlockId(16);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(next1Block, Is.Not.EqualTo(next2Block));
+            Assert.That(next1Block, Is.Not.EqualTo(elseBlock));
+            Assert.That(next1Block, Is.Not.EqualTo(endBlock));
+            Assert.That(next2Block, Is.Not.EqualTo(elseBlock));
+            Assert.That(next2Block, Is.Not.EqualTo(endBlock));
+            Assert.That(elseBlock, Is.Not.EqualTo(endBlock));
+            Assert.That(result.GetOperands(1)[0], Is.EqualTo(next1Block),
+                "skipping arm 1 must land on the label starting test 2");
+            Assert.That(result.GetOperands(6)[0], Is.EqualTo(next2Block),
+                "skipping arm 2 must land on the label starting test 3");
+            Assert.That(result.GetOperands(11)[0], Is.EqualTo(elseBlock),
+                "skipping arm 3 must land on the else arm");
+            Assert.That(result.GetOperands(3)[0], Is.EqualTo(endBlock),
+                "arm 1 must jump to the shared end label");
+            Assert.That(result.GetOperands(8)[0], Is.EqualTo(endBlock),
+                "arm 2 must jump to the shared end label");
+            Assert.That(result.GetOperands(13)[0], Is.EqualTo(endBlock),
+                "arm 3 must jump to the shared end label");
+        }
+    }
+
+    private static readonly uint[] ExpectedMultiLabelCmpOperands = { 1u, 2u, 3u };
+    private static readonly uint[] ExpectedMultiLabelAssignValues = { 10u, 30u, 40u };
+
+    [Test]
+    public void CaseMultiLabelArmIsEmittedOnce()
+    {
+        // `case x of 1, 2: x := 10; 3: x := 30; else x := 40 end` — the
+        // HLIR carries the shared arm node once per label (labels 1 and 2
+        // point at the SAME arm index). The MLIR lowering must still emit
+        // the arm body only once: emitting it per label duplicates the
+        // body, and an arm holding another multi-label case multiplies
+        // the output at every nesting level.
+        const byte caseKind = (byte)HlirNodeKind.Case;
+        var pool = new StringPool();
+        var builder = new HlirBuilder();
+        uint xOffset = pool.Intern("x");
+
+        int selector = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+
+        int label1 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 1u, HlirPayloadKind.Immediate);
+        int label2 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 2u, HlirPayloadKind.Immediate);
+        int targetA = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int valueA = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 10u, HlirPayloadKind.Immediate);
+        int armA = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, targetA, valueA);
+
+        int label3 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 3u, HlirPayloadKind.Immediate);
+        int targetB = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int valueB = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 30u, HlirPayloadKind.Immediate);
+        int armB = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, targetB, valueB);
+
+        int elseTarget = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int elseValue = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 40u, HlirPayloadKind.Immediate);
+        int elseArm = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, elseTarget, elseValue);
+
+        // Case node: 8 children — selector, label/arm pairs in source
+        // order (armA repeated for labels 1 and 2), then the else arm.
+        builder.Add(caseKind, 0, 0, HlirPayloadKind.None,
+            selector, label1, armA, label2, armA, label3, armB, elseArm);
+
+        var tree = builder.Build();
+        var transformer = new HlirTreeToMlirTransformer(pool);
+        var result = transformer.Transform(tree);
+
+        var cmpLabelOperands = new List<uint>();
+        var assignValues = new List<uint>();
+        for (int i = 0; i < result.Count; i++)
+        {
+            if (result.GetKind(i) == (byte)LlirInstructionKind.Cmp)
+                cmpLabelOperands.Add(result.GetOperands(i)[1]);
+            if (result.GetKind(i) == (byte)MlirInstructionKind.Assign)
+                assignValues.Add(result.GetOperands(i)[1]);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cmpLabelOperands, Is.EqualTo(ExpectedMultiLabelCmpOperands),
+                "each label must be tested once, in source order");
+            Assert.That(assignValues, Is.EqualTo(ExpectedMultiLabelAssignValues),
+                "the shared arm (10) must be emitted once, then arm 3 (30), then the else arm (40)");
+        }
+    }
+
+    [Test]
+    public void CaseNestedInMultiLabelArmIsEmittedOnce()
+    {
+        // A case nested inside a multi-label arm must be lowered once,
+        // not once per label of the outer arm: with per-label emission
+        // the inner case's instructions multiply by the outer label
+        // count at every nesting level.
+        const byte caseKind = (byte)HlirNodeKind.Case;
+        var pool = new StringPool();
+        var builder = new HlirBuilder();
+        uint xOffset = pool.Intern("x");
+
+        int selector = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+
+        int innerLabel = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 7u, HlirPayloadKind.Immediate);
+        int innerTarget = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int innerValue = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 70u, HlirPayloadKind.Immediate);
+        int innerArm = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, innerTarget, innerValue);
+        int innerCase = builder.Add(caseKind, 0, 0, HlirPayloadKind.None, selector, innerLabel, innerArm);
+
+        int label1 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 1u, HlirPayloadKind.Immediate);
+        int label2 = builder.Add((byte)HlirNodeKind.LiteralInt, 0, 2u, HlirPayloadKind.Immediate);
+
+        // Outer case: two labels sharing the inner-case arm, no else.
+        builder.Add(caseKind, 0, 0, HlirPayloadKind.None,
+            selector, label1, innerCase, label2, innerCase);
+
+        var tree = builder.Build();
+        var transformer = new HlirTreeToMlirTransformer(pool);
+        var result = transformer.Transform(tree);
+
+        int cmpCount = 0;
+        int innerAssignCount = 0;
+        for (int i = 0; i < result.Count; i++)
+        {
+            if (result.GetKind(i) == (byte)LlirInstructionKind.Cmp)
+                cmpCount++;
+            if (result.GetKind(i) == (byte)MlirInstructionKind.Assign &&
+                result.GetOperands(i)[1] == 70u)
+                innerAssignCount++;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cmpCount, Is.EqualTo(3),
+                "two outer label tests plus one inner label test, each emitted once");
+            Assert.That(innerAssignCount, Is.EqualTo(1),
+                "the inner arm must be emitted once, not once per outer label");
+        }
+    }
+
+    [Test]
     public void RepeatUntilExecutesBodyThenTestsCondition()
     {
         // `repeat <body> until <cond>` lowers to: loop label, body, condition
@@ -495,8 +767,8 @@ public class HlirTreeToMlirTransformerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(loopLabel, Is.Not.EqualTo(exitLabel), "loop and exit labels must differ");
-            Assert.That(result.GetOperands(4)[0], Is.EqualTo(loopLabel),
-                "the conditional branch must jump back to the loop header");
+            Assert.That(result.GetOperands(4)[0], Is.EqualTo(result.GetBlockId(0)),
+                "the conditional branch must jump back to the loop header block by Block ID");
         }
     }
 
@@ -547,13 +819,12 @@ public class HlirTreeToMlirTransformerTests
         }
 
         var cmpOps = result.GetOperands(2);
-        uint loopLabel = result.GetOperands(0)[0];
         using (Assert.EnterMultipleScope())
         {
             Assert.That(cmpOps[0], Is.EqualTo(doneOffset), "Cmp left operand = done");
             Assert.That(cmpOps[1], Is.Zero, "Cmp right operand = 0");
-            Assert.That(result.GetOperands(4)[0], Is.EqualTo(loopLabel),
-                "the conditional branch must jump back to the loop header");
+            Assert.That(result.GetOperands(4)[0], Is.EqualTo(result.GetBlockId(0)),
+                "the conditional branch must jump back to the loop header block by Block ID");
         }
     }
 
@@ -584,6 +855,8 @@ public class HlirTreeToMlirTransformerTests
         Assert.That(subOps.Length, Is.EqualTo(2));
         Assert.That(subOps[0], Is.EqualTo(zeroOffset), "Sub left operand is literal 0");
         Assert.That(subOps[1], Is.EqualTo(yOffset), "Sub right operand is y");
+        Assert.That((InstructionFlag)result.GetFlags(0), Is.EqualTo(InstructionFlag.WideResult),
+            "the unary-minus Sub carries WideResult: negation is a 16-bit operation regardless of operand width");
 
         Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Assign));
         var tmpOps = result.GetOperands(1);
@@ -707,8 +980,8 @@ public class HlirTreeToMlirTransformerTests
         Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Return));
         Assert.That((InstructionFlag)result.GetFlags(3), Is.EqualTo(InstructionFlag.CalleeReturn));
         Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Label));
-        Assert.That(result.GetOperands(1)[0], Is.EqualTo(result.GetOperands(4)[0]),
-            "The skip Branch must target the label placed after the function body");
+        Assert.That(result.GetOperands(1)[0], Is.EqualTo(result.GetBlockId(4)),
+            "The skip Branch must target the block opened by the label placed after the function body");
         Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Return));
         Assert.That((InstructionFlag)result.GetFlags(5), Is.EqualTo(InstructionFlag.None));
     }
@@ -740,8 +1013,8 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(falseBranch, Is.GreaterThanOrEqualTo(0),
                 "if false must emit a branch skipping the then-arm");
             Assert.That(falseEndLabel, Is.GreaterThanOrEqualTo(0), "the if must end in a label");
-            Assert.That(falseMlir.GetOperands(falseBranch)[0], Is.EqualTo(falseMlir.GetOperands(falseEndLabel)[0]),
-                "the skip branch must target the label placed after the then-arm");
+            Assert.That(falseMlir.GetOperands(falseBranch)[0], Is.EqualTo(falseMlir.GetBlockId(falseEndLabel)),
+                "the skip branch must target the block opened by the label placed after the then-arm");
         }
 
         var trueMlir = ToMlir(trueProgram, out uint trueX, out uint trueOne);
@@ -777,8 +1050,8 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(falseBranch, Is.GreaterThanOrEqualTo(0),
                 "if false must emit a branch to the else-arm before the then-arm");
             Assert.That(falseElseLabel, Is.GreaterThanOrEqualTo(0), "the else-arm must be labelled");
-            Assert.That(falseMlir.GetOperands(falseBranch)[0], Is.EqualTo(falseMlir.GetOperands(falseElseLabel)[0]),
-                "the branch must target the label placed after the then-arm");
+            Assert.That(falseMlir.GetOperands(falseBranch)[0], Is.EqualTo(falseMlir.GetBlockId(falseElseLabel)),
+                "the branch must target the block opened by the label placed after the then-arm");
         }
 
         var trueMlir = ToMlir(trueProgram, out uint trueX, out uint trueOne);
@@ -788,6 +1061,29 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(trueThen, Is.GreaterThanOrEqualTo(0), "the then-arm assignment must be emitted");
             Assert.That(FindBranchBefore(trueMlir, trueThen), Is.EqualTo(-1),
                 "if true must fall straight through into the then-arm (no branch to the else-arm)");
+        }
+    }
+
+    [Test]
+    public void LiteralBoolValueLowersToInternedNumericLiteral()
+    {
+        // A Boolean literal in value position must lower to the interned
+        // numeric literal "1"/"0", like LiteralInt, not its raw 0/1
+        // payload. The backend resolver classifies operands by resolving
+        // them in the pool: a raw payload of 1 resolves to whatever string
+        // sits at pool offset 1, takes the one-byte assignment fallback,
+        // and leaves a stale high byte when the destination is a reused
+        // wide call capture (Wide(300) then Check(true) received 257).
+        foreach (var (literal, numeric) in new[] { ("true", "1"), ("false", "0") })
+        {
+            var frontend = new PascalFrontend();
+            var parsed = frontend.ParseToHlir(
+                $"program Test;\nvar flag: Boolean;\nbegin\n  flag := {literal};\nend.");
+            var mlir = new HlirTreeToMlirTransformer(frontend.StringPool!).Transform(parsed.Hlir);
+            uint flagOffset = frontend.StringPool!.Intern("flag");
+            uint numericOffset = frontend.StringPool.Intern(numeric);
+            Assert.That(FindAssign(mlir, flagOffset, numericOffset), Is.GreaterThanOrEqualTo(0),
+                $"flag := {literal} must assign the interned numeric literal \"{numeric}\"");
         }
     }
 
@@ -868,18 +1164,26 @@ public class HlirTreeToMlirTransformerTests
         }), "the '=' baseline this test compares against must be Cmp + Branch + Assign + Label");
 
         byte[] stream = IfKindStream('<');
-        Assert.That(stream.Length, Is.GreaterThanOrEqualTo(4),
-            "'<' must lower to at least Cmp + Branch + Assign + Label");
-        Assert.That(stream[0], Is.EqualTo((byte)LlirInstructionKind.Cmp),
-            "'<' must start with a compare");
-        Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Branch),
-            "'<' must emit a conditional Branch");
-        Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Assign),
-            "'<' must keep the then-arm assignment after the branch");
-        Assert.That(stream, Is.Not.EqualTo(equalStream),
-            "'<' must not lower like '='");
-        Assert.That(stream, Is.Not.EqualTo(notEqualStream),
-            "'<' must not lower like '<>'");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stream.Length, Is.GreaterThanOrEqualTo(4),
+                "'<' must lower to at least Cmp + Branch + Assign + Label");
+            // Relational operands are biased by 32768 first (signed order:
+            // the carry test alone decides unsigned order, so -5 read as
+            // 65531); the compare reads the biased temps.
+            Assert.That(stream[0], Is.EqualTo((byte)LlirInstructionKind.Add),
+                "'<' must bias its operands before comparing");
+            Assert.That(stream, Does.Contain((byte)LlirInstructionKind.Cmp),
+                "'<' must compare the biased operands");
+            Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Branch),
+                "'<' must emit a conditional Branch");
+            Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Assign),
+                "'<' must keep the then-arm assignment after the branch");
+            Assert.That(stream, Is.Not.EqualTo(equalStream),
+                "'<' must not lower like '='");
+            Assert.That(stream, Is.Not.EqualTo(notEqualStream),
+                "'<' must not lower like '<>'");
+        }
     }
 
     [Test]
@@ -932,18 +1236,26 @@ public class HlirTreeToMlirTransformerTests
     public void EqualityInValuePosition_KeepsComparisonPath()
     {
         // Guard: wiring `and`/`or` to bitwise ops must not disturb the
-        // comparison path — `x := y = z` still lowers to Cmp + Assign(tmp, 1)
-        // + Assign(x, tmp), exactly as today.
+        // comparison path — `x := y = z` still lowers through a Cmp, but
+        // the result is materialized as 0/1 now (CodeRabbit fix round 2,
+        // PR #85): Cmp + Transition + Branch to the true arm, each arm
+        // loading its literal and declaring the result temp, then the
+        // store into x. The old shape (Cmp + Assign(tmp, 1)) stored the
+        // left operand, not the outcome.
         uint xOffset = _pool.Intern("x");
         uint yOffset = _pool.Intern("y");
         uint zOffset = _pool.Intern("z");
         uint tmpOffset = _pool.Intern("__tmp_0");
+        uint trueLabelOffset = _pool.Intern("L_cmp_true_0");
+        uint endLabelOffset = _pool.Intern("L_cmp_end_1");
+        uint zeroOffset = _pool.Intern("0");
+        uint oneOffset = _pool.Intern("1");
         var result = LowerAssignWithBinaryOp('=');
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.Count, Is.EqualTo(3),
-                "x := y = z should lower to Cmp; Assign(tmp,1); Assign(x,tmp)");
+            Assert.That(result.Count, Is.EqualTo(11),
+                "x := y = z should lower to Cmp; Transition; Branch; Load 0; Assign(tmp,0); Branch; Label; Load 1; Assign(tmp,0); Label; Assign(x,tmp)");
 
             Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Cmp));
             var cmpOps = result.GetOperands(0);
@@ -951,15 +1263,189 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(cmpOps[0], Is.EqualTo(yOffset), "Cmp left operand = y");
             Assert.That(cmpOps[1], Is.EqualTo(zOffset), "Cmp right operand = z");
 
-            Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Assign));
-            var tmpOps = result.GetOperands(1);
-            Assert.That(tmpOps[0], Is.EqualTo(tmpOffset), "Temp target = __tmp_0");
-            Assert.That(tmpOps[1], Is.EqualTo(1u), "Temp declaration value = 1 (comparison result)");
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Transition),
+                "'=' branches on equality (BEQ)");
 
-            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Assign));
-            var storeOps = result.GetOperands(2);
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            var branchOps = result.GetOperands(2);
+            Assert.That(branchOps.Length, Is.EqualTo(1));
+            Assert.That(branchOps[0], Is.EqualTo(result.GetBlockId(6)), "Branch target = true arm block");
+
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Load));
+            var fallthroughOps = result.GetOperands(3);
+            Assert.That(fallthroughOps.Length, Is.EqualTo(1));
+            Assert.That(fallthroughOps[0], Is.EqualTo(zeroOffset), "Fall-through arm loads 0");
+
+            Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            var fallthroughTmpOps = result.GetOperands(4);
+            Assert.That(fallthroughTmpOps[0], Is.EqualTo(tmpOffset), "Fall-through arm declares the temp");
+            Assert.That(fallthroughTmpOps[1], Is.Zero, "Temp declaration value = 0");
+
+            Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(result.GetOperands(5)[0], Is.EqualTo(result.GetBlockId(9)), "Fall-through jumps over the true arm block");
+
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(result.GetOperands(6)[0], Is.EqualTo(trueLabelOffset), "True arm label");
+
+            Assert.That(result.GetKind(7), Is.EqualTo((byte)LlirInstructionKind.Load));
+            var trueOps = result.GetOperands(7);
+            Assert.That(trueOps.Length, Is.EqualTo(1));
+            Assert.That(trueOps[0], Is.EqualTo(oneOffset), "True arm loads 1");
+
+            Assert.That(result.GetKind(8), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            var tmpOps = result.GetOperands(8);
+            Assert.That(tmpOps[0], Is.EqualTo(tmpOffset), "Temp target = __tmp_0");
+            Assert.That(tmpOps[1], Is.Zero, "Temp declaration value = 0");
+
+            Assert.That(result.GetKind(9), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(result.GetOperands(9)[0], Is.EqualTo(endLabelOffset), "End label");
+
+            Assert.That(result.GetKind(10), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            var storeOps = result.GetOperands(10);
             Assert.That(storeOps[0], Is.EqualTo(xOffset), "Final Assign target = x");
             Assert.That(storeOps[1], Is.EqualTo(tmpOffset), "Final Assign value = __tmp_0");
+        }
+    }
+
+    // (op, marker kind or 0, branch fires when true, Cmp operands swapped)
+    // '=' branches on equality (BEQ); '<>' on inequality (BNE); '<', '>',
+    // '<=', '>=' on carry set (BCS). '>' and '<=' compare swapped operands
+    // so the single BCS expresses them: `left > right` is false exactly
+    // when `right >= left`, `left <= right` is true exactly when
+    // `right >= left`.
+    [TestCase('=', (byte)LlirInstructionKind.Transition, true, false)]
+    [TestCase('!', (byte)0, true, false)]
+    [TestCase('<', (byte)LlirInstructionKind.Bcs, false, false)]
+    [TestCase('>', (byte)LlirInstructionKind.Bcs, false, true)]
+    [TestCase('L', (byte)LlirInstructionKind.Bcs, true, true)]
+    [TestCase('G', (byte)LlirInstructionKind.Bcs, true, false)]
+    public void ComparisonInValuePositionMaterializesZeroOrOne(
+        char op, byte markerKind, bool branchOnTrue, bool swapOperands)
+    {
+        // Every comparison in value position lowers to the same shape:
+        // for a relational op, both operands biased by 32768 first
+        // (signed order — the carry encoding alone decides unsigned
+        // order, so -5 read as 65531); then Cmp, an optional polarity
+        // marker, a conditional Branch to one arm, each arm loading its
+        // literal and declaring the result temp, an unconditional
+        // Branch over the target arm, the end label, and the store
+        // into x. Equality is sign-agnostic and skips the bias. The
+        // branch must sit immediately after the Cmp (and marker), or
+        // the MLIR-to-LLIR lowering reads it as an unconditional jump.
+        uint xOffset = _pool.Intern("x");
+        uint yOffset = _pool.Intern("y");
+        uint zOffset = _pool.Intern("z");
+        uint tmpOffset = _pool.Intern("__tmp_0");
+        bool relational = op is '<' or '>' or 'L' or 'G';
+        uint biasedY = _pool.Intern("__tmp_1");
+        uint biasedZ = _pool.Intern("__tmp_2");
+        uint biasOffset = _pool.Intern("32768");
+        uint armLabelOffset = _pool.Intern(branchOnTrue ? "L_cmp_true_0" : "L_cmp_false_0");
+        uint endLabelOffset = _pool.Intern("L_cmp_end_1");
+        uint zeroOffset = _pool.Intern("0");
+        uint oneOffset = _pool.Intern("1");
+        var result = LowerAssignWithBinaryOp(op);
+
+        int i = 0;
+        using (Assert.EnterMultipleScope())
+        {
+            if (relational)
+            {
+                // Each operand is biased into its own temp first; those
+                // biased temps are what the compare below reads.
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Add),
+                    $"'{op}' must bias the left operand first");
+                Assert.That(result.GetOperands(i)[0], Is.EqualTo(yOffset));
+                Assert.That(result.GetOperands(i)[1], Is.EqualTo(biasOffset));
+                i++;
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign));
+                Assert.That(result.GetOperands(i)[0], Is.EqualTo(biasedY));
+                i++;
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Add),
+                    $"'{op}' must bias the right operand");
+                Assert.That(result.GetOperands(i)[0], Is.EqualTo(zOffset));
+                Assert.That(result.GetOperands(i)[1], Is.EqualTo(biasOffset));
+                i++;
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign));
+                Assert.That(result.GetOperands(i)[0], Is.EqualTo(biasedZ));
+                i++;
+            }
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Cmp),
+                $"'{op}' must compare after any bias");
+            var cmpOps = result.GetOperands(i);
+            Assert.That(cmpOps.Length, Is.EqualTo(2));
+            uint leftOperand = relational ? biasedY : yOffset;
+            uint rightOperand = relational ? biasedZ : zOffset;
+            Assert.That(cmpOps[0], Is.EqualTo(swapOperands ? rightOperand : leftOperand),
+                $"'{op}' Cmp left operand");
+            Assert.That(cmpOps[1], Is.EqualTo(swapOperands ? leftOperand : rightOperand),
+                $"'{op}' Cmp right operand");
+            i++;
+
+            if (markerKind != 0)
+            {
+                Assert.That(result.GetKind(i), Is.EqualTo(markerKind),
+                    $"'{op}' must carry its polarity marker immediately after the Cmp");
+                i++;
+            }
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Branch),
+                $"'{op}' must branch immediately after the Cmp (and marker)");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(result.GetBlockId(i + 4)),
+                $"'{op}' branch target = {(branchOnTrue ? "true" : "false")} arm");
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Load),
+                $"'{op}' fall-through arm must load a literal");
+            Assert.That(result.GetOperands(i)[0],
+                Is.EqualTo(branchOnTrue ? zeroOffset : oneOffset),
+                $"'{op}' fall-through arm loads {(branchOnTrue ? "0" : "1")}");
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign),
+                $"'{op}' fall-through arm must declare the temp");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(tmpOffset));
+            Assert.That(result.GetOperands(i)[1], Is.Zero);
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Branch),
+                $"'{op}' fall-through arm must jump over the target arm");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(result.GetBlockId(i + 4)),
+                $"'{op}' fall-through jump target = end label");
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Label),
+                $"'{op}' target arm label");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(armLabelOffset));
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Load),
+                $"'{op}' target arm must load a literal");
+            Assert.That(result.GetOperands(i)[0],
+                Is.EqualTo(branchOnTrue ? oneOffset : zeroOffset),
+                $"'{op}' target arm loads {(branchOnTrue ? "1" : "0")}");
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign),
+                $"'{op}' target arm must declare the temp");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(tmpOffset));
+            Assert.That(result.GetOperands(i)[1], Is.Zero);
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Label),
+                $"'{op}' end label");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(endLabelOffset));
+            i++;
+
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign),
+                $"'{op}' final store");
+            Assert.That(result.GetOperands(i)[0], Is.EqualTo(xOffset));
+            Assert.That(result.GetOperands(i)[1], Is.EqualTo(tmpOffset));
+            i++;
+
+            Assert.That(result.Count, Is.EqualTo(i),
+                $"'{op}' must lower to exactly the materialization shape ({i} instructions)");
         }
     }
 
@@ -1107,6 +1593,69 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void BranchTargetsBlockIdNotStringPoolOffset()
+    {
+        // A branch in the MLIR must target the block it jumps to by
+        // stable Block ID, not by the StringPool offset of its label.
+        // Today the transformer emits the label's pool offset as the
+        // branch operand and assigns no Block IDs at all, so both the
+        // BlockId assertions and the operand assertions fail.
+        var pool = new StringPool();
+        var builder = new HlirBuilder();
+        uint xOffset = pool.Intern("x");
+
+        // Body of while: x := 0
+        int identBody = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int litBody = builder.Add((byte)HlirNodeKind.LiteralInt, 0, (uint)0, HlirPayloadKind.Immediate);
+        int assign = builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, identBody, litBody);
+
+        // Condition: x <> 0
+        int identCond = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
+        int litCond = builder.Add((byte)HlirNodeKind.LiteralInt, 0, (uint)0, HlirPayloadKind.Immediate);
+        int binOpNe = builder.Add((byte)HlirNodeKind.BinaryOp, 0, (uint)'!', HlirPayloadKind.Immediate, identCond, litCond);
+
+        // While node: 2 children — condition + body
+        builder.Add((byte)HlirNodeKind.While, 0, 0, HlirPayloadKind.None, binOpNe, assign);
+
+        var tree = builder.Build();
+        var result = new HlirTreeToMlirTransformer(pool).Transform(tree);
+
+        // Baseline shape: Label, Cmp, Transition, Branch, Assign, Branch, Label.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(7));
+            Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label));
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp));
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition));
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
+            Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
+        }
+
+        // Every instruction is assigned to a block (0 = Unassigned).
+        for (int i = 0; i < result.Count; i++)
+            Assert.That(result.GetBlockId(i), Is.Not.Zero,
+                $"instruction {i} must be assigned to a block");
+
+        // The branch operands must be Block IDs, not label pool offsets:
+        // the back-edge targets the loop-header block (first instruction),
+        // the exit branch targets the exit block (last instruction).
+        uint loopLabelOffset = result.GetOperand(0, 0);
+        uint endLabelOffset = result.GetOperand(6, 0);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((int)result.GetOperand(5, 0), Is.Not.EqualTo((int)loopLabelOffset),
+                "the back-edge branch must not carry the loop label's StringPool offset");
+            Assert.That((int)result.GetOperand(5, 0), Is.EqualTo(result.GetBlockId(0)),
+                "the back-edge branch must target the loop-header block by Block ID");
+            Assert.That((int)result.GetOperand(3, 0), Is.Not.EqualTo((int)endLabelOffset),
+                "the exit branch must not carry the end label's StringPool offset");
+            Assert.That((int)result.GetOperand(3, 0), Is.EqualTo(result.GetBlockId(6)),
+                "the exit branch must target the exit block by Block ID");
+        }
+    }
+    [Test]
     public void OrUsedAsConditionIsEvaluatedNotCompared()
     {
         // `if (a or b) then` must evaluate the `or` and branch on the
@@ -1129,39 +1678,610 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
-    public void NotUsedAsConditionIsEvaluatedNotDropped()
+    public void NotUsedAsConditionIsLogicalNegationNotBitwiseComplement()
     {
-        // `if not a then` must evaluate the complement and branch on
-        // its truth. Today a UnaryOp condition reaches the default
-        // case of EmitConditionalBranch, which emits an unconditional
-        // branch: the then-arm never runs, whatever a holds.
+        // `if not a then` is logical negation: the skip branch fires
+        // exactly when a is nonzero. Complementing a bitwise first
+        // (the old lowering) turns a = 1 into $FE, still nonzero, so
+        // the zero test never fired and the then-arm ran although the
+        // condition was false — CondOps ended with x = 3, not 1. The
+        // operand itself is compared against zero and the branch
+        // carries no Transition marker, so the backend renders BNE.
         var mlir = CompilePascal(ConditionProgram("if not a then x := 1;"), out var pool);
         uint aOffset = pool.Intern("a");
         uint xOffset = pool.Intern("x");
         uint oneOffset = pool.Intern("1");
-        uint tmpOffset = pool.Intern("__tmp_0");
 
         int notIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseNot);
-        int cmpIdx = FindCmpIndex(mlir, tmpOffset, 0);
+        int cmpIdx = FindCmpIndex(mlir, aOffset, 0);
         int branchIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Branch);
         int assignIdx = FindAssign(mlir, xOffset, oneOffset);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(notIdx, Is.GreaterThanOrEqualTo(0),
-                "the not condition must be evaluated to a value (BitwiseNot), not dropped to an unconditional branch");
-            if (notIdx >= 0)
-                Assert.That(mlir.GetOperands(notIdx).ToArray(), Does.Contain(aOffset),
-                    "the complement must operate on a");
-            Assert.That(cmpIdx, Is.GreaterThan(notIdx),
-                "the evaluated result must be compared against zero");
-            Assert.That(branchIdx, Is.GreaterThan(cmpIdx),
-                "the skip branch follows the zero test");
-            if (branchIdx > 0)
-                Assert.That(mlir.GetKind(branchIdx - 1), Is.EqualTo((byte)LlirInstructionKind.Transition),
-                    "the skip branch must fire when the result is zero (condition false), so a Transition (BEQ) marker must precede it");
+            Assert.That(notIdx, Is.EqualTo(-1),
+                "a not condition must not complement its operand bitwise (not 1 = $FE is still truthy)");
+            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
+                "the operand itself must be compared against zero");
+            Assert.That(branchIdx, Is.EqualTo(cmpIdx + 1),
+                "the skip branch follows the zero test directly, with no Transition (BEQ) marker — it fires on nonzero (BNE)");
             Assert.That(assignIdx, Is.GreaterThan(branchIdx),
                 "the then-arm assignment follows the skip branch");
+        }
+    }
+
+    [Test]
+    public void DoubleNotConditionIsLogicalNegationTwice()
+    {
+        // `if not not a then x := 1` with a = 1 must run the then-arm:
+        // double logical negation is the operand's own truth, so the
+        // skip branch fires exactly when a is zero (BEQ). Handling only
+        // the outermost not and evaluating the inner one bitwise turns
+        // a = 1 into $FE — nonzero — so the skip branch fires and the
+        // assignment is skipped although the condition is true. Each
+        // not flips the branch polarity instead of complementing a
+        // value, so no BitwiseNot appears at any nesting depth; a
+        // triple not is a single negation again (skip on nonzero, BNE).
+        var mlir = CompilePascal(ConditionProgram("if not not a then x := 1;"), out var pool);
+        uint aOffset = pool.Intern("a");
+        int cmpIdx = FindCmpIndex(mlir, aOffset, 0);
+
+        var tripleMlir = CompilePascal(ConditionProgram("if not not not a then x := 1;"), out var triplePool);
+        int tripleCmpIdx = FindCmpIndex(tripleMlir, triplePool.Intern("a"), 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+                "nested not in a condition must not complement bitwise at any depth");
+            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
+                "the operand itself must be compared against zero");
+            if (cmpIdx >= 0 && cmpIdx + 2 < mlir.Count)
+                Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "double negation skips exactly when a is zero, so the branch is BEQ (Transition marker)");
+            Assert.That(FindKindIndex(tripleMlir, (byte)LlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+                "triple not must not complement bitwise either");
+            Assert.That(tripleCmpIdx, Is.GreaterThanOrEqualTo(0),
+                "the triple-not operand itself must be compared against zero");
+            if (tripleCmpIdx >= 0 && tripleCmpIdx + 1 < tripleMlir.Count)
+                Assert.That(tripleMlir.GetKind(tripleCmpIdx + 1),
+                    Is.EqualTo((byte)MlirInstructionKind.Branch),
+                    "triple negation skips exactly when a is nonzero, so the branch is BNE (no marker)");
+        }
+    }
+
+    [Test]
+    public void CallUsedAsConditionIsEvaluatedAndTested()
+    {
+        // `if not F(a) then x := 1` must call F and branch on its
+        // result: the skip branch fires exactly when the result is
+        // nonzero. A call condition used to fall into the default
+        // case, which emitted an unconditional branch — F never ran
+        // (losing its side effects) and the then-arm was always
+        // skipped under `not`, always taken bare.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function F(v: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n  if not F(a) then x := 1;\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        int callIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Call);
+        int cmpIdx = FindCmpIndex(mlir, pool.Intern("__call_result_$main_0"), 0);
+        int assignIdx = FindAssign(mlir, pool.Intern("x"), pool.Intern("1"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(callIdx, Is.GreaterThanOrEqualTo(0),
+                "the call in condition position must be evaluated");
+            Assert.That(cmpIdx, Is.GreaterThan(callIdx),
+                "the call result must be compared against zero");
+            if (cmpIdx >= 0 && cmpIdx + 1 < mlir.Count)
+                Assert.That(mlir.GetKind(cmpIdx + 1),
+                    Is.EqualTo((byte)MlirInstructionKind.Branch),
+                    "negated call condition skips on nonzero (BNE, no Transition marker)");
+            Assert.That(assignIdx, Is.GreaterThan(cmpIdx),
+                "the then-arm assignment follows the condition test");
+        }
+    }
+
+    [Test]
+    public void EarlierArgumentValueIsCapturedBeforeLaterArgumentEvaluates()
+    {
+        // `F(a, Bump(0))` must pass the value `a` held when the first
+        // argument was evaluated, even though evaluating `Bump`
+        // writes `a`. An identifier argument used to yield a slot
+        // reference read only at parameter-assignment time, so the
+        // callee received Bump's later value instead of the earlier
+        // one — a silent miscompile. The first argument is captured
+        // into its own slot before the Bump call is emitted.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  a := 9;\n  Bump := 2\nend;\n" +
+            "function F(v, w: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n  a := 1;\n  x := F(a, Bump(0));\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        int captureIdx = -1;
+        int paramIdx = -1;
+        string? captureSlot = null;
+        string? paramSource = null;
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            string dest = pool.Resolve(ops[0]);
+            string source = pool.Resolve(ops[1]);
+            if (dest.StartsWith("__call_arg_", System.StringComparison.Ordinal) && source == "a")
+            {
+                captureIdx = i;
+                captureSlot = dest;
+            }
+            if (dest == "__param$f$v" &&
+                source.StartsWith("__call_arg_", System.StringComparison.Ordinal))
+            {
+                paramIdx = i;
+                paramSource = source;
+            }
+        }
+        int bumpCallIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Call);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captureIdx, Is.GreaterThanOrEqualTo(0),
+                "the identifier argument must be captured into its own slot");
+            Assert.That(bumpCallIdx, Is.GreaterThan(captureIdx),
+                "the capture must precede the later argument's call, which writes a");
+            Assert.That(paramIdx, Is.GreaterThan(bumpCallIdx),
+                "the parameter receives the captured value, not the slot Bump overwrote");
+            Assert.That(paramSource, Is.EqualTo(captureSlot),
+                "the parameter reads the slot the first argument was captured into");
+        }
+    }
+
+    [Test]
+    public void SequentialCallsReuseArgumentCaptureSlots()
+    {
+        // A capture slot is consumed by the parameter assignment
+        // before the Call, so sequential calls never hold captures
+        // live at once. Minting a fresh retained slot per argument
+        // exhausted zero page on programs with many simple calls.
+        // A nested call's captures are live alongside the outer
+        // call's earlier captures, so those must stay distinct.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function F(v: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "function G(v, w: Integer): Integer;\n" +
+            "begin\n  G := v + w\nend;\n" +
+            "begin\n  x := F(a); x := F(a); x := G(a, F(a));\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        var captureSlots = new System.Collections.Generic.HashSet<string>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            var ops = mlir.GetOperands(i);
+            for (int j = 0; j < ops.Length; j++)
+            {
+                string name = pool.Resolve(ops[j]);
+                if (name.StartsWith("__call_arg_", System.StringComparison.Ordinal))
+                    captureSlots.Add(name);
+            }
+        }
+
+        Assert.That(captureSlots, Has.Count.EqualTo(3),
+            "two sequential F calls and G's first argument share one slot; " +
+            "G's second argument and the nested F argument each need their own");
+    }
+
+    [Test]
+    public void SequentialCallResultsReuseCaptureSlotButLiveResultsStayDistinct()
+    {
+        // A call-result capture is dead once its consumer has read it,
+        // so sequential `x := F(a)` assignments reuse one slot instead
+        // of retaining a fresh zero-page slot per call site. Results
+        // that are live at once (`F(a) + F(a)`) must stay distinct,
+        // a callee body's own capture must not reuse a slot a caller
+        // holds live across the call, and a plain variable read is
+        // never a capture slot to hand out: reusing `a` itself would
+        // let the next call overwrite the variable.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function H(v: Integer): Integer;\n" +
+            "begin\n  H := v\nend;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  Bump := H(9)\nend;\n" +
+            "function F(v: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n  a := 1; x := a; x := F(a); x := F(a);\n" +
+            "  x := F(a) + F(a); x := F(a) + Bump(0);\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        var captures = new System.Collections.Generic.List<string>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            string source = pool.Resolve(ops[1]);
+            if (source.StartsWith("__result$", System.StringComparison.Ordinal))
+                captures.Add(pool.Resolve(ops[0]));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(7),
+                "Bump's inner call plus six main-body calls each capture a result");
+            Assert.That(captures, Does.Not.Contain("a"),
+                "a variable read must never be handed out as a capture slot");
+            if (captures.Count == 7)
+            {
+                Assert.That(captures[2], Is.EqualTo(captures[1]),
+                    "sequential assignments reuse the dead capture slot");
+                Assert.That(captures[4], Is.Not.EqualTo(captures[3]),
+                    "both results of F(a) + F(a) are live across the addition");
+                Assert.That(captures[0], Is.Not.EqualTo(captures[5]),
+                    "Bump's inner capture must not overwrite the caller's live result");
+            }
+        }
+    }
+
+    [Test]
+    public void CalleeBodyCallDoesNotReuseCallersLiveCaptureSlot()
+    {
+        // `F(a, Bump(0))` saves `a` in a capture slot that stays live
+        // across the Bump call. Bump's body is lowered separately, so
+        // its own call `H(9)` starts again at argument depth zero; if
+        // capture slots are named by depth and position alone, H's
+        // argument lands in the same slot and F receives 9 instead of
+        // the saved `a` — a silent miscompile with no recursion.
+        // Capture slots must also be separated by enclosing body.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function H(v: Integer): Integer;\n" +
+            "begin\n  H := v\nend;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  Bump := H(9)\nend;\n" +
+            "function F(v, w: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n  a := 1;\n  x := F(a, Bump(0));\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        string? savedA = null;
+        string? savedNine = null;
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            string dest = pool.Resolve(ops[0]);
+            if (!dest.StartsWith("__call_arg_", System.StringComparison.Ordinal))
+                continue;
+            string source = pool.Resolve(ops[1]);
+            if (source == "a")
+                savedA = dest;
+            if (source == "9")
+                savedNine = dest;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(savedA, Is.Not.Null,
+                "the first argument must be captured before Bump evaluates");
+            Assert.That(savedNine, Is.Not.Null,
+                "Bump's call to H must capture its argument");
+            Assert.That(savedNine, Is.Not.EqualTo(savedA),
+                "H's argument capture must not overwrite the caller's live saved argument");
+        }
+    }
+
+    [Test]
+    public void NotLessThanConditionBranchesOnOppositePolarity()
+    {
+        // `if not (a < b) then x := 1` runs the then-arm exactly when
+        // a >= b, so the skip branch fires when a < b. There is no
+        // branch-on-carry-clear marker: BCS (fire when a >= b) branches
+        // over an unconditional branch to the skip target. A comparison
+        // directly under a `not` chain keeps its comparison encoding
+        // with flipped polarity; it is not a nested comparison operand
+        // of a compound condition.
+        var mlir = CompilePascal(ConditionProgram("if not (a < b) then x := 1;"), out var pool);
+        uint xOffset = pool.Intern("x");
+        // Relational operands are biased by 32768 first, for signed
+        // order; the compare reads the biased temps, not the raw pair.
+        int cmpIdx = FindCmpIndex(mlir, pool.Intern("__tmp_0"), pool.Intern("__tmp_1"));
+        int assignIdx = FindAssign(mlir, xOffset, pool.Intern("1"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
+                "the comparison under not must keep its comparison encoding");
+            if (cmpIdx >= 0 && cmpIdx + 4 < mlir.Count)
+                Assert.That(KindSlice(mlir, cmpIdx, 5), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Bcs,
+                    (byte)MlirInstructionKind.Branch,
+                    (byte)MlirInstructionKind.Branch,
+                    (byte)MlirInstructionKind.Label,
+                }), "BCS branches over the unconditional skip branch when a >= b");
+            Assert.That(assignIdx, Is.GreaterThan(cmpIdx),
+                "the then-arm assignment follows the condition");
+        }
+    }
+
+    [Test]
+    public void EmitConditionalBranch_AllRelationsBareAndNegated_UseCorrectBranchEncoding()
+    {
+        // Every relation in condition position, bare and under `not`,
+        // must branch to the skip target exactly when the (possibly
+        // negated) condition is false. `>`, `<=`, and `>=` used to keep
+        // the `=` decision: `if not (a > b) then x := 1` with a = 5,
+        // b = 3 ran the then-arm although the condition is false, and
+        // the bare relations miscompiled the same way. The relational
+        // ops now take the carry encoding the value position already
+        // uses: `>` and `<=` compare swapped operands, `<` and `>=`
+        // compare in order, and BCS fires on one truth value of the
+        // comparison per op (false for `<`/`>`, true for `<=`/`>=`).
+        // Where that is the truth value the skip branch needs, BCS
+        // branches straight to the target; where it is the opposite,
+        // BCS branches over an unconditional branch to the target —
+        // there is no branch-on-carry-clear marker. Equality keeps its
+        // two markers: Transition renders BEQ, no marker renders BNE.
+        byte[] directBeq = {
+            (byte)LlirInstructionKind.Cmp,
+            (byte)LlirInstructionKind.Transition,
+            (byte)MlirInstructionKind.Branch,
+        };
+        byte[] directBne = {
+            (byte)LlirInstructionKind.Cmp,
+            (byte)MlirInstructionKind.Branch,
+        };
+        byte[] directBcs = {
+            (byte)LlirInstructionKind.Cmp,
+            (byte)LlirInstructionKind.Bcs,
+            (byte)MlirInstructionKind.Branch,
+        };
+        byte[] skipOver = {
+            (byte)LlirInstructionKind.Cmp,
+            (byte)LlirInstructionKind.Bcs,
+            (byte)MlirInstructionKind.Branch,
+            (byte)MlirInstructionKind.Branch,
+            (byte)MlirInstructionKind.Label,
+        };
+
+        // (statement, compare operands swapped, relational, expected
+        // kind slice from the Cmp). The skip branch fires when the
+        // statement's condition is false in every row. Relational rows
+        // compare the operands biased by 32768 (__tmp_0 for a, __tmp_1
+        // for b) so the carry test decides signed order; equality is
+        // sign-agnostic and compares a and b raw.
+        (string Statement, bool Swapped, bool Relational, byte[] Slice)[] cases =
+        {
+            ("if a = b then x := 1;", false, false, directBne),
+            ("if not (a = b) then x := 1;", false, false, directBeq),
+            ("if a <> b then x := 1;", false, false, directBeq),
+            ("if not (a <> b) then x := 1;", false, false, directBne),
+            ("if a < b then x := 1;", false, true, directBcs),
+            ("if not (a < b) then x := 1;", false, true, skipOver),
+            ("if a > b then x := 1;", true, true, directBcs),
+            ("if not (a > b) then x := 1;", true, true, skipOver),
+            ("if a <= b then x := 1;", true, true, skipOver),
+            ("if not (a <= b) then x := 1;", true, true, directBcs),
+            ("if a >= b then x := 1;", false, true, skipOver),
+            ("if not (a >= b) then x := 1;", false, true, directBcs),
+        };
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (var (statement, swapped, relational, slice) in cases)
+            {
+                var mlir = CompilePascal(ConditionProgram(statement), out var pool);
+                uint leftOffset = relational ? pool.Intern("__tmp_0") : pool.Intern("a");
+                uint rightOffset = relational ? pool.Intern("__tmp_1") : pool.Intern("b");
+                int cmpIdx = swapped
+                    ? FindCmpIndex(mlir, rightOffset, leftOffset)
+                    : FindCmpIndex(mlir, leftOffset, rightOffset);
+                Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
+                    $"{statement} must emit the {(relational ? "biased" : "raw")} compare");
+                if (cmpIdx >= 0)
+                    Assert.That(KindSlice(mlir, cmpIdx, slice.Length), Is.EqualTo(slice),
+                        $"{statement} skip branch must fire exactly when its condition is false");
+            }
+        }
+    }
+
+    [Test]
+    public void RelationalComparisonsBiasBothOperandsForSignedOrder()
+    {
+        // `Integer` is signed, but the carry encoding decides unsigned
+        // order: with a = -5 (stored 65531) and b = 3, `if a > b`
+        // ran its then-arm and `x := a < b` materialized 0. Biasing
+        // both operands by 32768 (adding $8000 flips the sign bit, as
+        // the `for` head test does) makes unsigned order on the
+        // biased values signed order on the originals, in condition
+        // position and in value position alike. The raw operands must
+        // never be compared against each other for a relational op.
+        foreach (string statement in new[] { "if a > b then x := 1;", "x := a < b;" })
+        {
+            var mlir = CompilePascal(ConditionProgram(statement), out var pool);
+            uint aOffset = pool.Intern("a");
+            uint bOffset = pool.Intern("b");
+            uint biasOffset = pool.Intern("32768");
+            int leftBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, aOffset, biasOffset);
+            int rightBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, bOffset, biasOffset);
+            int cmpIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(leftBiasIdx, Is.GreaterThanOrEqualTo(0),
+                    $"{statement} must bias the left operand by 32768");
+                Assert.That(rightBiasIdx, Is.GreaterThan(leftBiasIdx),
+                    $"{statement} must bias the right operand by 32768");
+                Assert.That(cmpIdx, Is.GreaterThan(rightBiasIdx),
+                    $"{statement} must compare only after both operands are biased");
+                Assert.That(FindCmpIndex(mlir, aOffset, bOffset), Is.EqualTo(-1),
+                    $"{statement} must never compare the raw operands unsigned");
+                Assert.That(FindCmpIndex(mlir, bOffset, aOffset), Is.EqualTo(-1),
+                    $"{statement} must never compare the raw operands unsigned, swapped either");
+            }
+        }
+    }
+
+    [Test]
+    public void SequentialRelationalComparisonsReuseBiasScratchSlots()
+    {
+        // Each relational comparison biases both operands into scratch
+        // temps the compare consumes immediately, so the same two slots
+        // serve every comparison. Minting a fresh pair per condition
+        // retained two two-byte slots per statement in the backend slab:
+        // 32 sequential `if a < b` statements requested 128 bytes of bias
+        // temporaries alone and failed with ZeroPageExhausted.
+        string statements = string.Join("\n  ",
+            Enumerable.Repeat("if a < b then x := 1;", 32));
+        var mlir = CompilePascal(ConditionProgram(statements), out _);
+
+        var scratchSlots = new HashSet<uint>();
+        int comparisons = 0;
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)LlirInstructionKind.Cmp) continue;
+            var ops = mlir.GetOperands(i);
+            comparisons++;
+            Assert.That(ops[0], Is.Not.EqualTo(ops[1]),
+                "the two biased operands must stay in distinct slots while the compare is live");
+            scratchSlots.Add(ops[0]);
+            scratchSlots.Add(ops[1]);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(comparisons, Is.EqualTo(32));
+            Assert.That(scratchSlots, Has.Count.EqualTo(2),
+                "every sequential comparison must reuse the same two bias scratch slots");
+        }
+    }
+
+    [Test]
+    public void SequentialRelationalCallConditionsReuseCaptureSlots()
+    {
+        // Biasing a relational condition's operands replaces their
+        // slots with bias scratch slots for the compare; the original
+        // call-result captures are dead once biased, so they must be
+        // released for reuse. Releasing the scratch slots instead
+        // retained a fresh capture per condition, and a run of
+        // `if F(a) < 2` statements exhausted zero page. Both operands
+        // of one condition stay live until biased, so their captures
+        // must remain distinct within the condition.
+        string program =
+            "program Test;\n" +
+            "var a, x: Integer;\n" +
+            "function F(v: Integer): Integer;\n" +
+            "begin\n  F := v\nend;\n" +
+            "begin\n" +
+            "  if F(a) < 2 then x := 1;\n" +
+            "  if F(a) < 2 then x := 1;\n" +
+            "  if F(a) < F(a) then x := 1;\n" +
+            "  if F(a) < F(a) then x := 1;\n" +
+            "end.";
+        var mlir = CompilePascal(program, out var pool);
+        var captures = new System.Collections.Generic.List<string>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Assign)
+                continue;
+            var ops = mlir.GetOperands(i);
+            string source = pool.Resolve(ops[1]);
+            if (source.StartsWith("__result$", System.StringComparison.Ordinal))
+                captures.Add(pool.Resolve(ops[0]));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(6),
+                "two single-call and two two-call conditions capture six results");
+            if (captures.Count == 6)
+            {
+                Assert.That(captures[1], Is.EqualTo(captures[0]),
+                    "sequential relational conditions reuse the dead capture slot");
+                Assert.That(captures[3], Is.Not.EqualTo(captures[2]),
+                    "both operands of one condition are live until biased");
+                Assert.That(
+                    new System.Collections.Generic.HashSet<string>(captures),
+                    Has.Count.EqualTo(2),
+                    "every condition reuses the same two capture slots");
+            }
+        }
+    }
+
+    [Test]
+    public void NotCompoundValueConditionBranchesOnNonZero()
+    {
+        // `if not (a or b) then x := 1` skips the then-arm exactly
+        // when the or-result is nonzero (BNE, no Transition marker):
+        // the not flips the value condition's branch polarity instead
+        // of complementing the evaluated result.
+        var mlir = CompilePascal(ConditionProgram("if not (a or b) then x := 1;"), out var pool);
+        uint tmpOffset = pool.Intern("__tmp_0");
+        int orIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseOr);
+        int cmpIdx = FindCmpIndex(mlir, tmpOffset, 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(orIdx, Is.GreaterThanOrEqualTo(0),
+                "the or operand must be evaluated to a value");
+            Assert.That(cmpIdx, Is.GreaterThan(orIdx),
+                "the evaluated result must be compared against zero");
+            if (cmpIdx >= 0 && cmpIdx + 1 < mlir.Count)
+                Assert.That(mlir.GetKind(cmpIdx + 1),
+                    Is.EqualTo((byte)MlirInstructionKind.Branch),
+                    "the skip branch fires on nonzero (BNE), so no Transition marker precedes it");
+        }
+    }
+
+    [Test]
+    public void IfElseNotEqualConditionBranchesToElseWhenEqual()
+    {
+        // `if a <> b then x := 1 else x := 2` must reach the else-arm
+        // exactly when a = b: the branch to the else label is BEQ
+        // (Transition marker). The if/else form used to invert the
+        // comparison polarity, branching to the else-arm when a <> b —
+        // the then-arm's own condition — and falling into the then-arm
+        // when the values were equal.
+        var mlir = CompilePascal(ConditionProgram("if a <> b then x := 1 else x := 2;"), out var pool);
+        uint aOffset = pool.Intern("a");
+        uint bOffset = pool.Intern("b");
+        uint xOffset = pool.Intern("x");
+        int cmpIdx = FindCmpIndex(mlir, aOffset, bOffset);
+        int thenIdx = FindAssign(mlir, xOffset, pool.Intern("1"));
+        int elseIdx = FindAssign(mlir, xOffset, pool.Intern("2"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0), "the condition must emit a compare");
+            if (cmpIdx >= 0 && cmpIdx + 2 < mlir.Count)
+            {
+                Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "the else branch fires when a = b, so it is BEQ (Transition marker)");
+                int elseLabel = FindLabelAfter(mlir, thenIdx);
+                Assert.That(elseLabel, Is.GreaterThan(thenIdx),
+                    "the else-arm is labelled after the then-arm");
+                if (elseLabel >= 0)
+                    Assert.That(mlir.GetOperands(cmpIdx + 2)[0], Is.EqualTo(mlir.GetBlockId(elseLabel)),
+                        "the conditional branch must target the else-arm's block");
+            }
+            Assert.That(elseIdx, Is.GreaterThan(thenIdx),
+                "the else-arm assignment follows the then-arm");
         }
     }
 
@@ -1206,10 +2326,9 @@ public class HlirTreeToMlirTransformerTests
     public void IfElseOrConditionIsEvaluatedNotCompared()
     {
         // The if/else form must also evaluate the condition and test
-        // the result against zero. This test pins the evaluation only:
-        // the branch polarity of the if/else form is the arm-swap
-        // defect, owned by the branch-conditions redesign, and is
-        // deliberately not asserted here.
+        // the result against zero, branching to the else-arm exactly
+        // when the result is zero (BEQ, Transition marker) — the same
+        // polarity the no-else form uses to skip the then-arm.
         var mlir = CompilePascal(ConditionProgram("if (a or b) then x := 1 else x := 2;"), out var pool);
         uint aOffset = pool.Intern("a");
         uint bOffset = pool.Intern("b");
@@ -1229,6 +2348,13 @@ public class HlirTreeToMlirTransformerTests
                 "the condition's operands must never be compared against each other");
             Assert.That(cmpIdx, Is.GreaterThan(orIdx),
                 "the evaluated result must be compared against zero");
+            if (cmpIdx >= 0 && cmpIdx + 2 < mlir.Count)
+                Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "the else branch fires when the result is zero, so it is BEQ (Transition marker)");
             Assert.That(thenIdx, Is.GreaterThan(cmpIdx),
                 "the then-arm assignment follows the condition evaluation");
         }
@@ -1296,6 +2422,142 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void ModUsedAsValueFailsLoudly()
+    {
+        // Same defect as a mod condition, in value position: '%' has no
+        // lowering, so `x := a mod b` must fail loudly rather than
+        // evaluate as the comparison path's constant (or the left
+        // operand, which is what the old Cmp + Assign(tmp, 1) actually
+        // stored).
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram("x := a mod b;"), out _));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex!.Message, Does.Contain("value position"));
+        }
+    }
+
+    [Test]
+    public void DivUsedAsValueFailsLoudly()
+    {
+        // Same defect as div in a condition, in value position:
+        // ArithToMlirKind mapped '/' to Sub, so `x := a div b`
+        // silently stored a - b (with a=6, b=2 that is 4, not 3).
+        // Until division has a lowering, the assignment must fail
+        // loudly, the way mod in value position already does.
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram("x := a div b;"), out _));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex!.Message, Does.Contain("value position"));
+        }
+    }
+
+    [Test]
+    public void DivInCallArgumentFailsLoudly()
+    {
+        // A call argument is a value position too: `Take(a div b)`
+        // reached the same '/' => Sub mapping, so the parameter
+        // silently received a - b.
+        const string program =
+            "program Test;\n" +
+            "var a, b, x: Integer;\n" +
+            "procedure Take(v: Integer);\n" +
+            "begin\n" +
+            "  x := v;\n" +
+            "end;\n" +
+            "begin\n" +
+            "  Take(a div b);\n" +
+            "end.";
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(program, out _));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+    }
+
+    [TestCase("for a := b div c to 10 do x := x + 1;")]
+    [TestCase("for a := 1 to b div c do x := x + 1;")]
+    public void DivInLoopBoundFailsLoudly(string statement)
+    {
+        // Both loop bounds are value positions: a div in either
+        // bound silently lowered to a subtraction, so the loop ran
+        // over the wrong range.
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram(statement), out _));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+    }
+
+    [Test]
+    public void DivUsedAsCaseSelectorFailsLoudly()
+    {
+        // `case a div b of 1: ...` has no correct lowering either:
+        // ProcessCase evaluated the selector without the validation
+        // branch conditions receive, so ArithToMlirKind mapped '/'
+        // to Sub and the dispatch compared a - b against the labels
+        // (with a=2, b=2 that is 0, and the else arm ran although
+        // a div b is 1). The selector must fail loudly, naming the
+        // case selector rather than a branch condition.
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram("case a div b of 1: x := 10; else x := 20 end;"), out _));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex!.Message, Does.Contain("case selector"));
+        }
+    }
+
+    [Test]
+    public void ModUsedAsCaseSelectorFailsLoudly()
+    {
+        // Same defect as div: '%' has no lowering either, so a mod
+        // selector must fail loudly rather than evaluate as something
+        // else.
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram("case a mod b of 1: x := 10; else x := 20 end;"), out _));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex!.Message, Does.Contain("case selector"));
+        }
+    }
+
+    [Test]
+    public void ComparisonUsedAsCaseSelectorFailsLoudly()
+    {
+        // A comparison in a case selector is still rejected even though
+        // EvaluateExpression now materializes comparisons as 0/1 values:
+        // the dispatch path has not been verified end to end with a
+        // comparison selector, so the rejection stays until the
+        // comparisons-as-values slice lifts it deliberately — the way
+        // div/mod in a selector already fail loudly.
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram("case (a = b) of 1: x := 10; else x := 20 end;"), out _));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex!.Message, Does.Contain("case selector"));
+        }
+    }
+
+    [Test]
+    public void ComparisonNestedInCaseSelectorFailsLoudly()
+    {
+        // The rejection covers a comparison anywhere inside a
+        // selector, not only at its root: here the root is an
+        // addition whose left operand is a comparison, which the
+        // rejection must still catch even though the operand would
+        // now materialize as a 0/1 value on its own.
+        var ex = Assert.Throws<GameVmException>(() =>
+            CompilePascal(ConditionProgram("case ((a = b) + 1) of 1: x := 10; else x := 20 end;"), out _));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+            Assert.That(ex!.Message, Does.Contain("case selector"));
+        }
+    }
+
+    [Test]
     public void DivNestedInsideConditionFailsLoudly()
     {
         // The rejection covers div anywhere inside a condition, not
@@ -1311,12 +2573,11 @@ public class HlirTreeToMlirTransformerTests
     public void NestedComparisonUsedAsConditionOperandFailsLoudly()
     {
         // `(a = b) and c` with a=0, b=0, c=1 must be true, but a nested
-        // comparison's result is not materialized as a 0/1 value: the
-        // evaluated temp ends up holding a's value, so the condition
-        // reads false. Materializing comparisons used as values is the
-        // comparisons-as-values slice's work; until it lands, the
-        // condition fails loudly instead of branching on the wrong
-        // operand.
+        // comparison is still rejected as a condition operand even though
+        // comparisons now materialize as 0/1 values: the
+        // compound-condition path has not been verified end to end with
+        // a materialized operand, so the rejection stays until the
+        // comparisons-as-values slice lifts it deliberately.
         var ex = Assert.Throws<GameVmException>(() =>
             CompilePascal(ConditionProgram("if ((a = b) and c) then x := 1;"), out _));
         Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
@@ -1422,9 +2683,10 @@ public class HlirTreeToMlirTransformerTests
     {
         // Guard: routing value conditions through evaluation must not
         // disturb genuine comparisons. `a = b` and `a < b` keep the
-        // established encodings — Cmp(a, b) + Branch for '=', with the
-        // Bcs marker for '<' — even though both operands are variables,
-        // the exact shape the and/or defect mimics.
+        // established encodings — Cmp(a, b) + Branch for '=', and for
+        // '<' the Bcs marker over the operands biased by 32768 (signed
+        // order) — even though both operands are variables, the exact
+        // shape the and/or defect mimics.
         var eqMlir = CompilePascal(ConditionProgram("if (a = b) then x := 1;"), out var eqPool);
         var ltMlir = CompilePascal(ConditionProgram("if (a < b) then x := 1;"), out var ltPool);
 
@@ -1459,9 +2721,248 @@ public class HlirTreeToMlirTransformerTests
                     (byte)MlirInstructionKind.Label,
                 }), "'<' with variable operands keeps Cmp + Bcs + Branch + then-arm + end label");
                 var ltOps = ltMlir.GetOperands(ltCmp);
-                Assert.That(ltOps[0], Is.EqualTo(ltPool.Intern("a")), "'<' Cmp left operand = a");
-                Assert.That(ltOps[1], Is.EqualTo(ltPool.Intern("b")), "'<' Cmp right operand = b");
+                Assert.That(ltOps[0], Is.EqualTo(ltPool.Intern("__tmp_0")), "'<' Cmp left operand = a biased by 32768");
+                Assert.That(ltOps[1], Is.EqualTo(ltPool.Intern("__tmp_1")), "'<' Cmp right operand = b biased by 32768");
             }
+        }
+    }
+
+    [Test]
+    public void ForToLoopLowersInitBoundBodyAndStep()
+    {
+        // `for i := 1 to 10 do x := x + i` must lower the whole loop:
+        // assign the initial value, materialize the final value once,
+        // test at the loop head, emit the body, and step i. The old
+        // lowering read the HLIR children as [init, condition, body],
+        // so it branched unconditionally past the final-value literal
+        // and the body never reached the MLIR stream at all.
+        //
+        // The head test is a signed comparison: both sides are biased
+        // by 32768 (adding $8000 flips the sign bit, so unsigned order
+        // on the biased values is signed order on the originals), and
+        // the continue branch fires on carry-set (biased bound >=
+        // biased i). After the body, an equality test exits before
+        // the step when i has reached the final value, so the step
+        // never wraps past it.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  x := 0;\n  for i := 1 to 10 do x := x + i;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint xOffset = pool.Intern("x");
+        uint oneOffset = pool.Intern("1");
+        uint tenOffset = pool.Intern("10");
+        uint biasOffset = pool.Intern("32768");
+        uint endOffset = pool.Intern("__for_end_0");
+        uint biasedEndOffset = pool.Intern("__for_end_biased_0");
+        uint initialOffset = pool.Intern("__for_initial_0");
+
+        int initialCaptureIdx = FindAssign(mlir, initialOffset, oneOffset);
+        int initIdx = FindAssign(mlir, iOffset, initialOffset);
+        int boundIdx = FindAssign(mlir, endOffset, tenOffset);
+        int boundBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, endOffset, biasOffset);
+        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
+        int cmpIdx = headBiasIdx >= 0
+            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp, headBiasIdx)
+            : -1;
+        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, xOffset, iOffset);
+        int equalityIdx = bodyAddIdx >= 0
+            ? FindCmpIndex(mlir, iOffset, endOffset, bodyAddIdx)
+            : -1;
+        int stepIdx = equalityIdx >= 0
+            ? FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, oneOffset, equalityIdx)
+            : -1;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initialCaptureIdx, Is.GreaterThanOrEqualTo(0),
+                "the initial value must be captured before the control variable is written");
+            Assert.That(boundIdx, Is.GreaterThan(initialCaptureIdx),
+                "the final value must be materialized once, before the loop");
+            Assert.That(initIdx, Is.GreaterThan(boundIdx),
+                "the control variable is assigned only after both bounds are captured, so a bound reading it keeps its pre-loop value");
+            Assert.That(boundBiasIdx, Is.GreaterThan(boundIdx),
+                "the bound must be biased by 32768 once, before the loop, for the signed head test");
+            Assert.That(headBiasIdx, Is.GreaterThan(boundBiasIdx),
+                "the control variable must be biased by 32768 at the loop head");
+            Assert.That(cmpIdx, Is.GreaterThan(headBiasIdx),
+                "the loop head must compare the biased bound against the biased control variable");
+            if (cmpIdx >= 0 && cmpIdx + 1 < mlir.Count)
+            {
+                Assert.That(mlir.GetOperands(cmpIdx)[0], Is.EqualTo(biasedEndOffset),
+                    "the head compare's left operand is the biased bound (continue while bound >= i, signed)");
+                Assert.That(mlir.GetKind(cmpIdx + 1), Is.EqualTo((byte)LlirInstructionKind.Bcs),
+                    "the continue branch fires on carry-set (biased bound >= biased i), so a Bcs marker follows the compare");
+            }
+            Assert.That(bodyAddIdx, Is.GreaterThan(cmpIdx),
+                "the loop body (x + i) must be emitted after the loop-head test");
+            Assert.That(equalityIdx, Is.GreaterThan(bodyAddIdx),
+                "after the body, the control variable must be tested against the final value");
+            if (equalityIdx >= 0 && equalityIdx + 2 < mlir.Count)
+                Assert.That(KindSlice(mlir, equalityIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "reaching the final value exits the loop (BEQ) before the step can wrap past it");
+            Assert.That(stepIdx, Is.GreaterThan(equalityIdx),
+                "the control variable must be stepped after the body and the equality exit");
+        }
+    }
+
+    [Test]
+    public void ForLoopCapturesVariableBoundBeforeAssigningControlVariable()
+    {
+        // `i := 3; for i := 1 to i do ...` runs three times: the final
+        // expression reads the control variable's pre-loop value, so the
+        // bound must be captured before the initial value overwrites i.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  i := 3;\n  for i := 1 to i do x := x + 1;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint oneOffset = pool.Intern("1");
+        uint initialOffset = pool.Intern("__for_initial_0");
+        uint endOffset = pool.Intern("__for_end_0");
+
+        int initialCaptureIdx = FindAssign(mlir, initialOffset, oneOffset);
+        int boundIdx = FindAssign(mlir, endOffset, iOffset);
+        int initIdx = FindAssign(mlir, iOffset, initialOffset);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initialCaptureIdx, Is.GreaterThanOrEqualTo(0),
+                "the initial value must be captured in its own slot");
+            Assert.That(boundIdx, Is.GreaterThan(initialCaptureIdx),
+                "the final value is captured after the initial value, in evaluation order");
+            Assert.That(initIdx, Is.GreaterThan(boundIdx),
+                "the control variable is written only after the bound reading it is captured");
+        }
+    }
+
+    [Test]
+    public void ForDowntoLoopStepsDownAndComparesVariableAgainstBound()
+    {
+        // `for i := 5 downto 1 do x := x + i` continues while i >= 1
+        // (signed), so the loop head compares the biased control
+        // variable against the biased bound and the step is a
+        // subtraction. The direction rides in the HLIR For payload; a
+        // lowering that ignored it would count up forever.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  x := 0;\n  for i := 5 downto 1 do x := x + i;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint oneOffset = pool.Intern("1");
+        uint biasOffset = pool.Intern("32768");
+        uint endOffset = pool.Intern("__for_end_0");
+        uint biasedEndOffset = pool.Intern("__for_end_biased_0");
+
+        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
+        int cmpIdx = headBiasIdx >= 0
+            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp, headBiasIdx)
+            : -1;
+        int stepIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Sub, iOffset, oneOffset);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(headBiasIdx, Is.GreaterThanOrEqualTo(0),
+                "the control variable must be biased by 32768 at the loop head");
+            Assert.That(cmpIdx, Is.GreaterThan(headBiasIdx),
+                "the downto loop head must compare the biased control variable against the biased bound");
+            if (cmpIdx >= 0 && cmpIdx + 1 < mlir.Count)
+            {
+                Assert.That(mlir.GetOperands(cmpIdx)[1], Is.EqualTo(biasedEndOffset),
+                    "the head compare's right operand is the biased bound (continue while i >= bound, signed)");
+                Assert.That(mlir.GetKind(cmpIdx + 1), Is.EqualTo((byte)LlirInstructionKind.Bcs),
+                    "the continue branch fires on carry-set (biased i >= biased bound)");
+            }
+            Assert.That(stepIdx, Is.GreaterThan(cmpIdx),
+                "the downto step must subtract after the body");
+            Assert.That(FindCmpIndex(mlir, iOffset, endOffset), Is.GreaterThan(cmpIdx),
+                "the equality exit compares the control variable against the final value after the body");
+        }
+    }
+
+    [Test]
+    public void ForDowntoZeroExitsBeforeSteppingPastZero()
+    {
+        // `for i := 1 downto 0 do x := x + 1` runs twice and finishes.
+        // Stepping after the zero iteration wraps i to 65535, which
+        // the unsigned head test still reads as >= 0, so the loop
+        // never exits. The equality exit after the body fires when i
+        // reaches the final value, before that step.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  x := 0;\n  for i := 1 downto 0 do x := x + 1;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint xOffset = pool.Intern("x");
+        uint oneOffset = pool.Intern("1");
+        uint endOffset = pool.Intern("__for_end_0");
+
+        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, xOffset, oneOffset);
+        int equalityIdx = bodyAddIdx >= 0
+            ? FindCmpIndex(mlir, iOffset, endOffset, bodyAddIdx)
+            : -1;
+        int stepIdx = equalityIdx >= 0
+            ? FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Sub, iOffset, oneOffset, equalityIdx)
+            : -1;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bodyAddIdx, Is.GreaterThanOrEqualTo(0),
+                "the loop body must be emitted");
+            Assert.That(equalityIdx, Is.GreaterThan(bodyAddIdx),
+                "after the body, i must be tested against the final value 0");
+            if (equalityIdx >= 0 && equalityIdx + 2 < mlir.Count)
+                Assert.That(KindSlice(mlir, equalityIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)LlirInstructionKind.Cmp,
+                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Branch,
+                }), "i reaching 0 exits the loop (BEQ) instead of stepping to 65535");
+            Assert.That(stepIdx, Is.GreaterThan(equalityIdx),
+                "the downward step comes only after the equality exit");
+        }
+    }
+
+    [Test]
+    public void ForNegativeBoundsCompareSigned()
+    {
+        // `for i := -2 to 2 do x := x + 1` runs five times. The stored
+        // -2 is 65534, so an unsigned head test (bound 2 >= i 65534)
+        // is false at once and the body never runs. Biasing both
+        // sides by 32768 makes the unsigned carry test decide signed
+        // order: biased -2 is 32766, biased 2 is 32770.
+        var mlir = CompilePascal(
+            "program Test;\nvar i, x: Integer;\nbegin\n  x := 0;\n  for i := -2 to 2 do x := x + 1;\nend.",
+            out var pool);
+        uint iOffset = pool.Intern("i");
+        uint xOffset = pool.Intern("x");
+        uint oneOffset = pool.Intern("1");
+        uint biasOffset = pool.Intern("32768");
+        uint endOffset = pool.Intern("__for_end_0");
+        uint biasedEndOffset = pool.Intern("__for_end_biased_0");
+
+        int boundBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, endOffset, biasOffset);
+        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
+        int cmpIdx = headBiasIdx >= 0
+            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp, headBiasIdx)
+            : -1;
+        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, xOffset, oneOffset);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(boundBiasIdx, Is.GreaterThanOrEqualTo(0),
+                "the final value must be biased by 32768 before the loop");
+            Assert.That(headBiasIdx, Is.GreaterThan(boundBiasIdx),
+                "the control variable must be biased by 32768 at the loop head");
+            Assert.That(cmpIdx, Is.GreaterThan(headBiasIdx),
+                "the loop head must compare the biased values");
+            if (cmpIdx >= 0)
+                Assert.That(mlir.GetOperands(cmpIdx)[0], Is.EqualTo(biasedEndOffset),
+                    "the head compare reads the biased bound, not the raw final value");
+            Assert.That(bodyAddIdx, Is.GreaterThan(cmpIdx),
+                "the loop body must be emitted after the signed head test");
+            Assert.That(FindCmpIndex(mlir, endOffset, iOffset), Is.EqualTo(-1),
+                "the raw bound must never be compared unsigned against the raw control variable");
         }
     }
 
@@ -1523,8 +3024,8 @@ public class HlirTreeToMlirTransformerTests
                 int endLabel = FindLabelAfter(mlir, assignIdx);
                 Assert.That(endLabel, Is.GreaterThanOrEqualTo(0), "the if must end in a label");
                 if (endLabel >= 0)
-                    Assert.That(mlir.GetOperands(branchIdx)[0], Is.EqualTo(mlir.GetOperands(endLabel)[0]),
-                        "the skip branch must target the label placed after the then-arm");
+                    Assert.That(mlir.GetOperands(branchIdx)[0], Is.EqualTo(mlir.GetBlockId(endLabel)),
+                        "the skip branch must target the block opened by the label placed after the then-arm");
             }
         }
     }
@@ -1546,11 +3047,28 @@ public class HlirTreeToMlirTransformerTests
         return kinds;
     }
 
-    private static int FindCmpIndex(InstList mlir, uint left, uint right)
+    private static int FindCmpIndex(InstList mlir, uint left, uint right) =>
+        FindCmpIndex(mlir, left, right, 0);
+
+    private static int FindCmpIndex(InstList mlir, uint left, uint right, int startAt)
     {
-        for (int i = 0; i < mlir.Count; i++)
+        for (int i = startAt; i < mlir.Count; i++)
         {
             if (mlir.GetKind(i) != (byte)LlirInstructionKind.Cmp) continue;
+            var ops = mlir.GetOperands(i);
+            if (ops.Length == 2 && ops[0] == left && ops[1] == right) return i;
+        }
+        return -1;
+    }
+
+    private static int FindBinaryOpIndex(InstList mlir, byte kind, uint left, uint right) =>
+        FindBinaryOpIndex(mlir, kind, left, right, 0);
+
+    private static int FindBinaryOpIndex(InstList mlir, byte kind, uint left, uint right, int startAt)
+    {
+        for (int i = startAt; i < mlir.Count; i++)
+        {
+            if (mlir.GetKind(i) != kind) continue;
             var ops = mlir.GetOperands(i);
             if (ops.Length == 2 && ops[0] == left && ops[1] == right) return i;
         }

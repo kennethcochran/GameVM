@@ -63,8 +63,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             // Reset entry: the vectors point at $F000, so execution starts here.
             Array.Copy(ResetPrologue, rom, ResetPrologue.Length);
             int currentAddress = ResetPrologue.Length; // Offset within ROM (0 = $F000)
-            bool lastWasTransition = false; // pending polarity inversion
-            bool lastWasBcs = false; // pending carry-set branch marker
+            var branchMarkers = new BranchMarkers(); // pending polarity/carry markers for the next branch
             // Positions of Return placeholders to patch to JMP <halt-loop> once
             // the self-loop address is known.
             var returnPatchPositions = new List<int>();
@@ -72,7 +71,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             // Collect exit labels (targets of conditional branches). Pass 1 will assign them the self-loop address.
             var exitLabels = CollectExitLabels(llirSlab);
 
-            var (insnAddr, labelOffsets) = ComputeInstructionAddresses(llirSlab, exitLabels);
+            var (insnAddr, labelOffsets, expandedBranches) = ComputeInstructionAddresses(llirSlab, exitLabels);
 
             // The program must fit the usable ROM space: code plus the 3-byte
             // halt loop must end at or before the interrupt vectors. Anything
@@ -83,7 +82,8 @@ namespace GameVM.Compiler.Backend.Atari2600
             int codeEnd = insnAddr[lastInsn] + EmitSize(
                 llirSlab.GetKind(lastInsn),
                 llirSlab.GetOperands(lastInsn),
-                (InstructionFlag)llirSlab.GetFlags(lastInsn));
+                (InstructionFlag)llirSlab.GetFlags(lastInsn),
+                expandedBranches.Contains(lastInsn));
             if (codeEnd + 3 > VectorBaseOffset)
                 throw new GameVmException(
                     ErrorCode.RomSizeExceeded,
@@ -106,19 +106,19 @@ namespace GameVM.Compiler.Backend.Atari2600
                 {
                     LlirInstructionKind.Load => EmitLoad(rom, ref currentAddress, operands),
                     LlirInstructionKind.Store => EmitStore(rom, ref currentAddress, operands),
-                    LlirInstructionKind.Add => EmitAdd(rom, ref currentAddress, operands),
-                    LlirInstructionKind.Sub => EmitSub(rom, ref currentAddress, operands),
+                    LlirInstructionKind.Add => EmitAdd(rom, ref currentAddress, operands, (InstructionFlag)llirSlab.GetFlags(i)),
+                    LlirInstructionKind.Sub => EmitSub(rom, ref currentAddress, operands, (InstructionFlag)llirSlab.GetFlags(i)),
                     LlirInstructionKind.Multiply => EmitMultiply(rom, ref currentAddress, operands),
                     LlirInstructionKind.BitwiseAnd => EmitBitwiseAnd(rom, ref currentAddress, operands),
                     LlirInstructionKind.BitwiseOr => EmitBitwiseOr(rom, ref currentAddress, operands),
                     LlirInstructionKind.BitwiseNot => EmitBitwiseNot(rom, ref currentAddress),
-                    LlirInstructionKind.Cmp => EmitCmp(rom, ref currentAddress, operands, ref lastWasTransition, ref lastWasBcs),
+                    LlirInstructionKind.Cmp => EmitCmp(rom, ref currentAddress, operands, branchMarkers),
                     LlirInstructionKind.Assign => EmitAssign(rom, ref currentAddress, operands),
                     LlirInstructionKind.Label => EmitLabel(),
                     LlirInstructionKind.Jump => EmitJump(rom, ref currentAddress, operands, labelOffsets),
-                    LlirInstructionKind.Branch => EmitBranch(rom, ref currentAddress, operands, labelOffsets, insnAddr[i], ref lastWasTransition, ref lastWasBcs),
-                    LlirInstructionKind.Transition => EmitTransition(ref lastWasTransition),
-                    LlirInstructionKind.Bcs => EmitBcs(ref lastWasBcs),
+                    LlirInstructionKind.Branch => EmitBranch(rom, ref currentAddress, operands, labelOffsets, insnAddr[i], expandedBranches.Contains(i), branchMarkers),
+                    LlirInstructionKind.Transition => EmitTransition(branchMarkers),
+                    LlirInstructionKind.Bcs => EmitBcs(branchMarkers),
                     LlirInstructionKind.Return => EmitReturn(rom, ref currentAddress, returnPatchPositions, (InstructionFlag)llirSlab.GetFlags(i)),
                     LlirInstructionKind.Call => EmitCall(rom, ref currentAddress, operands, labelOffsets),
                     LlirInstructionKind.Syscall => EmitCall(rom, ref currentAddress, operands, labelOffsets),
@@ -148,20 +148,44 @@ namespace GameVM.Compiler.Backend.Atari2600
             }
 
             // Set up interrupt vectors at the end of ROM.
-            if (RomSize >= VectorBaseOffset + 4)
-            {
-                Array.Clear(rom, VectorBaseOffset, 4);
-                rom[VectorBaseOffset]     = 0x00;         // IRQ vector low
-                rom[VectorBaseOffset + 1] = 0xF0;         // IRQ vector high
-                rom[VectorBaseOffset + 2] = 0x00;         // Reset vector low
-                rom[VectorBaseOffset + 3] = 0xF0;         // Reset vector high
-            }
+            // The 4-byte vector table (offsets 0x0FFC..0x0FFF) always fits:
+            // VectorBaseOffset + 4 == RomSize by definition.
+            Array.Clear(rom, VectorBaseOffset, 4);
+            rom[VectorBaseOffset]     = 0x00;         // IRQ vector low
+            rom[VectorBaseOffset + 1] = 0xF0;         // IRQ vector high
+            rom[VectorBaseOffset + 2] = 0x00;         // Reset vector low
+            rom[VectorBaseOffset + 3] = 0xF0;         // Reset vector high
 
             return rom;
         }
 
-        private static (int[] insnAddr, Dictionary<uint, int> labelOffsets) ComputeInstructionAddresses(
+        // Lays out instruction addresses, relaxing conditional branches
+        // whose target lies outside the 6502 relative-branch range
+        // (-128..+127): a relaxed branch expands from 2 bytes to the
+        // 5-byte inverse-branch-over-absolute-jump form EmitBranch
+        // writes, so a long skipped arm compiles instead of failing
+        // with BranchOutOfRange. The wide signed compare made this
+        // reachable at the old boundary — it emits two BCS branches to
+        // the else label, and the first must also skip the second, so a
+        // then arm the single-branch encoding reached at displacement
+        // 127 needed 129. Expansion only ever grows addresses, so
+        // iterating layout until no new branch falls out of range
+        // reaches a fixpoint; branches already in range keep their
+        // established 2-byte encoding.
+        private static (int[] insnAddr, Dictionary<uint, int> labelOffsets, HashSet<int> expandedBranches) ComputeInstructionAddresses(
             InstList llirSlab, HashSet<uint> exitLabels)
+        {
+            var expandedBranches = new HashSet<int>();
+            while (true)
+            {
+                var (insnAddr, labelOffsets) = ComputeAddressing(llirSlab, exitLabels, expandedBranches);
+                if (!TryExpandBranches(llirSlab, expandedBranches, insnAddr, labelOffsets))
+                    return (insnAddr, labelOffsets, expandedBranches);
+            }
+        }
+
+        private static (int[] insnAddr, Dictionary<uint, int> labelOffsets) ComputeAddressing(
+            InstList llirSlab, HashSet<uint> exitLabels, HashSet<int> expandedBranches)
         {
             var insnAddr = new int[llirSlab.Count];
             var labelOffsets = new Dictionary<uint, int>();
@@ -179,9 +203,28 @@ namespace GameVM.Compiler.Backend.Atari2600
                     uint lbl = op[0];
                     labelOffsets[lbl] = exitLabels.Contains(lbl) ? addr + EmitSize(k, op, flags) : addr;
                 }
-                addr += EmitSize(k, op, flags);
+                addr += EmitSize(k, op, flags, expandedBranches.Contains(i));
             }
             return (insnAddr, labelOffsets);
+        }
+
+        private static bool TryExpandBranches(InstList llirSlab, HashSet<int> expandedBranches,
+            int[] insnAddr, Dictionary<uint, int> labelOffsets)
+        {
+            bool grew = false;
+            for (int i = 0; i < llirSlab.Count; i++)
+            {
+                if (expandedBranches.Contains(i)
+                    || (LlirInstructionKind)llirSlab.GetKind(i) != LlirInstructionKind.Branch)
+                    continue;
+                ReadOnlySpan<uint> op = llirSlab.GetOperands(i);
+                if (op.Length < 1 || !labelOffsets.TryGetValue(op[0], out int targetAddr))
+                    continue;
+                int displacement = targetAddr - (insnAddr[i] + 2);
+                if (displacement is < -128 or > 127)
+                    grew |= expandedBranches.Add(i);
+            }
+            return grew;
         }
 
         private static int EmitLoad(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands)
@@ -238,18 +281,22 @@ namespace GameVM.Compiler.Backend.Atari2600
             return 0;
         }
 
-        private static int EmitAdd(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands)
+        private static int EmitAdd(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands, InstructionFlag flags)
         {
             // Two operands [addr, 0]: variable — ADC zp (add VALUE at address)
             // One operand [val]: immediate — ADC #imm (add literal value)
-            return EmitArithmetic(rom, ref currentAddress, operands, carryOpcode: 0x18, zeroPageOpcode: 0x65, immediateOpcode: 0x69); // CLC; ADC zp; ADC #imm
+            // CarryIn (the high byte of a 16-bit add) skips the CLC: the
+            // low byte's carry must flow into this add untouched.
+            return EmitArithmetic(rom, ref currentAddress, operands, carryOpcode: 0x18, zeroPageOpcode: 0x65, immediateOpcode: 0x69, withCarrySetup: !flags.HasFlag(InstructionFlag.CarryIn)); // CLC; ADC zp; ADC #imm
         }
 
-        private static int EmitSub(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands)
+        private static int EmitSub(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands, InstructionFlag flags)
         {
             // Two operands [addr, 0]: variable — SBC zp (subtract VALUE at address)
             // One operand [val]: immediate — SBC #imm (subtract literal value)
-            return EmitArithmetic(rom, ref currentAddress, operands, carryOpcode: 0x38, zeroPageOpcode: 0xE5, immediateOpcode: 0xE9); // SEC; SBC zp; SBC #imm
+            // CarryIn (the high byte of a 16-bit subtract) skips the SEC:
+            // the low byte's borrow must flow into this subtract untouched.
+            return EmitArithmetic(rom, ref currentAddress, operands, carryOpcode: 0x38, zeroPageOpcode: 0xE5, immediateOpcode: 0xE9, withCarrySetup: !flags.HasFlag(InstructionFlag.CarryIn)); // SEC; SBC zp; SBC #imm
         }
 
         private static int EmitBitwiseAnd(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands)
@@ -301,22 +348,28 @@ namespace GameVM.Compiler.Backend.Atari2600
 
         // Shared shape for ADC/SBC: set the carry flag, then the zero-page
         // form for a variable operand or the immediate form for a literal.
+        // With withCarrySetup false (CarryIn: the high byte of a 16-bit
+        // op), the carry-setup byte is omitted so the low byte's carry
+        // or borrow flows into this instruction.
         private static int EmitArithmetic(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands,
-            byte carryOpcode, byte zeroPageOpcode, byte immediateOpcode)
+            byte carryOpcode, byte zeroPageOpcode, byte immediateOpcode, bool withCarrySetup)
         {
-            if (operands.Length >= 2 && currentAddress + 3 <= RomSize)
+            int setupBytes = withCarrySetup ? 1 : 0;
+            if (operands.Length >= 2 && currentAddress + 2 + setupBytes <= RomSize)
             {
-                rom[currentAddress++] = carryOpcode;
+                if (withCarrySetup)
+                    rom[currentAddress++] = carryOpcode;
                 rom[currentAddress++] = zeroPageOpcode;
                 rom[currentAddress++] = (byte)operands[0];
-                return 3;
+                return 2 + setupBytes;
             }
-            if (operands.Length >= 1 && currentAddress + 3 <= RomSize)
+            if (operands.Length >= 1 && currentAddress + 2 + setupBytes <= RomSize)
             {
-                rom[currentAddress++] = carryOpcode;
+                if (withCarrySetup)
+                    rom[currentAddress++] = carryOpcode;
                 rom[currentAddress++] = immediateOpcode;
                 rom[currentAddress++] = (byte)operands[0];
-                return 3;
+                return 2 + setupBytes;
             }
             return 0;
         }
@@ -406,7 +459,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             return 22;
         }
 
-        private static int EmitCmp(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands, ref bool lastWasTransition, ref bool lastWasBcs)
+        private static int EmitCmp(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands, BranchMarkers branchMarkers)
         {
             // Two operands [addr, 0]: variable — CMP zp (compare VALUE at address)
             // One operand [val]: immediate — CMP #imm (compare literal value)
@@ -433,8 +486,8 @@ namespace GameVM.Compiler.Backend.Atari2600
             {
                 written = 0;
             }
-            lastWasTransition = false;
-            lastWasBcs = false;
+            branchMarkers.Transition = false;
+            branchMarkers.Bcs = false;
             return written;
         }
 
@@ -514,83 +567,132 @@ namespace GameVM.Compiler.Backend.Atari2600
             return 0;
         }
 
+        /// <summary>The pending branch-marker state: whether a
+        /// Transition (polarity inversion) or Bcs (carry-set) marker
+        /// immediately precedes the next conditional branch, which
+        /// selects its opcode. Grouped so EmitBranch stays within the
+        /// parameter limit (S107).</summary>
+        private sealed class BranchMarkers
+        {
+            public bool Transition { get; set; }
+            public bool Bcs { get; set; }
+        }
+
         private static int EmitBranch(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands,
-            Dictionary<uint, int> labelOffsets, int insnAddress, ref bool lastWasTransition, ref bool lastWasBcs)
+            Dictionary<uint, int> labelOffsets, int insnAddress, bool expanded, BranchMarkers branchMarkers)
         {
             // Conditional branch. The opcode is selected from the preceding
             // Cmp + Transition/Bcs marker. Branch-to-target-when-true.
-            // Relative offset: resolved label byte-address. An unresolved
-            // label fails loudly: using the label's pool-offset byte as
-            // the displacement would branch somewhere wrong.
-            int displacement = 0;
-            if (operands.Length >= 1)
-            {
-                if (!labelOffsets.TryGetValue(operands[0], out int targetAddr))
-                {
-                    throw new GameVmException(
-                        ErrorCode.UnresolvedLabel,
-                        $"Atari2600CodeGenerator cannot emit Branch to label with pool offset {operands[0]} " +
-                        $"at ROM offset {insnAddress}: no matching Label instruction in the slab.",
-                        ErrorSeverity.Error,
-                        new Dictionary<string, object?>
-                        {
-                            ["LabelPoolOffset"] = operands[0],
-                            [LlirKindKey] = nameof(LlirInstructionKind.Branch),
-                            ["InstructionAddress"] = insnAddress,
-                        });
-                }
-                displacement = targetAddr - (insnAddress + 2);
-            }
+            // A relaxed (expanded) branch inverts the condition to skip
+            // an absolute jump to the target: 5 bytes, in range however
+            // far the target is (see ComputeInstructionAddresses).
             int written = 0;
-            if (currentAddress + 2 <= RomSize)
+            if (currentAddress + (expanded ? 5 : 2) <= RomSize)
             {
-                // Default: BNE (branch when not equal, flags from last Cmp).
-                // BCS when lastWasBcs, BEQ when lastWasTransition, otherwise BNE.
-                // Bcs takes precedence: the two markers are alternatives and
-                // never accompany each other from the HLIR lowering.
-                byte opcode;
-                if (lastWasBcs)
-                    opcode = 0xB0; // BCS
-                else if (lastWasTransition)
-                    opcode = 0xF0; // BEQ
-                else
-                    opcode = 0xD0; // BNE
-                rom[currentAddress++] = opcode;
-                // The 6502 encodes a branch displacement in one signed byte.
-                // A target outside -128..+127 would wrap (a 130-byte skip
-                // encodes as 0x82 and jumps backward), so reject it loudly
-                // instead of emitting a branch to the wrong address.
-                if (displacement < -128 || displacement > 127)
-                    throw new GameVmException(
-                        ErrorCode.BranchOutOfRange,
-                        $"Atari2600CodeGenerator: conditional branch at ROM offset {insnAddress} " +
-                        $"needs displacement {displacement}, outside the 6502 relative-branch " +
-                        "range (-128..+127). Shorten the skipped code or split the branch.",
-                        ErrorSeverity.Error,
-                        new Dictionary<string, object?>
-                        {
-                            ["BranchAddress"] = insnAddress,
-                            ["Displacement"] = displacement,
-                        });
-                rom[currentAddress++] = (byte)(displacement & 0xFF);
-                written = 2;
+                byte opcode = BranchOpcode(branchMarkers);
+                var (displacement, resolvedTarget) =
+                    ResolveBranchTarget(operands, labelOffsets, insnAddress);
+                written = expanded && resolvedTarget >= 0
+                    ? EmitExpandedBranch(rom, ref currentAddress, opcode, resolvedTarget)
+                    : EmitRelativeBranch(rom, ref currentAddress, opcode, displacement, insnAddress);
             }
-            lastWasTransition = false;
-            lastWasBcs = false;
+            branchMarkers.Transition = false;
+            branchMarkers.Bcs = false;
             return written;
         }
 
-        private static int EmitTransition(ref bool lastWasTransition)
+        // Default: BNE (branch when not equal, flags from last Cmp).
+        // BCS when lastWasBcs, BEQ when lastWasTransition, otherwise BNE.
+        // Bcs takes precedence: the two markers are alternatives and
+        // never accompany each other from the HLIR lowering.
+        private static byte BranchOpcode(BranchMarkers branchMarkers)
+        {
+            if (branchMarkers.Bcs)
+                return 0xB0; // BCS
+            if (branchMarkers.Transition)
+                return 0xF0; // BEQ
+            return 0xD0; // BNE
+        }
+
+        // Relative offset: resolved label byte-address. An unresolved
+        // label fails loudly: using the label's pool-offset byte as
+        // the displacement would branch somewhere wrong. A branch
+        // with no operand keeps displacement 0 and never expands
+        // (resolvedTarget stays -1).
+        private static (int displacement, int resolvedTarget) ResolveBranchTarget(
+            ReadOnlySpan<uint> operands, Dictionary<uint, int> labelOffsets, int insnAddress)
+        {
+            if (operands.Length >= 1 && labelOffsets.TryGetValue(operands[0], out int targetAddr))
+                return (targetAddr - (insnAddress + 2), targetAddr);
+            if (operands.Length >= 1)
+                throw new GameVmException(
+                    ErrorCode.UnresolvedLabel,
+                    $"Atari2600CodeGenerator cannot emit Branch to label with pool offset {operands[0]} " +
+                    $"at ROM offset {insnAddress}: no matching Label instruction in the slab.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        ["LabelPoolOffset"] = operands[0],
+                        [LlirKindKey] = nameof(LlirInstructionKind.Branch),
+                        ["InstructionAddress"] = insnAddress,
+                    });
+            return (0, -1);
+        }
+
+        private static int EmitExpandedBranch(byte[] rom, ref int currentAddress,
+            byte opcode, int resolvedTarget)
+        {
+            // Inverse condition skips the 3-byte absolute jump.
+            rom[currentAddress++] = opcode switch
+            {
+                0xB0 => (byte)0x90, // BCS -> BCC
+                0xF0 => (byte)0xD0, // BEQ -> BNE
+                _ => (byte)0xF0,    // BNE -> BEQ
+            };
+            rom[currentAddress++] = 3;
+            int abs = 0xF000 + resolvedTarget;
+            rom[currentAddress++] = 0x4C; // JMP abs
+            rom[currentAddress++] = (byte)(abs & 0xFF);
+            rom[currentAddress++] = (byte)((abs >> 8) & 0xFF);
+            return 5;
+        }
+
+        private static int EmitRelativeBranch(byte[] rom, ref int currentAddress,
+            byte opcode, int displacement, int insnAddress)
+        {
+            // The 6502 encodes a branch displacement in one signed byte.
+            // Layout relaxation expands every labelled branch outside
+            // -128..+127, so an out-of-range displacement here is a
+            // raw operand with no label to jump to: reject it loudly
+            // instead of wrapping it into a branch to the wrong address.
+            if (displacement < -128 || displacement > 127)
+                throw new GameVmException(
+                    ErrorCode.BranchOutOfRange,
+                    $"Atari2600CodeGenerator: conditional branch at ROM offset {insnAddress} " +
+                    $"needs displacement {displacement}, outside the 6502 relative-branch " +
+                    "range (-128..+127). Shorten the skipped code or split the branch.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        ["BranchAddress"] = insnAddress,
+                        ["Displacement"] = displacement,
+                    });
+            rom[currentAddress++] = opcode;
+            rom[currentAddress++] = (byte)(displacement & 0xFF);
+            return 2;
+        }
+
+        private static int EmitTransition(BranchMarkers branchMarkers)
         {
             // Marks polarity inversion for the next branch. No bytes.
-            lastWasTransition = true;
+            branchMarkers.Transition = true;
             return -1;
         }
 
-        private static int EmitBcs(ref bool lastWasBcs)
+        private static int EmitBcs(BranchMarkers branchMarkers)
         {
             // Marks the next branch as carry-set (BCS). No bytes.
-            lastWasBcs = true;
+            branchMarkers.Bcs = true;
             return -1;
         }
 
@@ -661,21 +763,17 @@ namespace GameVM.Compiler.Backend.Atari2600
             return exitLabels;
         }
 
-        private static int EmitSize(byte k, ReadOnlySpan<uint> op, InstructionFlag flags)
+        private static int EmitSize(byte k, ReadOnlySpan<uint> op, InstructionFlag flags, bool expandedBranch = false)
         {
             LlirInstructionKind kind = (LlirInstructionKind)k;
             return kind switch
             {
                 LlirInstructionKind.Label => 0,
-                LlirInstructionKind.Load when op.Length >= 2 => (int)(op[0] | (op[1] << 8)) < 0x100 ? 2 : 3,
-                LlirInstructionKind.Load => 2,
-                LlirInstructionKind.Store when op.Length >= 3 => (int)(op[1] | (op[2] << 8)) < 0x100 ? 2 : 3,
-                // Two-operand Store is [addrLow, addrHigh] (see EmitStore):
-                // size by the full 16-bit address, not the high byte alone.
-                LlirInstructionKind.Store when op.Length >= 2 => (int)(op[0] | (op[1] << 8)) < 0x100 ? 2 : 3,
-                LlirInstructionKind.Store when op.Length == 0 => 0,
-                LlirInstructionKind.Store => (int)op[0] < 0x100 ? 2 : 3,
-                LlirInstructionKind.Add or LlirInstructionKind.Sub => 3,
+                LlirInstructionKind.Load => LoadSize(op),
+                LlirInstructionKind.Store => StoreSize(op),
+                // ADC/SBC are 3 bytes with their CLC/SEC setup, 2 when
+                // CarryIn omits it (the high byte of a 16-bit op).
+                LlirInstructionKind.Add or LlirInstructionKind.Sub => flags.HasFlag(InstructionFlag.CarryIn) ? 2 : 3,
                 LlirInstructionKind.Multiply => 22,
                 // AND/ORA occupy 2 bytes in both the zero-page and
                 // immediate forms, and the complement is 2 bytes too —
@@ -684,7 +782,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                 LlirInstructionKind.BitwiseNot => 2,
                 LlirInstructionKind.Cmp => op.Length >= 1 ? 2 : 1,
                 LlirInstructionKind.Assign => op.Length >= 1 ? 4 : 0,
-                LlirInstructionKind.Branch => 2,
+                LlirInstructionKind.Branch => expandedBranch ? 5 : 2,
                 LlirInstructionKind.Jump => 3,
                 // Callee returns are a 1-byte RTS; the entry return is a
                 // 3-byte JMP <halt-loop>, patched after emission.
@@ -703,6 +801,35 @@ namespace GameVM.Compiler.Backend.Atari2600
                             ["LlirKindByte"] = k,
                         }),
             };
+        }
+
+        private static int LoadSize(ReadOnlySpan<uint> op)
+        {
+            return op.Length >= 2 ? AddressSize(op[0], op[1]) : 2;
+        }
+
+        private static int StoreSize(ReadOnlySpan<uint> op)
+        {
+            if (op.Length >= 3)
+            {
+                return AddressSize(op[1], op[2]);
+            }
+            if (op.Length >= 2)
+            {
+                // Two-operand Store is [addrLow, addrHigh] (see EmitStore):
+                // size by the full 16-bit address, not the high byte alone.
+                return AddressSize(op[0], op[1]);
+            }
+            if (op.Length == 0)
+            {
+                return 0;
+            }
+            return (int)op[0] < 0x100 ? 2 : 3;
+        }
+
+        private static int AddressSize(uint addrLow, uint addrHigh)
+        {
+            return (int)(addrLow | (addrHigh << 8)) < 0x100 ? 2 : 3;
         }
 
         // ICapabilityProvider implementation
