@@ -124,7 +124,7 @@ describe('Parser', () => {
 
 ### 8.1 Resources
 - [SDD Workflow](./SDDWorkflow.md)
-- [CONTEXT.md](../../CONTEXT.md) — implemented-reality "True North" reference
+- [GLOSSARY.md](../../GLOSSARY.md) — shared vocabulary (definitions only)
 - [docs/README.md](../README.md) — documentation index
 
 ## 9. FAQ

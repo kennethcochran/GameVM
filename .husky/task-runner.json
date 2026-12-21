@@ -4,7 +4,7 @@
     {
       "args": [
         "-c",
-        "export DOTNET_ROOT=$HOME/dotnet PATH=$HOME/.dotnet/tools:$HOME/dotnet:$PATH && nudge --sln GameVM.sln --baseline .nudge/baseline.txt"
+        "export DOTNET_ROOT=$HOME/dotnet PATH=$HOME/.dotnet/tools:$HOME/dotnet:$PATH && dotnet tool run nudge -- --sln GameVM.sln --baseline .nudge/baseline.txt"
       ],
       "command": "bash",
       "group": "pre-commit",
