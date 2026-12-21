@@ -1,3 +1,4 @@
+using GameVM.Compiler.Pascal;
 using GameVM.Compiler.Pascal.Ast;
 
 using GameVM.Compiler.Pascal.ANTLR;
@@ -953,35 +954,31 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         [Test]
         public void RealLiteralIsRejectedWithClearError()
         {
-            string code = @"
-                program Test;
-                var x: integer;
-                begin
-                    x := 3.14;
-                end.
-            ";
+            // A real literal must be rejected with a clear error naming
+            // the real, through the frontend's error surface — not
+            // silently compiled as an integer literal (today
+            // VisitUnsignedReal emits LiteralInt for "3.14"), and not
+            // silently dropped to a Nop either: an absence assertion
+            // ("no LiteralInt node") would pass on the drop, so this
+            // asserts the positive diagnostic and that no HLIR is
+            // produced. Whether the diagnostic comes from the semantic
+            // analyzer or a loud frontend failure is the
+            // implementation's choice; the error must name the real.
+            var frontend = new PascalFrontend();
+            var result = frontend.ParseToHlir(
+                "program Test;\n" +
+                "var x: integer;\n" +
+                "begin\n" +
+                "  x := 3.14;\n" +
+                "end.");
 
-            var context = Parse(code);
-            var builder = new AstBuilder();
-            var pool = new StringPool();
-            var visitor = new PascalToAstVisitor(builder, pool);
-            visitor.Visit(context);
-            AstTree tree = visitor.BuildTree();
-
-            // A real literal must not be silently compiled as an integer literal.
-            // Today VisitUnsignedReal emits LiteralInt for the real text, so this
-            // assertion fails until reals are rejected with a clear error.
-            uint realOffset = pool.Intern("3.14");
-            bool foundRealAsInt = false;
-            for (int i = 0; i < tree.Count; i++)
-            {
-                if (tree.GetKind(i) == (byte)PascalAstNodeKind.LiteralInt && tree[i].Payload == realOffset)
-                {
-                    foundRealAsInt = true;
-                    break;
-                }
-            }
-            Assert.That(foundRealAsInt, Is.False, "Real literal 3.14 must not be compiled as an integer literal");
+            Assert.That(frontend.LastParseErrors, Is.Not.Null.And.Not.Empty,
+                "a real literal must be rejected with a clear error, not compiled as an integer or dropped");
+            Assert.That(frontend.LastParseErrors!,
+                Has.Some.Contains("real").IgnoreCase,
+                "the error must name the real literal/type being rejected");
+            Assert.That(result.Hlir.Count, Is.Zero,
+                "no HLIR may be produced for a program containing a real literal");
         }
     }
 }
