@@ -1596,12 +1596,13 @@ public class HlirTreeToMlirTransformerTests
     public void GotoLowersToJumpToLabel()
     {
         // A Pascal `goto` must lower to an unconditional MLIR Branch
-        // whose operand is the same label the MLIR Label instruction
-        // carries at the labelled statement — the branch lands on the
-        // label, over the statements in between. Today the frontend
-        // drops labels and goto before HLIR, so the MLIR stream
-        // contains neither the branch nor the label and the program
-        // runs straight through the statements it should skip.
+        // targeting the block the MLIR Label instruction opens at the
+        // labelled statement — the branch lands on that block, over
+        // the statements in between. A Branch operand is a Block ID,
+        // while a Label operand is the label's string-pool offset, so
+        // the two operands are different encodings and are not compared
+        // directly; what must hold is that the branch targets the
+        // labelled block.
         const string source =
             "program Test;\n" +
             "label 1;\n" +
@@ -1663,16 +1664,15 @@ public class HlirTreeToMlirTransformerTests
         {
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(mlir.GetOperands(branchIdx)[0], Is.EqualTo(mlir.GetOperands(labelIdx)[0]),
-                    "the Branch must target the Label placed at the labelled statement");
-                // The unconditional-marker check that stood here named
-                // MlirInstructionKind.Transition/Bcs, which PR #87
-                // ("Spec: MLIR has its own types (#86)") removes. It is
-                // dropped as a compile fix only, so this branch still
-                // compiles after #87 merges; re-express it against
-                // #87's BranchOnEqual/BranchOnGreaterOrEqual markers
-                // when implementation resumes. The equal-operands
-                // assertion above is unchanged pending that decision.
+                Assert.That((int)mlir.GetOperands(branchIdx)[0], Is.EqualTo(mlir.GetBlockId(labelIdx)),
+                    "the Branch must target the block opened by the Label at the labelled statement");
+                Assert.That(mlir.GetBlockId(labelledAssign), Is.EqualTo(mlir.GetBlockId(labelIdx)),
+                    "the labelled statement must sit in the block the Branch targets");
+                Assert.That(mlir.GetBlockId(skippedAssign), Is.Not.EqualTo(mlir.GetBlockId(labelIdx)),
+                    "the skipped statement must not sit in the targeted block");
+                Assert.That((InstructionFlag)mlir.GetFlags(branchIdx) & InstructionFlag.Conditional,
+                    Is.EqualTo(InstructionFlag.None),
+                    "a goto branch is unconditional: it must not carry the Conditional flag");
             }
         }
     }

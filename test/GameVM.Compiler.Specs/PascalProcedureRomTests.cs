@@ -1581,7 +1581,7 @@ public class PascalProcedureRomTests
             Assert.That(result.ErrorMessage, Does.Contain("Undeclared label '9'"));
             Assert.That(result.Diagnostics, Is.Not.Null,
                 "the label diagnostic must surface as a structured diagnostic");
-            Assert.That(result.Diagnostics?.Errors[0].ErrorCode, Is.EqualTo("PAS0005"));
+            Assert.That(result.Diagnostics?.Errors[0].ErrorCode, Is.EqualTo("PAS0006"));
         }
     }
 
@@ -1608,7 +1608,7 @@ public class PascalProcedureRomTests
             Assert.That(result.ErrorMessage, Does.Contain("Undefined label '9'"));
             Assert.That(result.Diagnostics, Is.Not.Null,
                 "the label diagnostic must surface as a structured diagnostic");
-            Assert.That(result.Diagnostics?.Errors[0].ErrorCode, Is.EqualTo("PAS0006"));
+            Assert.That(result.Diagnostics?.Errors[0].ErrorCode, Is.EqualTo("PAS0007"));
         }
     }
 }

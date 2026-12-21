@@ -110,8 +110,8 @@ namespace GameVM.Compiler.Pascal.Semantics
         private const string ERROR_CODE_UNDEFINED_PROCEDURE = "PAS0003";
         private const string ERROR_CODE_UNDEFINED_TYPE = "PAS0004";
         private const string ERROR_CODE_RECURSIVE_CALL = "PAS0005";
-        private const string ERROR_CODE_UNDECLARED_LABEL = "PAS0005";
-        private const string ERROR_CODE_UNDEFINED_LABEL = "PAS0006";
+        private const string ERROR_CODE_UNDECLARED_LABEL = "PAS0006";
+        private const string ERROR_CODE_UNDEFINED_LABEL = "PAS0007";
         private const string INTEGER_TYPE_NAME = "integer";
 
         /// <summary>Type names the language predeclares: the grammar's

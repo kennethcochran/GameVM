@@ -749,9 +749,9 @@ public class PascalSemanticAnalyzerTests
         // fall-through or a fallback jump. The label is defined here
         // (`9:`) but never declared (`label 9;` is absent), which
         // isolates the undeclared case from the undefined one. PAS0004
-        // is reserved by the named-types spec (PR #77) for an
-        // undeclared type name, so the label diagnostics take the next
-        // codes in the sequence.
+        // is an undeclared type name and PAS0005 a recursive call, so
+        // the label diagnostics take the next codes in the sequence:
+        // PAS0006 undeclared, PAS0007 declared but undefined.
         var errors = Analyze(
             "program Test;\n" +
             "var x: Integer;\n" +
@@ -766,7 +766,7 @@ public class PascalSemanticAnalyzerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(errors[0].Message, Does.Contain("Undeclared label '9'"));
-            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0005"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0006"));
         }
     }
 
@@ -793,7 +793,7 @@ public class PascalSemanticAnalyzerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(errors[0].Message, Does.Contain("Undefined label '9'"));
-            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0006"));
+            Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0007"));
         }
     }
 

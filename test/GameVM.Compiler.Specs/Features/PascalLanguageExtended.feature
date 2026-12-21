@@ -191,17 +191,17 @@ Feature: Pascal Language Extended
           x := 1;
           goto 1;
           x := 2;
-      1:  x := 3;
+      1:  x := x + 10;
       end.
       """
     When I compile the program
+    And I run the program in MAME
     Then the compilation succeeds
-    # Guarded byte pin: a9 01 85 80 is `x := 1` (LDA #1; STA $80) and
-    # 4c is the JMP opcode that must immediately follow it. This guards
-    # the silent miscompile where `goto` is dropped and execution falls
-    # through into `x := 2` — no jump opcode would appear here — which
-    # the MAME scenario alone would only catch at runtime.
-    And the output binary should contain the hex sequence "a9 01 85 80 4c"
+    # x allocates to $80; the goto must skip `x := 2`, so the labelled
+    # statement computes 1 + 10 = 11 ($0B). If the goto were dropped,
+    # execution would fall through and x would be 2 + 10 = 12 ($0C).
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 0B"
 
   Scenario: Case Of Dispatches To The Matching Branch
     Given the following Pascal program:
