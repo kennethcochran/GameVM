@@ -18,7 +18,8 @@
                 "tools/GameVM.CrapGate/**",
                 "tools/GameVM.CrapGate.Core/**",
                 "test/GameVM.TestRunner/**",
-                "test/GameVM.TestRunner.Core/**"
+                "test/GameVM.TestRunner.Core/**",
+                "GameVM.sln"
             ]
         },
         "riskCeiling": "high"
