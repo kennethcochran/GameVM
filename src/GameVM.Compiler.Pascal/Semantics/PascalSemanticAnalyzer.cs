@@ -179,30 +179,48 @@ namespace GameVM.Compiler.Pascal.Semantics
             var defined = new Dictionary<int, HashSet<uint>>();
             var gotos = new List<(int Scope, int Idx, uint Label)>();
             int nextScope = 1;
-            void Walk(int idx, int scope)
-            {
-                var kind = (PascalAstNodeKind)astTree.GetKind(idx);
-                uint payload = astTree[idx].Payload;
-                if (kind == PascalAstNodeKind.LabelDeclaration || kind == PascalAstNodeKind.Label)
-                {
-                    var map = kind == PascalAstNodeKind.LabelDeclaration ? declared : defined;
-                    if (!map.TryGetValue(scope, out var set)) { set = new(); map[scope] = set; }
-                    set.Add(payload);
-                }
-                else if (kind == PascalAstNodeKind.Goto)
-                    gotos.Add((scope, idx, payload));
-                foreach (int child in astTree.Children(idx))
-                    Walk(child, kind == PascalAstNodeKind.MethodDeclaration ? nextScope++ : scope);
-            }
-            Walk(bodyIdx, 0);
+            CollectLabels(astTree, bodyIdx, 0, declared, defined, gotos, ref nextScope);
             foreach (var (scope, idx, label) in gotos)
-            {
-                string name = _pool.Resolve(label);
-                if (!declared.TryGetValue(scope, out var d) || !d.Contains(label))
-                    Report(idx, $"Undeclared label '{name}'", ERROR_CODE_UNDECLARED_LABEL);
-                else if (!defined.TryGetValue(scope, out var f) || !f.Contains(label))
-                    Report(idx, $"Undefined label '{name}'", ERROR_CODE_UNDEFINED_LABEL);
-            }
+                ReportGotoLabel(scope, idx, label, declared, defined);
+        }
+
+        private static void CollectLabels(
+            AstTree astTree, int idx, int scope,
+            Dictionary<int, HashSet<uint>> declared,
+            Dictionary<int, HashSet<uint>> defined,
+            List<(int Scope, int Idx, uint Label)> gotos,
+            ref int nextScope)
+        {
+            var kind = (PascalAstNodeKind)astTree.GetKind(idx);
+            uint payload = astTree[idx].Payload;
+            if (kind == PascalAstNodeKind.LabelDeclaration)
+                RecordLabel(declared, scope, payload);
+            else if (kind == PascalAstNodeKind.Label)
+                RecordLabel(defined, scope, payload);
+            else if (kind == PascalAstNodeKind.Goto)
+                gotos.Add((scope, idx, payload));
+            foreach (int child in astTree.Children(idx))
+                CollectLabels(astTree, child,
+                    kind == PascalAstNodeKind.MethodDeclaration ? nextScope++ : scope,
+                    declared, defined, gotos, ref nextScope);
+        }
+
+        private static void RecordLabel(Dictionary<int, HashSet<uint>> map, int scope, uint label)
+        {
+            if (!map.TryGetValue(scope, out var set)) { set = new(); map[scope] = set; }
+            set.Add(label);
+        }
+
+        private void ReportGotoLabel(
+            int scope, int idx, uint label,
+            Dictionary<int, HashSet<uint>> declared,
+            Dictionary<int, HashSet<uint>> defined)
+        {
+            string name = _pool.Resolve(label);
+            if (declared.GetValueOrDefault(scope)?.Contains(label) != true)
+                Report(idx, $"Undeclared label '{name}'", ERROR_CODE_UNDECLARED_LABEL);
+            else if (defined.GetValueOrDefault(scope)?.Contains(label) != true)
+                Report(idx, $"Undefined label '{name}'", ERROR_CODE_UNDEFINED_LABEL);
         }
 
         private static int FindProgramRoot(AstTree astTree)
