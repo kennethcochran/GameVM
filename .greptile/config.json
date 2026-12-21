@@ -11,7 +11,8 @@
                 "CONTEXT.md",
                 "src/AGENTS.md",
                 ".config/dotnet-tools.json",
-                "tools/GameVM.CrapGate/**"
+                "tools/GameVM.CrapGate/**",
+                "tools/GameVM.CrapGate.Core/**"
             ]
         },
         "riskCeiling": "high"
