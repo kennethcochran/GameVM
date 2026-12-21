@@ -12,7 +12,9 @@
                 "src/AGENTS.md",
                 ".config/dotnet-tools.json",
                 "tools/GameVM.CrapGate/**",
-                "tools/GameVM.CrapGate.Core/**"
+                "tools/GameVM.CrapGate.Core/**",
+                "test/GameVM.TestRunner/**",
+                "test/GameVM.TestRunner.Core/**"
             ]
         },
         "riskCeiling": "high"
