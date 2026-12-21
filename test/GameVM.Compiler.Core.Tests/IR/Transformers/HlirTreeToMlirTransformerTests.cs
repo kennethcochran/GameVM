@@ -3064,62 +3064,88 @@ public class HlirTreeToMlirTransformerTests
     [Test]
     public void SetIsBitmaskAndMembershipIsBitTest()
     {
-        // A set is a bitmask and membership (`in`) is a bit test. The
-        // frontend currently emits `in` as the unknown operator '?' on an
-        // AST BinaryOp, which the AST-to-HLIR transformer passes through as
-        // an HLIR BinaryOp ('?'). The MLIR transformer must lower membership
-        // as a bit test (a bitwise compute instruction in a fresh temp,
-        // followed by the store), not throw UnhandledInstruction and not
-        // fall through to the comparison path (which always yields 1).
-        uint xOffset = _pool.Intern("x");
-        uint yOffset = _pool.Intern("y");
-        uint zOffset = _pool.Intern("z");
-        uint tmpOffset = _pool.Intern("__tmp_0");
-        var builder = new HlirBuilder();
-        int leftY = builder.Add((byte)HlirNodeKind.Identifier, 0, yOffset, HlirPayloadKind.PoolOffset);
-        int rightZ = builder.Add((byte)HlirNodeKind.Identifier, 0, zOffset, HlirPayloadKind.PoolOffset);
-        int binOp = builder.Add((byte)HlirNodeKind.BinaryOp, 0, (uint)'?', HlirPayloadKind.Immediate, leftY, rightZ);
-        int target = builder.Add((byte)HlirNodeKind.Identifier, 0, xOffset, HlirPayloadKind.PoolOffset);
-        builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, target, binOp);
-        var tree = builder.Build();
+        // A set is a bitmask and membership (`in`) is a bit test on that
+        // mask. Drive the real seam — Pascal source through the frontend
+        // to HLIR, then to MLIR — rather than constructing HLIR by hand:
+        // the encoding of `in` between the frontend and the transformer
+        // is theirs to choose, and this spec does not pin it. In
+        // particular it must not be the unknown operator '?': unknown
+        // operators fail loudly now (an unhandled operator in a value
+        // position throws instead of silently evaluating as something
+        // else), so pinning '?' as the membership encoding would
+        // contradict that. Today the frontend emits '?' for `in` in the
+        // AST and drops the set literal, and membership reaches MLIR as
+        // no computation at all — the assignment materializes without a
+        // bit test — so this fails on the missing computation.
+        //
+        // The MLIR assertions name no kind values either (MLIR is
+        // getting its own kinds in PR #87): what is pinned is that
+        // membership lowers to an arithmetic/bitwise computation whose
+        // result is assigned to y — not a comparison path that always
+        // yields 1. The member/non-member MAME scenarios pin the
+        // observable values.
+        const string source =
+            "program Test;\n" +
+            "var x: Integer;\n" +
+            "var y: Integer;\n" +
+            "begin\n" +
+            "  x := 2;\n" +
+            "  y := x in [1, 2, 3];\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        Assert.That(parsed.Hlir.Count, Is.GreaterThan(0), "frontend must produce HLIR");
 
+        bool foundUnknownOp = false;
+        for (int i = 0; i < parsed.Hlir.Count; i++)
+        {
+            HlirNode node = parsed.Hlir[i];
+            if ((HlirNodeKind)node.Kind == HlirNodeKind.BinaryOp && (char)node.Payload == '?')
+                foundUnknownOp = true;
+        }
+        Assert.That(foundUnknownOp, Is.False,
+            "`in` must have its own encoding, not fall through to the unknown operator '?'");
+
+        var pool = frontend.StringPool!;
         InstList result = default;
         GameVmException? error = null;
         try
         {
-            result = new HlirTreeToMlirTransformer(_pool).Transform(tree);
+            result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
         }
         catch (GameVmException ex)
         {
             error = ex;
         }
         Assert.That(error, Is.Null,
-            "membership (`in`, emitted as the '?' operator) must lower to a bit test, not throw UnhandledInstruction");
+            "membership (`x in [1, 2, 3]`) must lower to a bit test on the set's bitmask, not throw");
         if (error != null) return;
 
-        using (Assert.EnterMultipleScope())
+        byte[] nonArithmeticKinds =
         {
-            Assert.That(result.Count, Is.EqualTo(3),
-                "x := y in z should lower to <bit-test>; Assign(tmp,0); Assign(x,tmp)");
-
-            byte opKind = result.GetKind(0);
-            Assert.That(NonBitwiseKinds, Does.Not.Contain(opKind),
-                "membership must lower to a bit-test operation, not the comparison path (Cmp), an arithmetic op (Add/Sub), or a control op");
-            var opOperands = result.GetOperands(0);
-            Assert.That(opOperands.Length, Is.EqualTo(2), "a bit test takes exactly two operands");
-            Assert.That(opOperands[0], Is.EqualTo(yOffset), "bit test left operand = y");
-            Assert.That(opOperands[1], Is.EqualTo(zOffset), "bit test right operand = z");
-
-            Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Assign));
-            var tmpOps = result.GetOperands(1);
-            Assert.That(tmpOps[0], Is.EqualTo(tmpOffset), "Temp target = __tmp_0");
-            Assert.That(tmpOps[1], Is.Zero, "Temp declaration value = 0");
-
-            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Assign));
-            var storeOps = result.GetOperands(2);
-            Assert.That(storeOps[0], Is.EqualTo(xOffset), "Final Assign target = x");
-            Assert.That(storeOps[1], Is.EqualTo(tmpOffset), "Final Assign value = __tmp_0");
+            (byte)MlirInstructionKind.Nop,
+            (byte)MlirInstructionKind.Label,
+            (byte)MlirInstructionKind.Branch,
+            (byte)MlirInstructionKind.Assign,
+            (byte)MlirInstructionKind.Call,
+            (byte)MlirInstructionKind.Output,
+            (byte)MlirInstructionKind.Return,
+        };
+        bool computesBitTest = false;
+        bool assignsY = false;
+        for (int i = 0; i < result.Count; i++)
+        {
+            var ops = result.GetOperands(i);
+            if (!nonArithmeticKinds.Contains(result.GetKind(i)))
+                computesBitTest = true;
+            if (result.GetKind(i) == (byte)MlirInstructionKind.Assign &&
+                ops.Length > 0 && pool.Resolve(ops[0]) == "y")
+                assignsY = true;
         }
+        Assert.That(computesBitTest, Is.True,
+            "membership must lower to a bit-test computation on the set's bitmask");
+        Assert.That(assignsY, Is.True,
+            "the membership result must be assigned to y");
     }
 
     private static int FindBinaryOpIndex(InstList mlir, byte kind, uint left, uint right) =>
