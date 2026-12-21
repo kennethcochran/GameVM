@@ -98,6 +98,10 @@ namespace GameVM.Compiler.Pascal.Transformers
         {
             var childIndices = new List<int>();
 
+            foreach (var ldp in context.labelDeclarationPart().Where(l => l != null))
+                foreach (var label in ldp.label())
+                    childIndices.Add(Add((byte)PascalAstNodeKind.LabelDeclaration, 0, InternIdentifier(label.GetText()), label.Start));
+
             foreach (var cdp in context.constantDefinitionPart().Where(c => c != null))
             {
                 foreach (var cd in cdp.constantDefinition())
@@ -393,39 +397,56 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         public override object VisitStatement(PascalParser.StatementContext context)
         {
+            int labelIdx = -1;
+            if (context.label() != null)
+                labelIdx = Add((byte)PascalAstNodeKind.Label, 0, InternIdentifier(context.label().GetText()), context.label().Start);
+            int stmtIdx = VisitUnlabelledStatement(context);
+            return labelIdx >= 0
+                ? Add((byte)PascalAstNodeKind.Block, 0, 0, context.Start, labelIdx, stmtIdx)
+                : stmtIdx;
+        }
+
+        private int VisitUnlabelledStatement(PascalParser.StatementContext context)
+        {
             if (context.unlabelledStatement() != null)
             {
                 var unlabelled = context.unlabelledStatement();
                 if (unlabelled.simpleStatement()?.assignmentStatement() != null)
-                    return VisitAssignmentStatement(unlabelled.simpleStatement().assignmentStatement());
+                    return (int)VisitAssignmentStatement(unlabelled.simpleStatement().assignmentStatement());
+
+                if (unlabelled.simpleStatement()?.gotoStatement() != null)
+                {
+                    var gotoStmt = unlabelled.simpleStatement().gotoStatement();
+                    return Add((byte)PascalAstNodeKind.Goto, 0, InternIdentifier(gotoStmt.label().GetText()), gotoStmt.Start);
+                }
 
                 if (unlabelled.simpleStatement()?.procedureStatement() != null)
-                    return VisitProcedureStatement(unlabelled.simpleStatement().procedureStatement());
+                    return (int)VisitProcedureStatement(unlabelled.simpleStatement().procedureStatement());
 
                 if (unlabelled.structuredStatement() != null)
                 {
                     var structured = unlabelled.structuredStatement();
                     if (structured.compoundStatement() != null)
-                        return VisitCompoundStatement(structured.compoundStatement());
+                        return (int)VisitCompoundStatement(structured.compoundStatement());
 
                     if (structured.conditionalStatement() != null)
                     {
                         var conditional = structured.conditionalStatement();
                         if (conditional.ifStatement() != null)
-                            return VisitIfStatement(conditional.ifStatement());
+                            return (int)VisitIfStatement(conditional.ifStatement());
                         if (conditional.caseStatement() != null)
-                            return VisitCaseStatement(conditional.caseStatement());
+                            return (int)VisitCaseStatement(conditional.caseStatement());
                     }
 
                     if (structured.repetetiveStatement() != null)
                     {
                         var repetitive = structured.repetetiveStatement();
                         if (repetitive.whileStatement() != null)
-                            return VisitWhileStatement(repetitive.whileStatement());
+                            return (int)VisitWhileStatement(repetitive.whileStatement());
                         if (repetitive.repeatStatement() != null)
-                            return VisitRepeatStatement(repetitive.repeatStatement());
+                            return (int)VisitRepeatStatement(repetitive.repeatStatement());
                         if (repetitive.forStatement() != null)
-                            return VisitForStatement(repetitive.forStatement());
+                            return (int)VisitForStatement(repetitive.forStatement());
                     }
                 }
             }

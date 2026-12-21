@@ -110,6 +110,8 @@ namespace GameVM.Compiler.Pascal.Semantics
         private const string ERROR_CODE_UNDEFINED_PROCEDURE = "PAS0003";
         private const string ERROR_CODE_UNDEFINED_TYPE = "PAS0004";
         private const string ERROR_CODE_RECURSIVE_CALL = "PAS0005";
+        private const string ERROR_CODE_UNDECLARED_LABEL = "PAS0005";
+        private const string ERROR_CODE_UNDEFINED_LABEL = "PAS0006";
         private const string INTEGER_TYPE_NAME = "integer";
 
         /// <summary>Type names the language predeclares: the grammar's
@@ -166,8 +168,41 @@ namespace GameVM.Compiler.Pascal.Semantics
             // matching the transformer's traversal order.
             int bodyIdx = programChildren[programChildren.Length - 1];
             ProcessStatement(astTree, bodyIdx);
+            ValidateLabels(astTree, bodyIdx);
 
             return _errors;
+        }
+
+        private void ValidateLabels(AstTree astTree, int bodyIdx)
+        {
+            var declared = new Dictionary<int, HashSet<uint>>();
+            var defined = new Dictionary<int, HashSet<uint>>();
+            var gotos = new List<(int Scope, int Idx, uint Label)>();
+            int nextScope = 1;
+            void Walk(int idx, int scope)
+            {
+                var kind = (PascalAstNodeKind)astTree.GetKind(idx);
+                uint payload = astTree[idx].Payload;
+                if (kind == PascalAstNodeKind.LabelDeclaration || kind == PascalAstNodeKind.Label)
+                {
+                    var map = kind == PascalAstNodeKind.LabelDeclaration ? declared : defined;
+                    if (!map.TryGetValue(scope, out var set)) { set = new(); map[scope] = set; }
+                    set.Add(payload);
+                }
+                else if (kind == PascalAstNodeKind.Goto)
+                    gotos.Add((scope, idx, payload));
+                foreach (int child in astTree.Children(idx))
+                    Walk(child, kind == PascalAstNodeKind.MethodDeclaration ? nextScope++ : scope);
+            }
+            Walk(bodyIdx, 0);
+            foreach (var (scope, idx, label) in gotos)
+            {
+                string name = _pool.Resolve(label);
+                if (!declared.TryGetValue(scope, out var d) || !d.Contains(label))
+                    Report(idx, $"Undeclared label '{name}'", ERROR_CODE_UNDECLARED_LABEL);
+                else if (!defined.TryGetValue(scope, out var f) || !f.Contains(label))
+                    Report(idx, $"Undefined label '{name}'", ERROR_CODE_UNDEFINED_LABEL);
+            }
         }
 
         private static int FindProgramRoot(AstTree astTree)
