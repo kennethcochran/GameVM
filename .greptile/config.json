@@ -12,7 +12,7 @@
                 ".coderabbit.yaml",
                 "test/**/stryker-config.json",
                 "AGENTS.md",
-                "CONTEXT.md",
+                "GLOSSARY.md",
                 "src/AGENTS.md",
                 ".config/dotnet-tools.json",
                 "tools/GameVM.CrapGate/**",
