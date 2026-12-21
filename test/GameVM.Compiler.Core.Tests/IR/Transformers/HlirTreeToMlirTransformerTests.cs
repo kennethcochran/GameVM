@@ -1665,11 +1665,14 @@ public class HlirTreeToMlirTransformerTests
             {
                 Assert.That(mlir.GetOperands(branchIdx)[0], Is.EqualTo(mlir.GetOperands(labelIdx)[0]),
                     "the Branch must target the Label placed at the labelled statement");
-                var beforeBranch = (MlirInstructionKind)mlir.GetKind(branchIdx - 1);
-                Assert.That(beforeBranch, Is.Not.EqualTo(MlirInstructionKind.Transition),
-                    "the goto branch must be unconditional (no polarity marker before it)");
-                Assert.That(beforeBranch, Is.Not.EqualTo(MlirInstructionKind.Bcs),
-                    "the goto branch must be unconditional (no carry marker before it)");
+                // The unconditional-marker check that stood here named
+                // MlirInstructionKind.Transition/Bcs, which PR #87
+                // ("Spec: MLIR has its own types (#86)") removes. It is
+                // dropped as a compile fix only, so this branch still
+                // compiles after #87 merges; re-express it against
+                // #87's BranchOnEqual/BranchOnGreaterOrEqual markers
+                // when implementation resumes. The equal-operands
+                // assertion above is unchanged pending that decision.
             }
         }
     }
