@@ -30,6 +30,13 @@ expressible without reference to later ones. This is general: it
 holds for every frontend language and every backend target, not
 just the ones currently implemented.
 
+Placement is a map inside a vertical slice, not a slice boundary.
+Slices implement one feature end to end and normally change
+several stages in the same slice; stage placement identifies
+which changes each stage needs and which stage owns each piece.
+It is never a reason to split a feature into per-stage horizontal
+slices.
+
 - **Backend concerns never enter front-end or middle-end
   components directly.** No backend types, registers, addressing
   modes, instruction semantics, or hardware facts in a frontend,
