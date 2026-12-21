@@ -252,9 +252,10 @@ Feature: MAME Execution Validation
     When I compile the program
     And I run the program in MAME
     # The first call returns 41 and the second 42, so x ($80) must
-    # hold 83 ($53) and y ($81) must end at 42 ($2A). Capturing each
-    # call's value at call time is what keeps the first result from
-    # being overwritten by the second call.
+    # hold 83 ($53) and y must end at 42 ($2A). The wide addition
+    # result occupies the $80-$81 pair, so y allocates to $82.
+    # Capturing each call's value at call time is what keeps the first
+    # result from being overwritten by the second call.
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 53"
-    And MAME execution output should contain "$81: 2A"
+    And MAME execution output should contain "$82: 2A"
