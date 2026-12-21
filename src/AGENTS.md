@@ -22,6 +22,37 @@ For agents touching compiler source under `src/`. Supplements the
   architecture-independent MLIR optimizations over platform-specific
   ones.
 
+### Stage placement
+
+Each piece of functionality belongs to one pipeline stage — front
+end, middle end, or back end — and earlier stages must be
+expressible without reference to later ones. This is general: it
+holds for every frontend language and every backend target, not
+just the ones currently implemented.
+
+- **Backend concerns never enter front-end or middle-end
+  components directly.** No backend types, registers, addressing
+  modes, instruction semantics, or hardware facts in a frontend,
+  in HLIR, or in MLIR. If a design for an earlier stage can only
+  be stated using a backend concept, the functionality is placed
+  in the wrong stage — move it later, or restate it in the
+  earlier stage's own terms.
+- **The optimization caveat.** A backend may supply data an
+  earlier stage needs for an optimization that would be too
+  costly or impossible if deferred to a later stage. That data
+  crosses as abstract capability or cost data through an
+  interface the earlier stage defines — never as the backend
+  concept itself, and never as a reference from the earlier
+  stage to a backend. Optimization is not a current priority:
+  deferring a decision to the stage that owns it is the
+  default, and pulling a backend fact earlier needs its
+  justification stated where the interface is defined.
+- **When in doubt, place later.** A behavior implemented in a
+  later stage can be moved earlier deliberately, with the
+  interface above; a backend assumption baked into an earlier
+  stage silently constrains every language and target that
+  passes through it.
+
 ## Build
 
 .NET 10 SDK; JDK 21+ only for ANTLR parser generation. All warnings
