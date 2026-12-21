@@ -1,0 +1,39 @@
+{
+    "autoApprove": {
+        "enabled": true,
+        "filters": {
+            "excludePaths": [
+                ".github/**",
+                ".greptile/**",
+                "**/.greptile/**",
+                "Directory.Build.targets",
+                "Directory.Build.props",
+                ".editorconfig",
+                ".coderabbit.yaml",
+                "test/**/stryker-config.json",
+                "AGENTS.md",
+                "CONTEXT.md",
+                "src/AGENTS.md",
+                ".config/dotnet-tools.json",
+                "tools/GameVM.CrapGate/**",
+                "tools/GameVM.CrapGate.Core/**",
+                "test/GameVM.TestRunner/**",
+                "test/GameVM.TestRunner.Core/**",
+                "GameVM.sln"
+            ]
+        },
+        "riskCeiling": "high"
+    },
+    "autoReview": [
+        "open",
+        "push"
+    ],
+    "commentTypes": [
+        "syntax",
+        "logic",
+        "style"
+    ],
+    "ignorePatterns": "**/ANTLR/*.cs\n**/ANTLR/*.interp\n**/ANTLR/*.tokens\n**/*.generated.cs\n**/obj/**\n**/bin/**",
+    "statusCheck": true,
+    "strictness": 2
+}

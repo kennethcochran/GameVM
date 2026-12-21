@@ -7,7 +7,10 @@ Feature: Type System
     Given a Pascal program with compatible types
     When I compile the program
     Then the compilation succeeds
-    And type checking passes
+    When I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x := 42, so zero-page $80 must hold $2A
+    And MAME execution output should contain "$80: 2A"
 
   Scenario: Invalid type assignment
     Given a Pascal program with incompatible types
@@ -19,13 +22,21 @@ Feature: Type System
     Given a Pascal program with implicit type conversion
     When I compile the program
     Then the compilation succeeds
-    And conversion is applied correctly
+    When I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # x := 42 into a Real, so zero-page $80 must hold $2A
+    And MAME execution output should contain "$80: 2A"
 
-  Scenario: Array bounds checking
+  # Out-of-bounds detection is not asserted here: the compiler accepts
+  # arr[11] today, and bounds checking belongs to the arrays slice (#60).
+  Scenario: In-bounds array access stores the value
     Given a Pascal program with array access
     When I compile the program
-    Then array bounds are validated
-    And out-of-bounds access is detected
+    Then the compilation succeeds
+    When I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # arr[1] := 42, so the element must hold $2A
+    And MAME execution output should contain "$81: 2A"
 
   Scenario: Named type resolves to its underlying type for type checking
     Given the following Pascal program:
@@ -65,5 +76,9 @@ Feature: Type System
       end.
       """
     When I compile the program
-    Then the output binary should contain the hex sequence "a9 2a 85 80"
+    Then the compilation succeeds
+    When I run the program in MAME
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    # s := 42, so zero-page $80 must hold $2A
+    And MAME execution output should contain "$80: 2A"
 

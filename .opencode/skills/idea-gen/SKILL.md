@@ -15,7 +15,7 @@ The output is always a short list, each idea carrying why it matters and what wo
 
 Read these before generating:
 
-- **`CONTEXT.md`** at repo root — glossary, current platform reality, aspirational items.
+- **`GLOSSARY.md`** at repo root — shared vocabulary (definitions only).
 - **`docs/adr/`** — architectural decisions that constrain what's sensible.
 - **`src/` structure** — what already exists (frontends, optimizers, backends).
 - **`docs/platforms/specs/`** — hardware specs that define opportunity surfaces.
@@ -52,7 +52,7 @@ Prefer ideas that score high on leverage and incremental value. Deprioritise any
 
 ### 3. Surface the frontier, not the obvious
 
-Skip re-stating what `CONTEXT.md` already labels aspirational without adding analysis. Dig into:
+Skip re-stating already-tracked aspirational work without adding analysis. Dig into:
 
 - **Under-optimised paths** — e.g. zero-page promotion in Atari2600; does it generalise?
 - **Superinstruction opportunities** — methods marked `[Super]` that could be tighter.
