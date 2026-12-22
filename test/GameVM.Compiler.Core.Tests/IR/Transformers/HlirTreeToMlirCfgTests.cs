@@ -210,8 +210,8 @@ public class HlirTreeToMlirCfgTests
         {
             Assert.That(mlir.Count, Is.EqualTo(7));
             Assert.That(mlir.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label));
-            Assert.That(mlir.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp));
-            Assert.That(mlir.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition));
+            Assert.That(mlir.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Compare));
+            Assert.That(mlir.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual));
             Assert.That(mlir.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch));
             Assert.That(mlir.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
             Assert.That(mlir.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
@@ -282,8 +282,8 @@ public class HlirTreeToMlirCfgTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(mlir.Count, Is.EqualTo(8));
-            Assert.That(mlir.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Cmp));
-            Assert.That(mlir.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Transition));
+            Assert.That(mlir.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Compare));
+            Assert.That(mlir.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual));
             Assert.That(mlir.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Branch));
             Assert.That(mlir.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Assign));
             Assert.That(mlir.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Branch));

@@ -8,3 +8,4 @@ GVM003 | Performance | Error | LINQ usage prohibited in configured optimization 
 GVM004 | Design | Error | Raw integer used where BlockId expected in CFG APIs
 GVM005 | Design | Warning | Switch on InstructionKind not exhaustive
 GVM006 | Performance | Error | Virtual/interface dispatch prohibited in configured namespaces
+GVM007 | Design | Error | MLIR code must not borrow LLIR vocabulary (references, kind-enum casts, low-level kind names)
