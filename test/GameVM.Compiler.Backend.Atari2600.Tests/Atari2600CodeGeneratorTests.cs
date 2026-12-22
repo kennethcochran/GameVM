@@ -309,6 +309,121 @@ public class Atari2600CodeGeneratorTests
     }
 
     [Test]
+    public void GenerateFromSlab_WideMultiplyEmitsSixteenBitShiftAndAddRoutine()
+    {
+        // A WideResult Multiply carries four source bytes as
+        // (value, isAddress) pairs, the destination low/high, and six
+        // scratch bytes. Here: left = $80/$81, right = $82 with
+        // immediate-0 high byte, destination $83/$84, scratch
+        // $85-$8A (result $89/$8A). The routine copies both operands
+        // to scratch, zeroes the result scratch, then runs 16
+        // shift-and-add iterations: shift the 16-bit multiplier
+        // right, add the 16-bit multiplicand to the result when the
+        // bit is set, shift the multiplicand left. The product is
+        // stored to the destination once, after the loop.
+        var builder = new InstListBuilder();
+        builder.Add((byte)LlirInstructionKind.Multiply, InstructionFlag.WideResult, 0,
+            new uint[] { 0x80, 1, 0x81, 1, 0x82, 1, 0x00, 0, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A });
+        builder.Add((byte)LlirInstructionKind.Store, InstructionFlag.None, 0, 0x90); // STA $90
+        var rom = _codeGenerator.GenerateFromSlab(builder.Build(), new StringPool(), new CodeGenOptions());
+
+        byte[] expected =
+        {
+            0xA5, 0x80, 0x85, 0x85, // LDA $80; STA scratchM low
+            0xA5, 0x81, 0x85, 0x86, // LDA $81; STA scratchM high
+            0xA5, 0x82, 0x85, 0x87, // LDA $82; STA scratchN low
+            0xA9, 0x00, 0x85, 0x88, // LDA #0; STA scratchN high
+            0xA9, 0x00, 0x85, 0x89, 0x85, 0x8A, // LDA #0; STA result low; STA result high
+            0xA2, 0x10, // LDX #16
+            0x46, 0x88, // loop: LSR scratchN high
+            0x66, 0x87, // ROR scratchN low (bit 0 -> carry)
+            0x90, 0x0D, // BCC +13 (skip the add when the bit is clear)
+            0x18, // CLC
+            0xA5, 0x89, 0x65, 0x85, 0x85, 0x89, // LDA result low; ADC scratchM low; STA result low
+            0xA5, 0x8A, 0x65, 0x86, 0x85, 0x8A, // LDA result high; ADC scratchM high; STA result high
+            0x06, 0x85, // ASL scratchM low
+            0x26, 0x86, // ROL scratchM high
+            0xCA, // DEX
+            0xD0, 0xE6, // BNE -26 (back to loop)
+            0xA5, 0x89, 0x85, 0x83, // LDA result low; STA dest low
+            0xA5, 0x8A, 0x85, 0x84, // LDA result high; STA dest high
+        };
+        using (Assert.EnterMultipleScope())
+        {
+            for (int i = 0; i < expected.Length; i++)
+                Assert.That(rom[PrologueSize + i], Is.EqualTo(expected[i]),
+                    $"wide multiply routine byte {i}");
+            Assert.That(rom[PrologueSize + expected.Length], Is.EqualTo(0x85),
+                "STA $90 follows the wide multiply routine");
+            Assert.That(rom[PrologueSize + expected.Length + 1], Is.EqualTo(0x90));
+        }
+    }
+
+    [Test]
+    public void GenerateFromSlab_WideMultiplyToOneSlotDestination_StoresLowByteOnly()
+    {
+        // Destination high operand 256 is the one-slot sentinel (a TIA
+        // register, here COLUBK at $09): the routine computes the
+        // full product in RAM result scratch ($89/$8A) — a TIA
+        // register is write-only and cannot be read back as the
+        // running sum — and stores only the low byte to $09, once,
+        // after the loop, in 54 bytes.
+        var builder = new InstListBuilder();
+        builder.Add((byte)LlirInstructionKind.Multiply, InstructionFlag.WideResult, 0,
+            new uint[] { 0x80, 1, 0x81, 1, 0x02, 0, 0x00, 0, 0x09, 256, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A });
+        builder.Add((byte)LlirInstructionKind.Store, InstructionFlag.None, 0, 0x90); // STA $90
+        var rom = _codeGenerator.GenerateFromSlab(builder.Build(), new StringPool(), new CodeGenOptions());
+
+        using (Assert.EnterMultipleScope())
+        {
+            // Zeroing stores to the result scratch, never to $09.
+            Assert.That(rom[PrologueSize + 16], Is.EqualTo(0xA9), "LDA #0");
+            Assert.That(rom[PrologueSize + 18], Is.EqualTo(0x85), "STA result low");
+            Assert.That(rom[PrologueSize + 19], Is.EqualTo(0x89), "result low $89");
+            Assert.That(rom[PrologueSize + 20], Is.EqualTo(0x85), "STA result high");
+            Assert.That(rom[PrologueSize + 21], Is.EqualTo(0x8A), "result high $8A");
+            Assert.That(rom[PrologueSize + 22], Is.EqualTo(0xA2), "LDX #16 follows the zeroing stores");
+            Assert.That(rom[PrologueSize + 23], Is.EqualTo(0x10));
+            // The loop is the full 16-bit add into result scratch:
+            // BCC skips 13 bytes, and BNE -26 returns to the loop head
+            // at routine byte 24 (the branch ends at byte 50).
+            Assert.That(rom[PrologueSize + 28], Is.EqualTo(0x90), "BCC");
+            Assert.That(rom[PrologueSize + 29], Is.EqualTo(0x0D), "BCC +13 over the 16-bit add");
+            Assert.That(rom[PrologueSize + 48], Is.EqualTo(0xD0), "BNE loop");
+            Assert.That(rom[PrologueSize + 49], Is.EqualTo(0xE6), "BNE -26 back to the loop head");
+            // The single store to the TIA register comes after the loop.
+            Assert.That(rom[PrologueSize + 50], Is.EqualTo(0xA5), "LDA result low");
+            Assert.That(rom[PrologueSize + 51], Is.EqualTo(0x89));
+            Assert.That(rom[PrologueSize + 52], Is.EqualTo(0x85), "STA dest low");
+            Assert.That(rom[PrologueSize + 53], Is.EqualTo(0x09), "dest low $09 (COLUBK)");
+            Assert.That(rom[PrologueSize + 54], Is.EqualTo(0x85), "STA $90 follows the 54-byte routine");
+            Assert.That(rom[PrologueSize + 55], Is.EqualTo(0x90));
+            // No instruction in the routine loads from $09: the
+            // write-only register is never read.
+            for (int i = 0; i + 1 < 54; i++)
+                Assert.That(rom[PrologueSize + i] == 0xA5 && rom[PrologueSize + i + 1] == 0x09,
+                    Is.False, $"routine byte {i} must not be LDA $09");
+        }
+    }
+
+    [Test]
+    public void GenerateFromSlab_WideMultiplyWithTooFewOperands_ThrowsGameVmException()
+    {
+        var builder = new InstListBuilder();
+        builder.Add((byte)LlirInstructionKind.Multiply, InstructionFlag.WideResult, 0,
+            new uint[] { 0x80, 1, 0x81 });
+        var slab = builder.Build();
+
+        var ex = Assert.Throws<GameVmException>(() =>
+            _codeGenerator.GenerateFromSlab(slab, new StringPool(), new CodeGenOptions()));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledLlirInstruction));
+            Assert.That(ex.Message, Does.Contain("wide Multiply"));
+        }
+    }
+
+    [Test]
     public void GenerateFromSlab_WithCallInstruction_GeneratesJSR()
     {
         var builder = new InstListBuilder();

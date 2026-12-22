@@ -62,7 +62,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         // WidthOf, which defaults an unrecorded name to one slot.
         private readonly Dictionary<string, int> _variableWidths = new(StringComparer.OrdinalIgnoreCase);
 
-        // Counter for result slots invented by a wide Add/Sub that no
+        // Counter for result slots invented by a wide op that no
         // following Assign names (defensive only: real MLIR always
         // names the result temp in the next instruction).
         private int _wideTempCounter;
@@ -148,20 +148,20 @@ namespace GameVM.Compiler.Backend.Atari2600
                         ProcessBranch(inputSlab, i, builder);
                         break;
 
-                    case MlirInstructionKind.Transition:
-                        // Branch polarity marker: consumed, not copied.
+                    case MlirInstructionKind.BranchOnEqual:
+                        // Branch-on-equal marker: consumed, not copied.
                         // ProcessBranch (for the Branch that follows) reads
                         // this marker from the input slab to decide polarity
                         // and re-emits it ahead of the LLIR Branch, so
                         // emitting it here as well would duplicate it.
                         break;
 
-                    case MlirInstructionKind.Bcs:
-                        // Carry-set marker: consumed, not copied.
+                    case MlirInstructionKind.BranchOnGreaterOrEqual:
+                        // Branch-on-greater-or-equal marker: consumed, not copied.
                         // ProcessBranch (for the Branch that follows) reads
-                        // this marker from the input slab and re-emits it
-                        // ahead of the LLIR Branch, so emitting it here as
-                        // well would duplicate it.
+                        // this marker from the input slab to decide polarity
+                        // and re-emits it ahead of the LLIR Branch, so
+                        // emitting it here as well would duplicate it.
                         break;
 
                     case MlirInstructionKind.Call:
@@ -251,11 +251,11 @@ namespace GameVM.Compiler.Backend.Atari2600
             ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
             byte llirKind = MapToLlirKind(kind, instIdx);
 
-            if (TryEmitMultiply(builder, stringPool, llirKind, operands, instIdx))
+            if (TryEmitMultiply(inputSlab, instIdx, builder, stringPool, llirKind, operands, consumed))
                 return;
             if (TryEmitLoadThenOp(inputSlab, instIdx, builder, stringPool, llirKind, operands, consumed))
                 return;
-            if (TryEmitBitwiseNot(builder, stringPool, llirKind, operands, instIdx))
+            if (TryEmitBitwiseNot(inputSlab, instIdx, builder, stringPool, llirKind, operands, consumed))
                 return;
 
             EmitResolvedOp(builder, stringPool, llirKind, operands);
@@ -266,16 +266,16 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// would silently drop the computation from the ROM.</summary>
         private static byte MapToLlirKind(byte kind, int instIdx)
         {
-            byte llirKind = kind switch
+            byte llirKind = (MlirInstructionKind)kind switch
             {
-                (byte)LlirInstructionKind.Add => (byte)LlirInstructionKind.Add,
-                (byte)LlirInstructionKind.Sub => (byte)LlirInstructionKind.Sub,
-                (byte)LlirInstructionKind.Multiply => (byte)LlirInstructionKind.Multiply,
-                (byte)LlirInstructionKind.BitwiseAnd => (byte)LlirInstructionKind.BitwiseAnd,
-                (byte)LlirInstructionKind.BitwiseOr => (byte)LlirInstructionKind.BitwiseOr,
-                (byte)LlirInstructionKind.BitwiseNot => (byte)LlirInstructionKind.BitwiseNot,
-                (byte)LlirInstructionKind.Cmp => (byte)LlirInstructionKind.Cmp,
-                (byte)LlirInstructionKind.Load => (byte)LlirInstructionKind.Load,
+                MlirInstructionKind.Add => (byte)LlirInstructionKind.Add,
+                MlirInstructionKind.Subtract => (byte)LlirInstructionKind.Sub,
+                MlirInstructionKind.Multiply => (byte)LlirInstructionKind.Multiply,
+                MlirInstructionKind.BitwiseAnd => (byte)LlirInstructionKind.BitwiseAnd,
+                MlirInstructionKind.BitwiseOr => (byte)LlirInstructionKind.BitwiseOr,
+                MlirInstructionKind.BitwiseNot => (byte)LlirInstructionKind.BitwiseNot,
+                MlirInstructionKind.Compare => (byte)LlirInstructionKind.Cmp,
+                MlirInstructionKind.Constant => (byte)LlirInstructionKind.Load,
                 _ => (byte)LlirInstructionKind.Nop
             };
 
@@ -294,13 +294,19 @@ namespace GameVM.Compiler.Backend.Atari2600
             return llirKind;
         }
 
-        /// <summary>Lowers a Multiply: Load the left operand, then Multiply
-        /// with the right operand plus the shift-and-add scratch. A Multiply
-        /// with fewer than two operands is malformed: the fallback would emit
-        /// an underspecified LLIR Multiply that code generation cannot emit,
-        /// silently truncating the ROM at that instruction. Returns false
-        /// when the op is not a Multiply.</summary>
-        private bool TryEmitMultiply(InstListBuilder builder, StringPool stringPool, byte llirKind, ReadOnlySpan<uint> operands, int instIdx)
+        /// <summary>Lowers a Multiply. A product that provably fits in
+        /// one byte keeps the narrow form: Load the left operand, then
+        /// Multiply with the right operand plus the shift-and-add
+        /// scratch. Any other product — a wide operand, or two narrow
+        /// operands whose product can exceed 255 — takes the wide form
+        /// (see EmitWideMultiply): the narrow routine multiplies only
+        /// the low bytes, so 300 * 2 would yield 88 instead of 600, a
+        /// silent miscompile. A Multiply with fewer than two operands
+        /// is malformed: the fallback would emit an underspecified
+        /// LLIR Multiply that code generation cannot emit, silently
+        /// truncating the ROM at that instruction. Returns false when
+        /// the op is not a Multiply.</summary>
+        private bool TryEmitMultiply(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, byte llirKind, ReadOnlySpan<uint> operands, HashSet<int> consumed)
         {
             if (llirKind != (byte)LlirInstructionKind.Multiply)
                 return false;
@@ -318,7 +324,11 @@ namespace GameVM.Compiler.Backend.Atari2600
                         ["OperandCount"] = operands.Length,
                     });
 
-            EmitMultiplyOp(builder, stringPool, operands);
+            if (ResultWidth(llirKind, operands, stringPool) == 2
+                || ResultTempWidth(inputSlab, instIdx, stringPool) == 2)
+                EmitWideMultiply(inputSlab, instIdx, builder, stringPool, operands, consumed);
+            else
+                EmitMultiplyOp(builder, stringPool, operands);
             return true;
         }
 
@@ -347,7 +357,10 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// result temp recorded width 2 takes the wide path too, even
         /// with one-byte operands: its result cannot provably fit in
         /// one byte (see InferWidths), so the narrow path would drop
-        /// its carry or borrow. A Cmp of 16-bit
+        /// its carry or borrow. BitwiseAnd/Or take the wide path when
+        /// their result cannot provably fit in one byte (see
+        /// ResultWidth): AND/OR of only the low bytes would drop a
+        /// wide operand's high byte. A Cmp of 16-bit
         /// values takes the wide compare path instead (see EmitWideCmp):
         /// a single-byte Cmp would decide the following branch on the
         /// low bytes alone, so `x := 256; if x = 0` would take the
@@ -361,6 +374,15 @@ namespace GameVM.Compiler.Backend.Atari2600
                 && (ArithmeticWidth(operands, stringPool) == 2
                     || ResultTempWidth(inputSlab, instIdx, stringPool) == 2
                     || IsWideResult(inputSlab, instIdx)))
+            {
+                EmitWideLoadThenOp(inputSlab, instIdx, builder, stringPool, llirKind, operands, consumed);
+                return true;
+            }
+
+            if ((llirKind == (byte)LlirInstructionKind.BitwiseAnd
+                    || llirKind == (byte)LlirInstructionKind.BitwiseOr)
+                && (ResultWidth(llirKind, operands, stringPool) == 2
+                    || ResultTempWidth(inputSlab, instIdx, stringPool) == 2))
             {
                 EmitWideLoadThenOp(inputSlab, instIdx, builder, stringPool, llirKind, operands, consumed);
                 return true;
@@ -380,9 +402,10 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// <summary>Lowers a 16-bit Cmp as two byte compares feeding the
         /// following conditional branch. The Cmp is wide only when the
         /// branch group follows it directly — Cmp, then an optional
-        /// Transition/Bcs marker, then the Branch — because only the
-        /// branch reads the flags: a Cmp in expression position (followed
-        /// by Assign(tmp, 1)) has no flag consumer, so it stays narrow.
+        /// Transition/Bcs marker, then a Conditional Branch — because
+        /// only the branch reads the flags: a Cmp in expression
+        /// position (followed by Assign(tmp, 1)) has no flag consumer,
+        /// so it stays narrow.
         /// Returns false when the group does not follow, and the caller
         /// falls back to the narrow lowering. The marker selects the
         /// shape, and the branch fires exactly when the condition is
@@ -413,12 +436,12 @@ namespace GameVM.Compiler.Backend.Atari2600
             if (nextIdx < inputSlab.Count)
             {
                 byte nextKind = inputSlab.GetKind(nextIdx);
-                if (nextKind == (byte)LlirInstructionKind.Transition)
+                if (nextKind == (byte)MlirInstructionKind.BranchOnEqual)
                 {
                     hasTransition = true;
                     nextIdx++;
                 }
-                else if (nextKind == (byte)LlirInstructionKind.Bcs)
+                else if (nextKind == (byte)MlirInstructionKind.BranchOnGreaterOrEqual)
                 {
                     hasBcs = true;
                     nextIdx++;
@@ -427,6 +450,19 @@ namespace GameVM.Compiler.Backend.Atari2600
 
             if (nextIdx >= inputSlab.Count
                 || (MlirInstructionKind)inputSlab.GetKind(nextIdx) != MlirInstructionKind.Branch)
+                return false;
+
+            // An unflagged Branch is an unconditional jump, not this
+            // compare's branch group: its target is reached regardless
+            // of the compared bytes, so the compare result has no
+            // consumer, and a polarity marker does not make it
+            // conditional. Claiming it here would reach the target
+            // only when a compared byte differs and fall through when
+            // both are equal. Returning false leaves the marker to be
+            // elided and the Branch to ProcessBranch, which emits the
+            // Jump; the narrow compare's flags go unread.
+            if (!((InstructionFlag)inputSlab.GetFlags(nextIdx))
+                    .HasFlag(InstructionFlag.Conditional))
                 return false;
 
             ReadOnlySpan<uint> branchOperands = inputSlab.GetOperands(nextIdx);
@@ -523,9 +559,10 @@ namespace GameVM.Compiler.Backend.Atari2600
             ((InstructionFlag)inputSlab.GetFlags(instIdx)).HasFlag(InstructionFlag.WideResult);
 
         /// <summary>
-        /// Width recorded for the Add/Sub result temp at
+        /// Width recorded for the op result temp at
         /// <paramref name="instIdx"/> (the temp named by the following
-        /// Assign(tmp, 0); 1 when there is none). The emit path must
+        /// marker Assign, or by the direct Assign shape inference also
+        /// records; 1 when there is none). The emit path must
         /// agree with inference on the RESULT's width, not only the
         /// operands': a result that cannot provably fit in one byte
         /// records width 2 with one-byte operands, and lowering it
@@ -540,10 +577,14 @@ namespace GameVM.Compiler.Backend.Atari2600
                 return 1;
 
             ReadOnlySpan<uint> nextOps = inputSlab.GetOperands(nextIdx);
-            if (nextOps.Length < 2 || nextOps[1] != 0)
+            if (nextOps.Length < 2)
                 return 1;
 
-            string tempName = stringPool.Resolve(nextOps[0]);
+            // Marker shape: temp is the target. Direct shape: temp
+            // is the source. Inference records both; emission must
+            // read both or a direct wide result lowers narrow.
+            uint tempSlot = nextOps[1] == 0 ? nextOps[0] : nextOps[1];
+            string tempName = stringPool.Resolve(tempSlot);
             if (tempName.StartsWith(TempPrefix, StringComparison.Ordinal)
                 && _variableWidths.TryGetValue(tempName, out int width))
                 return width;
@@ -576,12 +617,15 @@ namespace GameVM.Compiler.Backend.Atari2600
         }
 
         /// <summary>
-        /// Lowers a 16-bit Add/Sub as two byte pairs. The low pair loads
-        /// the left low byte, adds/subtracts the right low byte (setting
-        /// the carry), and stores the low result; the high pair loads the
-        /// left high byte, adds/subtracts the right high byte with the
-        /// CarryIn flag (no CLC/SEC — the low pair's carry/borrow must
-        /// survive), and stores the high result. A one-slot operand has
+        /// Lowers a 16-bit Add/Sub/BitwiseAnd/BitwiseOr as two byte
+        /// pairs. The low pair loads the left low byte, applies the op
+        /// to the right low byte (setting the carry, for Add/Sub), and
+        /// stores the low result; the high pair loads the left high
+        /// byte, applies the op to the right high byte — with the
+        /// CarryIn flag for Add/Sub (no CLC/SEC — the low pair's
+        /// carry/borrow must survive), plain for the bitwise ops,
+        /// whose bytes are independent — and stores the high result.
+        /// A one-slot operand has
         /// no high byte: its high contribution is immediate 0, which is
         /// exact — the missing byte is zero. The result stores straight
         /// into its ultimate target when the MLIR shape allows it (see
@@ -603,12 +647,16 @@ namespace GameVM.Compiler.Backend.Atari2600
                 return;
 
             EmitLoadOperand(builder, stringPool, operands[0], high: true);
-            builder.Add(llirKind, InstructionFlag.CarryIn, 0, AddOperands(stringPool, operands[1], high: true));
+            InstructionFlag highFlags = llirKind == (byte)LlirInstructionKind.Add
+                || llirKind == (byte)LlirInstructionKind.Sub
+                ? InstructionFlag.CarryIn
+                : InstructionFlag.None;
+            builder.Add(llirKind, highFlags, 0, AddOperands(stringPool, operands[1], high: true));
             builder.Add((byte)LlirInstructionKind.Store, InstructionFlag.None, 0, (ushort)(destAddr + 1));
         }
 
         /// <summary>
-        /// Finds where a wide Add/Sub result goes, consuming the MLIR
+        /// Finds where a wide op result goes, consuming the MLIR
         /// Assigns that name it. The MLIR shape for `z := x + y` is
         /// Add(x, y); Assign(__tmp_0, 0); Assign(z, __tmp_0): the temp
         /// is only a name for the accumulator result, so when nothing
@@ -619,8 +667,12 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// IS read by a later arithmetic op, the result must live in
         /// the temp's own slots for that op to load, so only the
         /// Assign(tmp, 0) is consumed and the result goes to the temp.
-        /// With no following Assign(tmp, 0) (hand-built MLIR), the
-        /// result goes to a fresh wide temp.
+        /// The direct shape Assign(z, __tmp_0) with no marker assign
+        /// names the same result: it stores straight into z (or into
+        /// the temp, when a later op reads the temp and the Assign
+        /// must copy both bytes on). With no following Assign naming
+        /// a temp (hand-built MLIR), the result goes to a fresh wide
+        /// temp.
         /// </summary>
         private string ResolveWideResult(InstList inputSlab, int instIdx, StringPool stringPool, HashSet<int> consumed)
         {
@@ -630,8 +682,19 @@ namespace GameVM.Compiler.Backend.Atari2600
                 return NewWideTemp();
 
             ReadOnlySpan<uint> nextOps = inputSlab.GetOperands(nextIdx);
-            if (nextOps.Length < 2 || nextOps[1] != 0)
+            if (nextOps.Length < 2)
                 return NewWideTemp();
+
+            if (nextOps[1] != 0)
+            {
+                string directTempName = stringPool.Resolve(nextOps[1]);
+                if (!directTempName.StartsWith(TempPrefix, StringComparison.Ordinal))
+                    return NewWideTemp();
+                if (TempIsReadByLaterOperation(inputSlab, nextIdx, nextOps[1], skipForwardingAssign: false))
+                    return directTempName;
+                consumed.Add(nextIdx);
+                return stringPool.Resolve(nextOps[0]);
+            }
 
             string tempName = stringPool.Resolve(nextOps[0]);
             if (!tempName.StartsWith(TempPrefix, StringComparison.Ordinal))
@@ -732,12 +795,15 @@ namespace GameVM.Compiler.Backend.Atari2600
         }
 
         /// <summary>Lowers a BitwiseNot: Load the operand into A, then
-        /// complement it with EOR #$FF. The op carries no operands of its
-        /// own — the value to complement is the accumulator. A BitwiseNot
-        /// with no MLIR operand is malformed: the fallback would emit a bare
-        /// complement over a stale accumulator. Returns false when the op is
-        /// not a BitwiseNot.</summary>
-        private bool TryEmitBitwiseNot(InstListBuilder builder, StringPool stringPool, byte llirKind, ReadOnlySpan<uint> operands, int instIdx)
+        /// complement it with EOR #$FF. The LLIR op carries no operands
+        /// of its own — the value to complement is the accumulator. A
+        /// wide operand complements both bytes and stores both (see
+        /// EmitWideBitwiseNot): complementing only the low byte would
+        /// drop the high byte. A BitwiseNot with no MLIR operand is
+        /// malformed: the fallback would emit a bare complement over a
+        /// stale accumulator. Returns false when the op is not a
+        /// BitwiseNot.</summary>
+        private bool TryEmitBitwiseNot(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, byte llirKind, ReadOnlySpan<uint> operands, HashSet<int> consumed)
         {
             if (llirKind != (byte)LlirInstructionKind.BitwiseNot)
                 return false;
@@ -755,9 +821,38 @@ namespace GameVM.Compiler.Backend.Atari2600
                         ["OperandCount"] = operands.Length,
                     });
 
+            if (ResultWidth(llirKind, operands, stringPool) == 2
+                || ResultTempWidth(inputSlab, instIdx, stringPool) == 2)
+            {
+                EmitWideBitwiseNot(inputSlab, instIdx, builder, stringPool, operands, consumed);
+                return true;
+            }
+
             EmitLoadOperand(builder, stringPool, operands);
             builder.Add((byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, 0);
             return true;
+        }
+
+        /// <summary>Lowers a 16-bit BitwiseNot as two byte complements,
+        /// low first, storing each into the destination's slots (see
+        /// ResolveWideResult). A one-slot destination (a TIA register)
+        /// takes only the low complement: the high store would land on
+        /// the neighbouring register.</summary>
+        private void EmitWideBitwiseNot(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, ReadOnlySpan<uint> operands, HashSet<int> consumed)
+        {
+            string destName = ResolveWideResult(inputSlab, instIdx, stringPool, consumed);
+            ushort destAddr = GetAddressForVariable(destName);
+
+            EmitLoadOperand(builder, stringPool, operands[0], high: false);
+            builder.Add((byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, 0);
+            builder.Add((byte)LlirInstructionKind.Store, InstructionFlag.None, 0, destAddr);
+
+            if (WidthOf(destName) != 2)
+                return;
+
+            EmitLoadOperand(builder, stringPool, operands[0], high: true);
+            builder.Add((byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, 0);
+            builder.Add((byte)LlirInstructionKind.Store, InstructionFlag.None, 0, (ushort)(destAddr + 1));
         }
 
         /// <summary>Fallback for single-operand forms (and Load): resolve
@@ -827,6 +922,74 @@ namespace GameVM.Compiler.Backend.Atari2600
 
             builder.Add((byte)LlirInstructionKind.Multiply, InstructionFlag.None, 0,
                 RightOperands(stringPool, operands, scratchM, scratchN));
+        }
+
+        /// <summary>
+        /// Wide Multiply sequence: one LLIR Multiply carrying the
+        /// WideResult flag. Its operands are the four source bytes as
+        /// (value, isAddress) pairs — left low, left high, right low,
+        /// right high, where a one-slot operand's high byte is
+        /// immediate 0, which is exact — then the destination low and
+        /// high addresses (256, no zero-page address, when the
+        /// destination is a one-slot TIA register and only the low
+        /// byte of the product is stored), then the six scratch
+        /// bytes the 16-bit shift-and-add routine uses (multiplicand
+        /// low/high, multiplier low/high, result low/high; the
+        /// narrow routine's scratch names plus their high bytes and
+        /// the result pair, in the internal-name map). The routine
+        /// copies both operands to scratch first, so a destination
+        /// aliasing an operand (`x := x * 2`) still reads the
+        /// original value, and accumulates the product in the result
+        /// scratch — a TIA destination is write-only and cannot be
+        /// read back — storing it to the destination (see
+        /// ResolveWideResult) once, after the loop.
+        /// </summary>
+        private void EmitWideMultiply(InstList inputSlab, int instIdx, InstListBuilder builder, StringPool stringPool, ReadOnlySpan<uint> operands, HashSet<int> consumed)
+        {
+            string destName = ResolveWideResult(inputSlab, instIdx, stringPool, consumed);
+            ushort destAddr = GetAddressForVariable(destName);
+            uint destHigh = WidthOf(destName) == 2 ? (uint)(destAddr + 1) : 256u;
+
+            ushort scratchM = GetAddressForScratch("__mul_m");
+            ushort scratchMHigh = GetAddressForScratch("__mul_m_hi");
+            ushort scratchN = GetAddressForScratch("__mul_n");
+            ushort scratchNHigh = GetAddressForScratch("__mul_n_hi");
+            ushort resultLow = GetAddressForScratch("__mul_result");
+            ushort resultHigh = GetAddressForScratch("__mul_result_hi");
+
+            (uint leftLow, uint leftLowIsAddress) = SourceByte(stringPool, operands[0], high: false);
+            (uint leftHigh, uint leftHighIsAddress) = SourceByte(stringPool, operands[0], high: true);
+            (uint rightLow, uint rightLowIsAddress) = SourceByte(stringPool, operands[1], high: false);
+            (uint rightHigh, uint rightHighIsAddress) = SourceByte(stringPool, operands[1], high: true);
+
+            builder.Add((byte)LlirInstructionKind.Multiply, InstructionFlag.WideResult, 0,
+                new uint[]
+                {
+                    leftLow, leftLowIsAddress, leftHigh, leftHighIsAddress,
+                    rightLow, rightLowIsAddress, rightHigh, rightHighIsAddress,
+                    destAddr, destHigh,
+                    scratchM, scratchMHigh, scratchN, scratchNHigh, resultLow, resultHigh,
+                });
+        }
+
+        /// <summary>One byte of a wide Multiply source operand, as a
+        /// (value, isAddress) pair: a variable contributes the address
+        /// of the slot holding that byte; a one-slot variable's high
+        /// contribution is immediate 0; a literal contributes the
+        /// matching byte as an immediate.</summary>
+        private (uint Value, uint IsAddress) SourceByte(StringPool stringPool, uint slot, bool high)
+        {
+            string text = stringPool.Resolve(slot);
+            if (IsName(text))
+            {
+                ushort addr = GetAddressForVariable(text);
+                if (high && WidthOf(text) == 1)
+                    return (0, 0);
+                return ((uint)(high ? addr + 1 : addr), 1);
+            }
+            if (TryParseNumeric(text, out uint numeric))
+                return (high ? (numeric >> 8) & 0xFF : numeric & 0xFF, 0);
+            return (0, 0);
         }
 
         /// <summary>
@@ -929,7 +1092,7 @@ namespace GameVM.Compiler.Backend.Atari2600
 
         /// <summary>
         /// Stores a value computed into the accumulator by the preceding
-        /// Add/Sub: STA zp. A two-slot temp's bytes are already in memory
+        /// narrow op: STA zp. A two-slot temp's bytes are already in memory
         /// — a wide Add/Sub stored both — so copy both bytes from the
         /// temp's slots instead. Either way the stores follow the
         /// TARGET's width: a narrow result stored into a two-slot target
@@ -1002,35 +1165,63 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// <summary>
         /// Whether a later MLIR instruction reads <paramref name="tempSlot"/>
         /// as an operand of an arithmetic/compare op (Add/Sub/Multiply/Cmp),
-        /// a bitwise op (BitwiseAnd/BitwiseOr/BitwiseNot), or a Call argument.
-        /// Such a read loads the temp from its zero-page address, so the temp
-        /// must be stored to memory when it is assigned. A temp consumed only
-        /// by the Assign that stores it into its real target reads the
-        /// accumulator directly and needs no store.
+        /// a bitwise op (BitwiseAnd/BitwiseOr/BitwiseNot), a Call argument,
+        /// or an Assign source. Such a read loads the temp from its
+        /// zero-page address, so the temp must be stored to memory when it
+        /// is assigned. The first Assign reading the temp is the forwarding
+        /// assignment into its real target, which reads the accumulator
+        /// directly and needs no store; it is skipped unless the caller
+        /// already stands on it (<paramref name="skipForwardingAssign"/>
+        /// false), in which case every later Assign read counts.
         /// </summary>
-        private static bool TempIsReadByLaterOperation(InstList inputSlab, int instIdx, uint tempSlot)
+        private static bool TempIsReadByLaterOperation(InstList inputSlab, int instIdx, uint tempSlot, bool skipForwardingAssign = true)
         {
+            bool forwardingSkipped = !skipForwardingAssign;
             for (int j = instIdx + 1; j < inputSlab.Count; j++)
             {
-                byte kind = inputSlab.GetKind(j);
-                if (kind != (byte)LlirInstructionKind.Add
-                    && kind != (byte)LlirInstructionKind.Sub
-                    && kind != (byte)LlirInstructionKind.Multiply
-                    && kind != (byte)LlirInstructionKind.BitwiseAnd
-                    && kind != (byte)LlirInstructionKind.BitwiseOr
-                    && kind != (byte)LlirInstructionKind.BitwiseNot
-                    && kind != (byte)LlirInstructionKind.Cmp
-                    && kind != (byte)MlirInstructionKind.Call)
-                    continue;
-                ReadOnlySpan<uint> operands = inputSlab.GetOperands(j);
-                for (int k = 0; k < operands.Length; k++)
+                if (AssignReadsTemp(inputSlab, j, tempSlot))
                 {
-                    if (operands[k] == tempSlot)
+                    if (forwardingSkipped)
                         return true;
+                    forwardingSkipped = true;
+                    continue;
                 }
+                if (OperationReadsTemp(inputSlab, j, tempSlot))
+                    return true;
             }
             return false;
         }
+
+        private static bool AssignReadsTemp(InstList inputSlab, int instIdx, uint tempSlot)
+        {
+            if (inputSlab.GetKind(instIdx) != (byte)MlirInstructionKind.Assign)
+                return false;
+            ReadOnlySpan<uint> assignOps = inputSlab.GetOperands(instIdx);
+            return assignOps.Length >= 2 && assignOps[1] == tempSlot;
+        }
+
+        private static bool OperationReadsTemp(InstList inputSlab, int instIdx, uint tempSlot)
+        {
+            if (!ReadsOperandsFromMemory(inputSlab.GetKind(instIdx)))
+                return false;
+            ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
+            for (int k = 0; k < operands.Length; k++)
+            {
+                if (operands[k] == tempSlot)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool ReadsOperandsFromMemory(byte kind) =>
+            kind == (byte)MlirInstructionKind.Add
+            || kind == (byte)MlirInstructionKind.Subtract
+            || kind == (byte)MlirInstructionKind.Multiply
+            || kind == (byte)MlirInstructionKind.BitwiseAnd
+            || kind == (byte)MlirInstructionKind.BitwiseOr
+            || kind == (byte)MlirInstructionKind.BitwiseNot
+            || kind == (byte)MlirInstructionKind.Compare
+            || kind == (byte)MlirInstructionKind.Call;
 
         private void ProcessBranch(InstList inputSlab, int instIdx, InstListBuilder builder)
         {
@@ -1070,13 +1261,14 @@ namespace GameVM.Compiler.Backend.Atari2600
         /// The polarity of the branch at <paramref name="instIdx"/>: whether
         /// it can fall through, and which marker precedes it. Conditionality
         /// is the Conditional flag the transformer sets at emit time; the
-        /// marker only selects the 6502 conditional: Transition means
-        /// the branch inverts (BEQ), Bcs means it branches on carry set.
+        /// marker only selects the 6502 conditional: BranchOnEqual
+        /// inverts the branch (BEQ), BranchOnGreaterOrEqual branches
+        /// on carry set (BCS).
         /// </summary>
         private static (bool IsConditional, bool Invert, bool CarrySet) BranchPolarity(InstList inputSlab, int instIdx)
         {
-            bool invert = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Transition;
-            bool carrySet = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)LlirInstructionKind.Bcs;
+            bool invert = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)MlirInstructionKind.BranchOnEqual;
+            bool carrySet = instIdx > 0 && inputSlab.GetKind(instIdx - 1) == (byte)MlirInstructionKind.BranchOnGreaterOrEqual;
             bool isConditional = ((InstructionFlag)inputSlab.GetFlags(instIdx)).HasFlag(InstructionFlag.Conditional);
             return (isConditional, invert, carrySet);
         }
@@ -1164,9 +1356,19 @@ namespace GameVM.Compiler.Backend.Atari2600
         ///    (named by the following Assign(tmp, 0)) takes the result
         ///    width. A Sub carrying WideResult is a unary minus and
         ///    takes width 2 regardless of operand width.
-        ///  - Multiply, BitwiseAnd/Or, BitwiseNot: 8-bit ops; their
-        ///    result temp stays width 1, and their operands gain no
-        ///    width evidence.
+        ///  - Multiply: width 2 unless the product provably fits in
+        ///    one byte from operand bounds — a wide operand's high
+        ///    byte contributes to the product, and two narrow operands
+        ///    can still multiply past 255 (200 * 2), so a one-slot
+        ///    result would silently drop the product's high byte.
+        ///  - BitwiseAnd: width 2 only when both operands can exceed
+        ///    255 (the result is bounded by either operand, so a mask
+        ///    to one byte keeps the narrow lowering exact).
+        ///    BitwiseOr: width 2 when either operand can exceed 255.
+        ///    BitwiseNot: the operand's width — a wide operand
+        ///    complements both bytes, a narrow one keeps the 8-bit
+        ///    complement. See ResultWidth, which the emit paths share
+        ///    so inference and lowering cannot disagree.
         /// Cmp, Load, Call, Return, Branch and friends carry no width
         /// evidence: a Cmp records nothing — the wide compare path reads
         /// a one-slot operand's high byte as immediate 0, so a variable
@@ -1200,15 +1402,16 @@ namespace GameVM.Compiler.Backend.Atari2600
                         case (byte)MlirInstructionKind.Assign:
                             changed |= InferAssignWidth(operands, stringPool);
                             break;
-                        case (byte)LlirInstructionKind.Add:
-                        case (byte)LlirInstructionKind.Sub:
+                        case (byte)MlirInstructionKind.Add:
+                        case (byte)MlirInstructionKind.Subtract:
                             changed |= InferArithmeticWidth(inputSlab, i, operands, stringPool);
                             break;
-                        case (byte)LlirInstructionKind.Multiply:
-                        case (byte)LlirInstructionKind.BitwiseAnd:
-                        case (byte)LlirInstructionKind.BitwiseOr:
-                        case (byte)LlirInstructionKind.BitwiseNot:
-                            changed |= InferResultTempWidth(inputSlab, i, 1, stringPool);
+                        case (byte)MlirInstructionKind.Multiply:
+                        case (byte)MlirInstructionKind.BitwiseAnd:
+                        case (byte)MlirInstructionKind.BitwiseOr:
+                        case (byte)MlirInstructionKind.BitwiseNot:
+                            changed |= InferResultTempWidth(inputSlab, i,
+                                ResultWidth(MapToLlirKind(kind, i), operands, stringPool), stringPool);
                             break;
                     }
                 }
@@ -1298,7 +1501,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         {
             (long leftMin, long leftMax) = OperandRange(operands[0], stringPool);
             (long rightMin, long rightMax) = OperandRange(operands[1], stringPool);
-            if (kind == (byte)LlirInstructionKind.Add)
+            if (kind == (byte)MlirInstructionKind.Add)
                 return leftMax + rightMax <= 255;
             return leftMin - rightMax >= 0 && leftMax - rightMin <= 255;
         }
@@ -1320,9 +1523,40 @@ namespace GameVM.Compiler.Backend.Atari2600
         }
 
         /// <summary>
+        /// Width of a Multiply/BitwiseAnd/BitwiseOr/BitwiseNot result:
+        /// 2 unless the result provably fits in one byte from operand
+        /// bounds (see OperandRange), mirroring the Add/Sub rule — a
+        /// result that cannot provably fit takes two slots, because
+        /// the narrow lowering would silently drop its high byte.
+        /// BitwiseNot is always a 16-bit complement: integer values
+        /// are 16-bit, so complementing a one-slot operand still
+        /// produces a high byte (not 12 is $FFF3, not $00F3), and
+        /// narrowing to slot width would make the result depend on
+        /// whether a later assignment widens the operand. Shared by
+        /// width inference and the emit paths so they cannot disagree.
+        /// </summary>
+        private int ResultWidth(byte llirKind, ReadOnlySpan<uint> operands, StringPool stringPool)
+        {
+            if (llirKind == (byte)LlirInstructionKind.BitwiseNot)
+                return 2;
+            if (operands.Length < 2)
+                return 1;
+
+            long leftMax = OperandRange(operands[0], stringPool).Max;
+            long rightMax = OperandRange(operands[1], stringPool).Max;
+            if (llirKind == (byte)LlirInstructionKind.Multiply)
+                return leftMax == 0 || rightMax == 0 || leftMax <= 255 / rightMax ? 1 : 2;
+            if (llirKind == (byte)LlirInstructionKind.BitwiseAnd)
+                return leftMax <= 255 || rightMax <= 255 ? 1 : 2;
+            return leftMax <= 255 && rightMax <= 255 ? 1 : 2;
+        }
+
+        /// <summary>
         /// Records the result temp of the op at <paramref name="instIdx"/>
-        /// (named by the following Assign(tmp, 0)) at
-        /// <paramref name="width"/>. Returns whether a width changed.
+        /// (named by the following Assign(tmp, 0), or by the direct
+        /// Assign(target, tmp) shape, which also records the target)
+        /// at <paramref name="width"/>. Returns whether a width
+        /// changed.
         /// </summary>
         private bool InferResultTempWidth(InstList inputSlab, int instIdx, int width, StringPool stringPool)
         {
@@ -1332,8 +1566,21 @@ namespace GameVM.Compiler.Backend.Atari2600
                 return false;
 
             ReadOnlySpan<uint> nextOps = inputSlab.GetOperands(nextIdx);
-            if (nextOps.Length < 2 || nextOps[1] != 0)
+            if (nextOps.Length < 2)
                 return false;
+
+            if (nextOps[1] != 0)
+            {
+                string directTempName = stringPool.Resolve(nextOps[1]);
+                if (!directTempName.StartsWith(TempPrefix, StringComparison.Ordinal))
+                    return false;
+                bool changed = RecordWidth(directTempName, width);
+                string targetName = stringPool.Resolve(nextOps[0]);
+                if (!string.IsNullOrEmpty(targetName)
+                    && !targetName.StartsWith(TempPrefix, StringComparison.Ordinal))
+                    changed |= RecordWidth(targetName, width);
+                return changed;
+            }
 
             string tempName = stringPool.Resolve(nextOps[0]);
             if (tempName.StartsWith(TempPrefix, StringComparison.Ordinal))

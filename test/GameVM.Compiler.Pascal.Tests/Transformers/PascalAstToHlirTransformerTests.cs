@@ -217,6 +217,28 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void NotOfLiteralFoldsToSixteenBitComplement()
+        {
+            // not N must fold to its 16-bit complement, matching the
+            // runtime lowering: not 300 is $FED3 (65235), not $D3,
+            // and not 12 is $FFF3 (65523), not $F3.
+            var cases = new (string Literal, string Expected)[]
+            {
+                ("300", "65235"),
+                ("12", "65523"),
+            };
+            using (Assert.EnterMultipleScope())
+            {
+                foreach (var (literal, expected) in cases)
+                {
+                    string actual = FoldUnaryMinusOfLiteral(literal, '!');
+                    Assert.That(actual, Is.EqualTo(expected),
+                        $"not {literal} must fold to its 16-bit complement {expected}");
+                }
+            }
+        }
+
+        [Test]
         public void Transform_SmallLiteralAssignment_FoldsUnchanged()
         {
             // Guard: widening values to 16 bits must not disturb small
@@ -226,7 +248,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
         /// <summary>Builds `x := -N;` for a literal N, lowers it, and
         /// returns the folded value as decimal text.</summary>
-        private static string FoldUnaryMinusOfLiteral(string literal)
+        private static string FoldUnaryMinusOfLiteral(string literal, char op = '-')
         {
             var pool = new StringPool();
             var builder = new AstBuilder();
@@ -235,7 +257,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             int target = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
             int literalNode = builder.Add((byte)PascalAstNodeKind.LiteralInt, 0, pool.Intern(literal));
-            int unary = builder.Add((byte)PascalAstNodeKind.UnaryOp, 0, (uint)'-', literalNode);
+            int unary = builder.Add((byte)PascalAstNodeKind.UnaryOp, 0, (uint)op, literalNode);
             int assign = builder.Add((byte)PascalAstNodeKind.Assignment, 0, 0, target, unary);
 
             int xId = builder.Add((byte)PascalAstNodeKind.Identifier, 0, xOffset);
