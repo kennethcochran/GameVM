@@ -304,7 +304,7 @@ public class MidToLowLevelTransformerTests
         uint tmpOffset = _stringPool.Intern("__tmp_0");
 
         var mlir = BuildMlirSlab(
-            ((byte)LlirInstructionKind.Add, new uint[] { xOffset, oneOffset }),
+            ((byte)MlirInstructionKind.Add, new uint[] { xOffset, oneOffset }),
             ((byte)MlirInstructionKind.Assign, new uint[] { tmpOffset, 0 }),
             ((byte)MlirInstructionKind.Assign, new uint[] { paramOffset, tmpOffset }),
             ((byte)MlirInstructionKind.Call, new uint[] { functionId }));
@@ -587,7 +587,7 @@ public class MidToLowLevelTransformerTests
 
         var builder = new InstListBuilder();
         // Sub(x, 1) - kind 201 (Sub)
-        builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.None, 0, xOffset, oneOffset);
+        builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.None, 0, xOffset, oneOffset);
         // Assign(__tmp_0, 0) - temp declaration (should be skipped)
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
         // Assign(x, __tmp_0) - store accumulator result into x
@@ -655,7 +655,7 @@ public class MidToLowLevelTransformerTests
         uint tmpOffset = _stringPool.Intern("__tmp_0");
 
         var builder = new InstListBuilder();
-        builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
+        builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
         var mlir = builder.Build();
@@ -717,7 +717,7 @@ public class MidToLowLevelTransformerTests
         uint tmpOffset = _stringPool.Intern("__tmp_0");
 
         var builder = new InstListBuilder();
-        builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.None, 0, xOffset, yOffset);
+        builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.None, 0, xOffset, yOffset);
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
         builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
         var mlir = builder.Build();
@@ -758,7 +758,7 @@ public class MidToLowLevelTransformerTests
         uint yOffset = _stringPool.Intern("y");
 
         var builder = new InstListBuilder();
-        builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, xOffset, yOffset);
+        builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 0, xOffset, yOffset);
         var mlir = builder.Build();
 
         var result = _transformer.TransformSlab(mlir, _stringPool);
@@ -795,7 +795,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, _stringPool.Intern("500"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -890,7 +890,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, _stringPool.Intern("500"));
-            builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.None, 0, xOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.None, 0, xOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, wOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1142,7 +1142,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, literalOffset);
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, literalOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, literalOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1209,7 +1209,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, literalOffset);
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, literalOffset, aOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, literalOffset, aOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1276,7 +1276,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("5"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1343,7 +1343,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("5"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("255"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("255"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1409,7 +1409,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("255"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, bOffset, _stringPool.Intern("1"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, bOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, bOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1480,7 +1480,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("0"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, bOffset, _stringPool.Intern("1"));
-            builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.None, 0, aOffset, bOffset);
+            builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.None, 0, aOffset, bOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1548,7 +1548,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("5"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("0"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("0"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1600,7 +1600,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("5"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("1"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("1"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1699,7 +1699,7 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, _stringPool.Intern("500"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, colubkOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1745,9 +1745,9 @@ public class MidToLowLevelTransformerTests
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, _stringPool.Intern("500"));
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, xOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmp0Offset, 0);
-            builder.Add((byte)LlirInstructionKind.Add, InstructionFlag.None, 0, tmp0Offset, _stringPool.Intern("1"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, tmp0Offset, _stringPool.Intern("1"));
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmp1Offset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmp1Offset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, colubkOffset, tmp0Offset);
@@ -1829,25 +1829,20 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
-        public void BitwiseNotOfWideVariable_ResultTempStaysOneSlot()
+        public void BitwiseNotOfWideVariable_ComplementsBothBytes()
         {
-            // x := 300; y := not x. The complement the backend computes
-            // is 8-bit: Load x's low byte, EOR #$FF, result in the
-            // accumulator (211 for 300's low byte 44). If the result
-            // temp inherits x's two-slot width, the final assignment
-            // takes the wide-temp path and loads two bytes from the
-            // temp's slots — which nothing ever wrote — instead of
-            // storing the accumulator, so y becomes 0. Like Multiply
-            // and BitwiseAnd/Or, the BitwiseNot result temp records
-            // width 1, and the assignment stores the accumulator
-            // straight to y's single slot.
+            // x := 300; y := not x. The complement is a 16-bit value
+            // (not 0x012C = 0xFED3): complementing only the low byte
+            // silently drops the high byte, the same miscompile the
+            // wide Add/Sub path exists to prevent. Both bytes are
+            // complemented and stored, low first, into y's two slots.
             uint xOffset = _stringPool.Intern("x");
             uint yOffset = _stringPool.Intern("y");
             uint tmpOffset = _stringPool.Intern("__tmp_0");
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, _stringPool.Intern("300"));
-            builder.Add((byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, 0, xOffset);
+            builder.Add((byte)MlirInstructionKind.BitwiseNot, InstructionFlag.None, 0, xOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, tmpOffset);
             var mlir = builder.Build();
@@ -1856,15 +1851,418 @@ public class MidToLowLevelTransformerTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result.Count, Is.EqualTo(5),
-                    "two Assigns for x := 300, Load + BitwiseNot, then a single accumulator Store");
+                Assert.That(result.Count, Is.EqualTo(8),
+                    "two Assigns for x := 300, then Load + BitwiseNot + Store per byte");
 
                 Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Load));
-                Assert.That(result.GetOperands(2)[0], Is.EqualTo(0x80u), "the complement loads x low from $80");
+                Assert.That(result.GetOperands(2)[0], Is.EqualTo(0x80u), "the low complement loads x low from $80");
                 Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.BitwiseNot));
                 Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Store));
-                Assert.That(result.GetOperands(4)[0], Is.EqualTo(0x82u),
-                    "the accumulator stores straight to y at $82 — no loads from an unwritten temp");
+                Assert.That(result.GetOperands(4)[0], Is.EqualTo(0x82u), "the low complement stores to y low at $82");
+
+                Assert.That(result.GetKind(5), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(5)[0], Is.EqualTo(0x81u), "the high complement loads x high from $81");
+                Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.BitwiseNot));
+                Assert.That(result.GetKind(7), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(7)[0], Is.EqualTo(0x83u), "the high complement stores to y high at $83");
+            }
+        }
+
+        [Test]
+        public void WideResultTemp_LaterAssignReadsIt_KeepsTempSlots()
+        {
+            // a := 300; b := 2; x := a * b; y := __tmp_0 (hand-built
+            // MLIR, direct shape). The second Assign reads the wide
+            // result temp, so the product must live in the temp's own
+            // slots; storing straight into x leaves y copying
+            // unwritten temp slots.
+            uint aOffset = _stringPool.Intern("a");
+            uint bOffset = _stringPool.Intern("b");
+            uint xOffset = _stringPool.Intern("x");
+            uint yOffset = _stringPool.Intern("y");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, bOffset, _stringPool.Intern("2"));
+            builder.Add((byte)MlirInstructionKind.Multiply, InstructionFlag.None, 0, aOffset, bOffset);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            // a (2) + b (1) + wide Multiply (1) + copy to x (4) +
+            // copy to y (4).
+            Assert.That(result.Count, Is.EqualTo(12),
+                "the product stays in the temp and both Assigns copy both bytes");
+        }
+
+        [Test]
+        public void DirectAddResult_InferredWide_EmitsWideAdd()
+        {
+            // a := 6; Add(a, 1); Assign(z, __tmp_0) — direct shape, no
+            // Assign(tmp, 0) marker. Inference marks the result temp
+            // wide (a can hold 255, so the sum can carry), so emission
+            // must take the wide path too; the narrow path leaves z's
+            // high slot copying an unwritten temp slot.
+            uint aOffset = _stringPool.Intern("a");
+            uint zOffset = _stringPool.Intern("z");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("6"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("1"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            // Assign a, then Load/Add/Store per byte into z.
+            Assert.That(result.Count, Is.EqualTo(7),
+                "the direct-form result temp's inferred width drives wide emission");
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.Store),
+                "the high byte of the sum is stored, not dropped");
+            bool carryInAdd = false;
+            for (int i = 0; i < result.Count; i++)
+                carryInAdd |= result.GetKind(i) == (byte)LlirInstructionKind.Add
+                    && ((InstructionFlag)result.GetFlags(i)).HasFlag(InstructionFlag.CarryIn);
+            Assert.That(carryInAdd, Is.True,
+                "the high pair consumes the low pair's carry");
+        }
+
+        [Test]
+        public void DirectAddResult_ProvablyFitsInByte_StaysNarrow()
+        {
+            // a := 6; Add(a, 0); Assign(z, __tmp_0). The sum provably
+            // fits in one byte, so the narrow lowering is exact.
+            uint aOffset = _stringPool.Intern("a");
+            uint zOffset = _stringPool.Intern("z");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("6"));
+            builder.Add((byte)MlirInstructionKind.Add, InstructionFlag.None, 0, aOffset, _stringPool.Intern("0"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, zOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            Assert.That(result.Count, Is.EqualTo(4),
+                "Assign a, Load a, Add 0, Store z — one slot throughout");
+        }
+
+        [Test]
+        public void BitwiseNotOfNarrowVariable_ComplementsFullIntegerWidth()
+        {
+            // a := 12; y := not a. Integer values are 16-bit, so the
+            // complement is $FFF3, not $00F3: narrowing to the
+            // operand's slot width makes the result depend on whether
+            // some later assignment widens a for the whole slab.
+            uint aOffset = _stringPool.Intern("a");
+            uint yOffset = _stringPool.Intern("y");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("12"));
+            builder.Add((byte)MlirInstructionKind.BitwiseNot, InstructionFlag.None, 0, aOffset);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, yOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            // Assign a, then Load + BitwiseNot + Store per byte into
+            // y's two slots (a's missing high byte complements 0).
+            Assert.That(result.Count, Is.EqualTo(7),
+                "both bytes of the complement are stored");
+            Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.Store),
+                "the high complement byte is stored, not left zero");
+        }
+
+        [Test]
+        public void WideMultiply_WideOperand_EmitsSixteenBitMultiplyStoringBothBytes()
+        {
+            // a := 300; b := 2; x := a * b. The product is 600, which
+            // needs both bytes: an 8-bit multiply of the low bytes
+            // (44 * 2) yields 88 and silently drops a's high byte.
+            // The lowering is one wide LLIR Multiply (WideResult)
+            // carrying both operand bytes, the two-slot destination,
+            // and the six shift-and-add scratch bytes (multiplicand,
+            // multiplier, and result pairs).
+            uint aOffset = _stringPool.Intern("a");
+            uint bOffset = _stringPool.Intern("b");
+            uint xOffset = _stringPool.Intern("x");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, bOffset, _stringPool.Intern("2"));
+            builder.Add((byte)MlirInstructionKind.Multiply, InstructionFlag.None, 0, aOffset, bOffset);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                // a low/high Assigns, b Assign, then the wide Multiply
+                // stores straight into x ($83/$84); both result Assigns
+                // are consumed, as on the wide Add path.
+                Assert.That(result.Count, Is.EqualTo(4));
+                Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Multiply));
+                Assert.That((InstructionFlag)result.GetFlags(3), Is.EqualTo(InstructionFlag.WideResult),
+                    "the wide multiply carries WideResult so code generation emits the 16-bit routine");
+                ReadOnlySpan<uint> ops = result.GetOperands(3);
+                Assert.That(ops.Length, Is.EqualTo(16),
+                    "four source bytes as (value, isAddress) pairs, destination low/high, six scratch bytes");
+                Assert.That(ops[0], Is.EqualTo(0x80u), "left low byte is a low at $80");
+                Assert.That(ops[1], Is.EqualTo(1u), "left low byte is an address");
+                Assert.That(ops[2], Is.EqualTo(0x81u), "left high byte is a high at $81");
+                Assert.That(ops[3], Is.EqualTo(1u), "left high byte is an address");
+                Assert.That(ops[4], Is.EqualTo(0x82u), "right low byte is b at $82");
+                Assert.That(ops[5], Is.EqualTo(1u), "right low byte is an address");
+                Assert.That(ops[6], Is.Zero, "b has no high byte; its high contribution is immediate 0");
+                Assert.That(ops[7], Is.Zero, "right high byte is an immediate");
+                Assert.That(ops[8], Is.EqualTo(0x83u), "the product low byte stores to x low at $83");
+                Assert.That(ops[9], Is.EqualTo(0x84u), "the product high byte stores to x high at $84");
+                Assert.That(ops[10], Is.EqualTo(0x85u), "multiplicand scratch low at $85");
+                Assert.That(ops[11], Is.EqualTo(0x86u), "multiplicand scratch high at $86");
+                Assert.That(ops[12], Is.EqualTo(0x87u), "multiplier scratch low at $87");
+                Assert.That(ops[13], Is.EqualTo(0x88u), "multiplier scratch high at $88");
+                Assert.That(ops[14], Is.EqualTo(0x89u), "result scratch low at $89");
+                Assert.That(ops[15], Is.EqualTo(0x8Au), "result scratch high at $8A");
+            }
+        }
+
+        [Test]
+        public void Multiply_ProductProvablyFitsInByte_StaysNarrow()
+        {
+            // a := 200; x := a * 1. The product cannot exceed 255, so
+            // the established 8-bit multiply is exact and x keeps one
+            // slot; widening is earned by evidence, not assumed.
+            uint aOffset = _stringPool.Intern("a");
+            uint xOffset = _stringPool.Intern("x");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("200"));
+            builder.Add((byte)MlirInstructionKind.Multiply, InstructionFlag.None, 0, aOffset, _stringPool.Intern("1"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.EqualTo(4),
+                    "Assign a, Load a, narrow Multiply, Store x");
+                Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Multiply));
+                Assert.That((InstructionFlag)result.GetFlags(2), Is.EqualTo(InstructionFlag.None),
+                    "a provably byte-sized product keeps the narrow multiply");
+                Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(3)[0], Is.EqualTo(0x83u),
+                    "x keeps one slot at $83, after a at $80 and the multiply scratch at $81/$82");
+            }
+        }
+
+        [Test]
+        public void WideBitwiseAnd_WideOperands_AndsBothBytes()
+        {
+            // a := 300 (0x012C); b := 500 (0x01F4); x := a and b is
+            // 0x0124 = 292. ANDing only the low bytes yields 0x24 and
+            // drops the high byte both operands carry.
+            uint aOffset = _stringPool.Intern("a");
+            uint bOffset = _stringPool.Intern("b");
+            uint xOffset = _stringPool.Intern("x");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, bOffset, _stringPool.Intern("500"));
+            builder.Add((byte)MlirInstructionKind.BitwiseAnd, InstructionFlag.None, 0, aOffset, bOffset);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                // Four Assigns for a/b, then Load + And + Store per byte
+                // into x at $84/$85.
+                Assert.That(result.Count, Is.EqualTo(10));
+                Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(4)[0], Is.EqualTo(0x80u), "low AND loads a low from $80");
+                Assert.That(result.GetKind(5), Is.EqualTo((byte)LlirInstructionKind.BitwiseAnd));
+                Assert.That(result.GetOperands(5)[0], Is.EqualTo(0x82u), "low AND takes b low from $82");
+                Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(6)[0], Is.EqualTo(0x84u), "low AND stores to x low at $84");
+                Assert.That(result.GetKind(7), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(7)[0], Is.EqualTo(0x81u), "high AND loads a high from $81");
+                Assert.That(result.GetKind(8), Is.EqualTo((byte)LlirInstructionKind.BitwiseAnd));
+                Assert.That(result.GetOperands(8)[0], Is.EqualTo(0x83u), "high AND takes b high from $83");
+                Assert.That(result.GetKind(9), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(9)[0], Is.EqualTo(0x85u), "high AND stores to x high at $85");
+            }
+        }
+
+        [Test]
+        public void WideBitwiseOr_WideOperand_OrsBothBytes()
+        {
+            // a := 300 (0x012C); x := a or 16 is 0x013C = 316. ORing
+            // only the low byte yields 0x3C and drops a's high byte.
+            uint aOffset = _stringPool.Intern("a");
+            uint xOffset = _stringPool.Intern("x");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.BitwiseOr, InstructionFlag.None, 0, aOffset, _stringPool.Intern("16"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                // Two Assigns for a, then Load + Or + Store per byte
+                // into x at $82/$83; the literal's high byte is
+                // immediate 0, which is exact.
+                Assert.That(result.Count, Is.EqualTo(8));
+                Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(2)[0], Is.EqualTo(0x80u), "low OR loads a low from $80");
+                Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.BitwiseOr));
+                Assert.That(result.GetOperands(3)[0], Is.EqualTo(16u), "low OR takes immediate 16");
+                Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(4)[0], Is.EqualTo(0x82u), "low OR stores to x low at $82");
+                Assert.That(result.GetKind(5), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(5)[0], Is.EqualTo(0x81u), "high OR loads a high from $81");
+                Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.BitwiseOr));
+                Assert.That(result.GetOperands(6)[0], Is.Zero, "high OR takes immediate 0");
+                Assert.That(result.GetKind(7), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(7)[0], Is.EqualTo(0x83u), "high OR stores to x high at $83");
+            }
+        }
+
+        [Test]
+        public void BitwiseAnd_WideOperandMaskedToByte_StaysNarrow()
+        {
+            // a := 300; x := a and 15. The mask bounds the result to
+            // 0..15, so the narrow AND of the low byte is exact and x
+            // keeps one slot.
+            uint aOffset = _stringPool.Intern("a");
+            uint xOffset = _stringPool.Intern("x");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.BitwiseAnd, InstructionFlag.None, 0, aOffset, _stringPool.Intern("15"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.EqualTo(5),
+                    "two Assigns for a := 300, Load + And, then a single accumulator Store");
+                Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.BitwiseAnd));
+                Assert.That(result.GetOperands(3)[0], Is.EqualTo(15u), "the AND takes immediate 15");
+                Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(4)[0], Is.EqualTo(0x82u), "x keeps one slot at $82");
+            }
+        }
+
+        [Test]
+        public void Multiply_WideOperandByZero_StaysNarrow()
+        {
+            // a := 300; x := a * 0. The product is provably 0, so the
+            // narrow multiply of the low byte is exact.
+            uint aOffset = _stringPool.Intern("a");
+            uint xOffset = _stringPool.Intern("x");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.Multiply, InstructionFlag.None, 0, aOffset, _stringPool.Intern("0"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.EqualTo(5),
+                    "two Assigns for a := 300, Load + narrow Multiply, then a single accumulator Store");
+                Assert.That((InstructionFlag)result.GetFlags(3), Is.EqualTo(InstructionFlag.None));
+                Assert.That(result.GetOperands(4)[0], Is.EqualTo(0x84u),
+                    "x keeps one slot at $84, after a at $80/$81 and the multiply scratch at $82/$83");
+            }
+        }
+
+        [Test]
+        public void WideMultiply_LiteralOperands_CarriesBothBytesAsImmediates()
+        {
+            // x := 300 * 2 with both operands literal: the wide
+            // multiply's source bytes are immediates (300 = 44 + 1*256).
+            uint xOffset = _stringPool.Intern("x");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Multiply, InstructionFlag.None, 0,
+                _stringPool.Intern("300"), _stringPool.Intern("2"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.EqualTo(1), "the wide multiply stores straight into x");
+                ReadOnlySpan<uint> ops = result.GetOperands(0);
+                Assert.That(ops[0], Is.EqualTo(44u), "left low byte immediate is 44");
+                Assert.That(ops[1], Is.Zero, "left low byte is an immediate");
+                Assert.That(ops[2], Is.EqualTo(1u), "left high byte immediate is 1");
+                Assert.That(ops[3], Is.Zero, "left high byte is an immediate");
+                Assert.That(ops[4], Is.EqualTo(2u), "right low byte immediate is 2");
+                Assert.That(ops[6], Is.Zero, "right high byte immediate is 0");
+                Assert.That(ops[9], Is.EqualTo(ops[8] + 1), "x takes two slots");
+            }
+        }
+
+        [Test]
+        public void WideMultiply_DestinationAliasesOperand_StoresBackIntoOperandSlots()
+        {
+            // a := 300; a := a * 2. The destination is the operand's own
+            // slots; the routine copies the operand to scratch before
+            // zeroing the destination, so the original value survives.
+            uint aOffset = _stringPool.Intern("a");
+            uint tmpOffset = _stringPool.Intern("__tmp_0");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, _stringPool.Intern("300"));
+            builder.Add((byte)MlirInstructionKind.Multiply, InstructionFlag.None, 0, aOffset, _stringPool.Intern("2"));
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, aOffset, tmpOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.EqualTo(3), "two Assigns for a := 300, then the wide multiply");
+                ReadOnlySpan<uint> ops = result.GetOperands(2);
+                Assert.That(ops[0], Is.EqualTo(0x80u), "the left operand reads a low from $80");
+                Assert.That(ops[2], Is.EqualTo(0x81u), "the left operand reads a high from $81");
+                Assert.That(ops[8], Is.EqualTo(0x80u), "the product low byte stores back to a low at $80");
+                Assert.That(ops[9], Is.EqualTo(0x81u), "the product high byte stores back to a high at $81");
             }
         }
 
@@ -1933,8 +2331,8 @@ public class MidToLowLevelTransformerTests
             uint endOff = pool.Intern("L_end");
 
             var builder = new InstListBuilder();
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 0, xOff, zeroOff);
-            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 0);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 0, xOff, zeroOff);
+            builder.Add((byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None, 0);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 2, 2u);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOff);
             var mlir = builder.Build();
@@ -1990,7 +2388,7 @@ public class MidToLowLevelTransformerTests
             uint tmpOffset = _stringPool.Intern("__tmp_0");
 
             var mlir = BuildMlirSlab(
-                ((byte)LlirInstructionKind.Sub, new uint[] { zeroOffset, yOffset }),
+                ((byte)MlirInstructionKind.Subtract, new uint[] { zeroOffset, yOffset }),
                 ((byte)MlirInstructionKind.Assign, new uint[] { tmpOffset, 0 }),
                 ((byte)MlirInstructionKind.Assign, new uint[] { xOffset, tmpOffset }));
 
@@ -2049,7 +2447,7 @@ public class MidToLowLevelTransformerTests
             uint tmpOffset = _stringPool.Intern("__tmp_0");
 
             var builder = new InstListBuilder();
-            builder.Add((byte)LlirInstructionKind.Sub, InstructionFlag.WideResult, 0, zeroOffset, yOffset);
+            builder.Add((byte)MlirInstructionKind.Subtract, InstructionFlag.WideResult, 0, zeroOffset, yOffset);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, tmpOffset, 0);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, xOffset, tmpOffset);
             var mlir = builder.Build();
@@ -2112,7 +2510,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, zeroOffset);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, zeroOffset);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
@@ -2170,7 +2568,7 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, selectorOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, labelOffset);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, labelOffset);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, skipOffset);
@@ -2225,8 +2623,8 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, oneOffset);
-            builder.Add((byte)LlirInstructionKind.Bcs, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, oneOffset);
+            builder.Add((byte)MlirInstructionKind.BranchOnGreaterOrEqual, InstructionFlag.None, 1);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
@@ -2288,8 +2686,8 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, zeroOffset);
-            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, zeroOffset);
+            builder.Add((byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None, 1);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
@@ -2352,8 +2750,8 @@ public class MidToLowLevelTransformerTests
 
             var builder = new InstListBuilder();
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
-            builder.Add((byte)LlirInstructionKind.Cmp, InstructionFlag.None, 1, xOffset, zeroOffset);
-            builder.Add((byte)LlirInstructionKind.Transition, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, zeroOffset);
+            builder.Add((byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None, 1);
             builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, 1, 2u);
             builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
             builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
@@ -2381,6 +2779,64 @@ public class MidToLowLevelTransformerTests
                 Assert.That(result.GetKind(12), Is.EqualTo((byte)LlirInstructionKind.Label));
                 Assert.That(result.GetOperands(12)[0], Is.EqualTo(inputLabelOffset),
                     "The input label is preserved with its own offset");
+            }
+        }
+
+        [TestCase("none")]
+        [TestCase("equal")]
+        [TestCase("greaterOrEqual")]
+        public void Transform_WideCompareFollowedByUnconditionalBranch_EmitsJump(string marker)
+        {
+            // Regression: a wide Compare followed by a Branch WITHOUT the
+            // Conditional flag is an unconditional jump whose target is
+            // reached regardless of the compared bytes — the compare
+            // result has no consumer. The wide-compare lowering must not
+            // claim that Branch as its conditional branch group: with
+            // both bytes equal (x = 256 compared against 256) its
+            // branch-when-differ pairs would fall through into the
+            // Assign(y, 1) the jump was meant to skip. A polarity marker
+            // between the Compare and the Branch selects only which
+            // conditional a Conditional branch would use; it does not
+            // make an unflagged Branch conditional.
+            // MLIR: Assign(x, 256); Cmp(x, 256); [marker]; Branch(L_end)
+            //       unconditional; Assign(y, 1); Label(L_end).
+            uint xOffset = _stringPool.Intern("x");
+            uint wideOffset = _stringPool.Intern("256");
+            uint yOffset = _stringPool.Intern("y");
+            uint oneOffset = _stringPool.Intern("1");
+            uint endOffset = _stringPool.Intern("L_end");
+
+            var builder = new InstListBuilder();
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 1, xOffset, wideOffset);
+            builder.Add((byte)MlirInstructionKind.Compare, InstructionFlag.None, 1, xOffset, wideOffset);
+            if (marker == "equal")
+                builder.Add((byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None, 1);
+            else if (marker == "greaterOrEqual")
+                builder.Add((byte)MlirInstructionKind.BranchOnGreaterOrEqual, InstructionFlag.None, 1);
+            builder.Add((byte)MlirInstructionKind.Branch, InstructionFlag.None, 1, 2u);
+            builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 2, yOffset, oneOffset);
+            builder.Add((byte)MlirInstructionKind.Label, InstructionFlag.None, 2, endOffset);
+            var mlir = builder.Build();
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            var kinds = new List<byte>();
+            for (int i = 0; i < result.Count; i++)
+                kinds.Add(result.GetKind(i));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(kinds, Does.Not.Contain((byte)LlirInstructionKind.Branch),
+                    "No conditional branch may decide whether the unconditional jump is taken");
+                Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Jump),
+                    "The unflagged Branch lowers to an unconditional Jump");
+                Assert.That(result.GetOperands(4)[0], Is.EqualTo(endOffset),
+                    "The Jump targets L_end, skipping the fall-through Assign");
+                Assert.That(result.GetKind(5), Is.EqualTo((byte)LlirInstructionKind.Assign),
+                    "The skipped Assign stays after the Jump");
+                Assert.That(result.GetKind(6), Is.EqualTo((byte)LlirInstructionKind.Label));
+                Assert.That(result.GetOperands(6)[0], Is.EqualTo(endOffset));
+                Assert.That(result.Count, Is.EqualTo(7));
             }
         }
 
@@ -2439,7 +2895,7 @@ public class MidToLowLevelTransformerTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
-                Assert.That(ex.Message, Does.Contain("0x08"));
+                Assert.That(ex.Message, Does.Contain($"0x{(byte)MlirInstructionKind.Variable:X2}"));
                 Assert.That(ex.Context["SlabIndex"], Is.Zero);
             }
         }
@@ -2499,11 +2955,11 @@ public class MidToLowLevelTransformerTests
         {
             // MLIR for x := (a * b) * c, as the HLIR lowering emits it: the
             // inner product is assigned to __tmp_0, then the outer multiply
-            // reads it. The inner product lives in the accumulator after the
-            // first Multiply, so the Assign to __tmp_0 must store it to
-            // memory before the outer multiply loads it — otherwise the load
-            // reads an unwritten address (zero after the reset clear) and
-            // the product comes out 0 instead of 42.
+            // reads it. Neither product provably fits in one byte, so both
+            // multiplies are wide: the inner stores both product bytes
+            // into __tmp_0's slots, and the outer reads both bytes back —
+            // otherwise it would multiply a stale or truncated inner
+            // product.
             uint aOffset = _stringPool.Intern("a");
             uint bOffset = _stringPool.Intern("b");
             uint cOffset = _stringPool.Intern("c");
@@ -2519,24 +2975,25 @@ public class MidToLowLevelTransformerTests
                 ((byte)MlirInstructionKind.Assign, new uint[] { xOffset, tmp1Offset }));
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
-            // Load a, Multiply b, Store __tmp_0, Load __tmp_0, Multiply c,
-            // Store x. The second temp is consumed directly from the
-            // accumulator by the final Store, so it needs no materializing
-            // store of its own.
+            // Two wide Multiplies and nothing else: each stores straight
+            // into its destination, consuming the result Assigns.
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result.Count, Is.EqualTo(6));
-                Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.Count, Is.EqualTo(2));
+                Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Multiply));
+                Assert.That((InstructionFlag)result.GetFlags(0), Is.EqualTo(InstructionFlag.WideResult));
                 Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Multiply));
-                Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
-                Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Load));
-                Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Multiply));
-                Assert.That(result.GetKind(5), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That((InstructionFlag)result.GetFlags(1), Is.EqualTo(InstructionFlag.WideResult));
 
-                uint tmp0Addr = result.GetOperands(2)[0];
-                Assert.That(tmp0Addr, Is.GreaterThanOrEqualTo(0x80u), "__tmp_0 must have a zero-page address");
-                Assert.That(result.GetOperands(3)[0], Is.EqualTo(tmp0Addr),
-                    "the outer multiply must load the inner product from the address the materializing store wrote");
+                ReadOnlySpan<uint> innerOps = result.GetOperands(0);
+                ReadOnlySpan<uint> outerOps = result.GetOperands(1);
+                Assert.That(innerOps[8], Is.GreaterThanOrEqualTo(0x80u), "__tmp_0 must have a zero-page address");
+                Assert.That(innerOps[9], Is.EqualTo(innerOps[8] + 1),
+                    "the inner product's high byte stores in the slot after its low byte");
+                Assert.That(outerOps[0], Is.EqualTo(innerOps[8]),
+                    "the outer multiply must read the inner product low byte from the slot the inner multiply wrote");
+                Assert.That(outerOps[2], Is.EqualTo(innerOps[9]),
+                    "the outer multiply must read the inner product high byte from the slot the inner multiply wrote");
             }
         }
 
@@ -2548,6 +3005,9 @@ public class MidToLowLevelTransformerTests
             // writes the left operand into the scratch, so sharing it
             // would overwrite the user's variable and square the product
             // (the right-operand load would read the left operand back).
+            // The product cannot provably fit in one byte, so this is the
+            // wide multiply, whose six scratch bytes must all stay clear
+            // of the user's variable.
             uint mulMOffset = _stringPool.Intern("__mul_m");
             uint aOffset = _stringPool.Intern("a");
             uint xOffset = _stringPool.Intern("x");
@@ -2562,32 +3022,32 @@ public class MidToLowLevelTransformerTests
                 ((byte)MlirInstructionKind.Assign, new uint[] { xOffset, tmp0Offset }));
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
-            // Assign __mul_m, Assign a, Load a, Multiply, Store x.
+            // Assign __mul_m, Assign a, wide Multiply storing into x.
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result.Count, Is.EqualTo(5));
-                Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Multiply));
+                Assert.That(result.Count, Is.EqualTo(3));
+                Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Multiply));
+                Assert.That((InstructionFlag)result.GetFlags(2), Is.EqualTo(InstructionFlag.WideResult));
                 uint userMulMAddr = result.GetOperands(0)[0];
-                ReadOnlySpan<uint> multiplyOps = result.GetOperands(3);
-                Assert.That(multiplyOps.Length, Is.EqualTo(4));
-                Assert.That(multiplyOps[0], Is.EqualTo(userMulMAddr),
-                    "the multiply must read the user's __mul_m variable");
-                Assert.That(multiplyOps[2], Is.Not.EqualTo(userMulMAddr),
-                    "scratch __mul_m must not share the user's __mul_m address");
-                Assert.That(multiplyOps[3], Is.Not.EqualTo(userMulMAddr),
-                    "scratch __mul_n must not share the user's __mul_m address");
+                ReadOnlySpan<uint> multiplyOps = result.GetOperands(2);
+                Assert.That(multiplyOps.Length, Is.EqualTo(16));
+                Assert.That(multiplyOps[4], Is.EqualTo(userMulMAddr),
+                    "the multiply must read the user's __mul_m variable as its right operand");
+                for (int scratch = 10; scratch < 16; scratch++)
+                    Assert.That(multiplyOps[scratch], Is.Not.EqualTo(userMulMAddr),
+                        "no multiply scratch byte may share the user's __mul_m address");
             }
         }
 
         [Test]
         public void Transform_MultiplyAfter125Variables_ThrowsZeroPageExhausted()
         {
-            // 125 variables fill $80-$FC; the multiply scratch would need
-            // $FD and $FE, but $FE-$FF are reserved for the 6502 stack
-            // (the outermost JSR return address lives there — zero page
-            // and stack share the 2600's 128 bytes of RAM). Fail loudly
-            // instead of letting the shift-and-add routine overwrite the
-            // return address.
+            // 125 variables fill $80-$FC; the wide multiply's result
+            // temp would need $FD and $FE, but $FE-$FF are reserved for
+            // the 6502 stack (the outermost JSR return address lives
+            // there — zero page and stack share the 2600's 128 bytes of
+            // RAM). Fail loudly instead of letting the product overwrite
+            // the return address.
             var builder = new InstListBuilder();
             uint value = _stringPool.Intern("1");
             for (int v = 0; v < 125; v++)
@@ -2604,20 +3064,21 @@ public class MidToLowLevelTransformerTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.ZeroPageExhausted));
-                Assert.That(ex.Message, Does.Contain("__mul_n"),
-                    "125 variables leave $FD for __mul_m; __mul_n is the allocation that hits the reserved $FE");
+                Assert.That(ex.Message, Does.Contain("__tmp_wide_0"),
+                    "125 variables leave $FD for the result temp's low byte; its high byte hits the reserved $FE");
             }
         }
 
         [Test]
-        public void Transform_MultiplyAfter124Variables_SucceedsWithScratchBelowStack()
+        public void Transform_MultiplyAfter118Variables_SucceedsWithScratchBelowStack()
         {
-            // Boundary: 124 variables fill $80-$FB, so the scratch lands
-            // at $FC/$FD — the highest addresses below the reserved
-            // $FE-$FF stack bytes. This must still compile.
+            // Boundary: 118 variables fill $80-$F5, so the wide
+            // multiply's result temp lands at $F6/$F7 and its six
+            // scratch bytes at $F8-$FD — the highest addresses below
+            // the reserved $FE-$FF stack bytes. This must still compile.
             var builder = new InstListBuilder();
             uint value = _stringPool.Intern("1");
-            for (int v = 0; v < 124; v++)
+            for (int v = 0; v < 118; v++)
             {
                 uint target = _stringPool.Intern("var" + v);
                 builder.Add((byte)MlirInstructionKind.Assign, InstructionFlag.None, 0, target, value);
@@ -2629,14 +3090,21 @@ public class MidToLowLevelTransformerTests
 
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
-            // 124 Assigns, then Load var0, then Multiply.
+            // 118 Assigns, then the wide Multiply.
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result.Count, Is.EqualTo(126));
-                Assert.That(result.GetKind(125), Is.EqualTo((byte)LlirInstructionKind.Multiply));
-                ReadOnlySpan<uint> multiplyOps = result.GetOperands(125);
-                Assert.That(multiplyOps[2], Is.EqualTo(0xFCu), "scratch __mul_m must land at $FC");
-                Assert.That(multiplyOps[3], Is.EqualTo(0xFDu), "scratch __mul_n must land at $FD");
+                Assert.That(result.Count, Is.EqualTo(119));
+                Assert.That(result.GetKind(118), Is.EqualTo((byte)LlirInstructionKind.Multiply));
+                Assert.That((InstructionFlag)result.GetFlags(118), Is.EqualTo(InstructionFlag.WideResult));
+                ReadOnlySpan<uint> multiplyOps = result.GetOperands(118);
+                Assert.That(multiplyOps[8], Is.EqualTo(0xF6u), "result temp low byte at $F6");
+                Assert.That(multiplyOps[9], Is.EqualTo(0xF7u), "result temp high byte at $F7");
+                Assert.That(multiplyOps[10], Is.EqualTo(0xF8u), "scratch __mul_m must land at $F8");
+                Assert.That(multiplyOps[11], Is.EqualTo(0xF9u), "scratch __mul_m_hi must land at $F9");
+                Assert.That(multiplyOps[12], Is.EqualTo(0xFAu), "scratch __mul_n must land at $FA");
+                Assert.That(multiplyOps[13], Is.EqualTo(0xFBu), "scratch __mul_n_hi must land at $FB");
+                Assert.That(multiplyOps[14], Is.EqualTo(0xFCu), "scratch __mul_result must land at $FC");
+                Assert.That(multiplyOps[15], Is.EqualTo(0xFDu), "scratch __mul_result_hi must land at $FD");
             }
         }
 

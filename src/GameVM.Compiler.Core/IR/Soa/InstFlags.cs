@@ -37,13 +37,17 @@ public enum InstructionFlag : ushort
     CalleeReturn = 1 << 2,
 
     /// <summary>
-    /// On an Add/Sub instruction: the result is a 16-bit value even when
-    /// both operands are narrow. Set only by the unary-minus lowering,
-    /// whose contract is that negation produces a 16-bit result
-    /// regardless of the operand's width (matching the constant fold,
-    /// where -5 is 65531). Width inference and the wide lowering honor
-    /// it; a source-written binary Add/Sub never carries it, so general
-    /// Add/Sub width inference is unchanged.
+    /// The result is a 16-bit value even when both operands are
+    /// narrow. On an MLIR Subtract it is set only by the unary-minus
+    /// lowering, whose contract is that negation produces a 16-bit
+    /// result regardless of the operand's width (matching the
+    /// constant fold, where -5 is 65531); width inference and the
+    /// wide lowering honor it, and a source-written binary Add/Sub
+    /// never carries it, so general Add/Sub width inference is
+    /// unchanged. On an LLIR Multiply it selects the 16-bit
+    /// shift-and-add form (see LlirInstructionKind.Multiply), set by
+    /// the backend lowering when the product cannot provably fit in
+    /// one byte.
     /// </summary>
     WideResult = 1 << 4,
 
