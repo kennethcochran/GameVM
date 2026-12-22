@@ -249,7 +249,7 @@ public class HlirTreeToMlirTransformerTests
         var result = _transformer.Transform(tree);
 
         Assert.That(result.Count, Is.EqualTo(1));
-        Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Nop));
+        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Nop));
     }
 
     [Test]
@@ -281,7 +281,7 @@ public class HlirTreeToMlirTransformerTests
     {
         // HLIR -> MLIR seam: x := x - 1 lowers to the temp sequence
         //   Sub(x, 1); Assign(__tmp_0, 0); Assign(x, __tmp_0)
-        // The '-' operator must map to LlirInstructionKind.Sub (ticket 02 criterion 4).
+        // The '-' operator must map to MlirInstructionKind.Subtract (ticket 02 criterion 4).
         uint xOffset = _pool.Intern("x");
         uint oneOffset = _pool.Intern("1");
         var builder = new HlirBuilder();
@@ -298,8 +298,8 @@ public class HlirTreeToMlirTransformerTests
         Assert.That(result.Count, Is.EqualTo(3),
             "x := x - 1 should lower to Sub; Assign(tmp,0); Assign(x,tmp)");
 
-        Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Sub),
-            "'-' must map to Sub (byte 201), not a folded immediate");
+        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Subtract),
+            "'-' must map to Subtract, not a folded immediate");
         var subOps = result.GetOperands(0);
         Assert.That(subOps.Length, Is.EqualTo(2));
         Assert.That(subOps[0], Is.EqualTo(xOffset), "Sub left operand = x");
@@ -324,8 +324,8 @@ public class HlirTreeToMlirTransformerTests
         // Both operands are variables, not literals: only literal-vs-literal
         // multiplication folds correctly (in the constant folder), so this
         // is the shape the bug bites. Today '*' maps to
-        // LlirInstructionKind.Add, so a * b computes a + b. The fix adds
-        // LlirInstructionKind.Multiply — the next free value after
+        // MlirInstructionKind.Add, so a * b computes a + b. The fix adds
+        // MlirInstructionKind.Multiply — the next free value after
         // Assign (208) — and maps '*' to it; the backend then lowers it to
         // a real 8-bit multiply routine.
         uint xOffset = _pool.Intern("x");
@@ -341,7 +341,7 @@ public class HlirTreeToMlirTransformerTests
 
         var result = _transformer.Transform(tree);
 
-        const byte multiplyKind = 210; // LlirInstructionKind.Multiply, added by this slice (Bcs took 209 on main via PR #18)
+        const byte multiplyKind = (byte)MlirInstructionKind.Multiply;
         uint tmpOffset = _pool.Intern("__tmp_0");
         using (Assert.EnterMultipleScope())
         {
@@ -349,7 +349,7 @@ public class HlirTreeToMlirTransformerTests
                 "x := y * z should lower to Multiply; Assign(tmp,0); Assign(x,tmp)");
 
             Assert.That(result.GetKind(0), Is.EqualTo(multiplyKind),
-                "'*' must map to Multiply (byte 210), not Add — a * b is a product, not a sum");
+                "'*' must map to Multiply, not Add — a * b is a product, not a sum");
             var mulOps = result.GetOperands(0);
             Assert.That(mulOps.Length, Is.EqualTo(2));
             Assert.That(mulOps[0], Is.EqualTo(yOffset), "Multiply left operand = y");
@@ -392,7 +392,7 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(result.Count, Is.EqualTo(3),
                 "x := y + z should lower to Add; Assign(tmp,0); Assign(x,tmp)");
 
-            Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Add),
+            Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Add),
                 "'+' must keep mapping to Add");
             var addOps = result.GetOperands(0);
             Assert.That(addOps.Length, Is.EqualTo(2));
@@ -429,8 +429,8 @@ public class HlirTreeToMlirTransformerTests
 
         // '<>' with invert=true → Cmp + Transition + Branch (BEQ: skip then-arm when x==0)
         Assert.That(result.Count, Is.GreaterThan(0), "Transformer produced output");
-        Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Cmp));
-        Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Transition));
+        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Compare));
+        Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual));
         Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Branch));
         var cmpOps = result.GetOperands(0);
         Assert.That(cmpOps.Length, Is.EqualTo(2));
@@ -463,8 +463,8 @@ public class HlirTreeToMlirTransformerTests
 
         Assert.That(result.Count, Is.GreaterThan(0), "Transformer produced output");
         Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 0: loop header label");
-        Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp), "Index 1: compare condition");
-        Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition), "Index 2: transition");
+        Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Compare), "Index 1: compare condition");
+        Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual), "Index 2: transition");
         Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 3: conditional exit branch");
         Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 4: body assignment");
         Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 5: unconditional back-edge");
@@ -527,17 +527,17 @@ public class HlirTreeToMlirTransformerTests
         {
             Assert.That(result.Count, Is.EqualTo(17),
                 "Case lowers to: per label (Cmp, Branch, Assign, Branch), a label before each later test, else Assign, end Label");
-            Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Cmp), "Index 0: compare selector against label 1");
+            Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Compare), "Index 0: compare selector against label 1");
             Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 1: skip arm 1 when the selector differs");
             Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 2: arm 1 assignment");
             Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 3: arm 1 jumps to the shared end");
             Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 4: next-test label");
-            Assert.That(result.GetKind(5), Is.EqualTo((byte)LlirInstructionKind.Cmp), "Index 5: compare selector against label 2");
+            Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Compare), "Index 5: compare selector against label 2");
             Assert.That(result.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 6: skip arm 2 when the selector differs");
             Assert.That(result.GetKind(7), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 7: arm 2 assignment");
             Assert.That(result.GetKind(8), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 8: arm 2 jumps to the shared end");
             Assert.That(result.GetKind(9), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 9: next-test label");
-            Assert.That(result.GetKind(10), Is.EqualTo((byte)LlirInstructionKind.Cmp), "Index 10: compare selector against label 3");
+            Assert.That(result.GetKind(10), Is.EqualTo((byte)MlirInstructionKind.Compare), "Index 10: compare selector against label 3");
             Assert.That(result.GetKind(11), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 11: skip arm 3 when the selector differs");
             Assert.That(result.GetKind(12), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 12: arm 3 assignment");
             Assert.That(result.GetKind(13), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 13: arm 3 jumps to the shared end");
@@ -649,7 +649,7 @@ public class HlirTreeToMlirTransformerTests
         var assignValues = new List<uint>();
         for (int i = 0; i < result.Count; i++)
         {
-            if (result.GetKind(i) == (byte)LlirInstructionKind.Cmp)
+            if (result.GetKind(i) == (byte)MlirInstructionKind.Compare)
                 cmpLabelOperands.Add(result.GetOperands(i)[1]);
             if (result.GetKind(i) == (byte)MlirInstructionKind.Assign)
                 assignValues.Add(result.GetOperands(i)[1]);
@@ -699,7 +699,7 @@ public class HlirTreeToMlirTransformerTests
         int innerAssignCount = 0;
         for (int i = 0; i < result.Count; i++)
         {
-            if (result.GetKind(i) == (byte)LlirInstructionKind.Cmp)
+            if (result.GetKind(i) == (byte)MlirInstructionKind.Compare)
                 cmpCount++;
             if (result.GetKind(i) == (byte)MlirInstructionKind.Assign &&
                 result.GetOperands(i)[1] == 70u)
@@ -755,8 +755,8 @@ public class HlirTreeToMlirTransformerTests
                 "Repeat lowers to: Label, body, Cmp, Transition, Branch, Label");
             Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 0: loop header label");
             Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 1: body assignment runs before any condition test");
-            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Cmp), "Index 2: compare exit condition");
-            Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Transition), "Index 3: transition");
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Compare), "Index 2: compare exit condition");
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual), "Index 3: transition");
             Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 4: back-edge to the loop label while the condition is false");
             Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 5: exit label");
         }
@@ -812,8 +812,8 @@ public class HlirTreeToMlirTransformerTests
                 "Repeat with an identifier condition lowers to: Label, body, Cmp, Transition, Branch, Label");
             Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 0: loop header label");
             Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Assign), "Index 1: body assignment runs before any condition test");
-            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Cmp), "Index 2: compare the identifier against zero");
-            Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Transition), "Index 3: transition marker — the back-edge must fire on Z set (BEQ), not Z clear (BNE)");
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Compare), "Index 2: compare the identifier against zero");
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual), "Index 3: transition marker — the back-edge must fire on Z set (BEQ), not Z clear (BNE)");
             Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Branch), "Index 4: back-edge to the loop label while the condition is false");
             Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Label), "Index 5: exit label");
         }
@@ -850,7 +850,7 @@ public class HlirTreeToMlirTransformerTests
         Assert.That(result.Count, Is.EqualTo(3),
             "x := -y should lower to Sub; Assign(tmp,0); Assign(x,tmp)");
 
-        Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Sub));
+        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Subtract));
         var subOps = result.GetOperands(0);
         Assert.That(subOps.Length, Is.EqualTo(2));
         Assert.That(subOps[0], Is.EqualTo(zeroOffset), "Sub left operand is literal 0");
@@ -904,7 +904,7 @@ public class HlirTreeToMlirTransformerTests
         var result = _transformer.Transform(tree);
 
         Assert.That(result.Count, Is.EqualTo(2), "x - 1 as a statement lowers to Sub; Assign(tmp,0)");
-        Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Sub));
+        Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Subtract));
     }
 
     [Test]
@@ -1157,7 +1157,7 @@ public class HlirTreeToMlirTransformerTests
 
         Assert.That(equalStream, Is.EqualTo(new byte[]
         {
-            (byte)LlirInstructionKind.Cmp,
+            (byte)MlirInstructionKind.Compare,
             (byte)MlirInstructionKind.Branch,
             (byte)MlirInstructionKind.Assign,
             (byte)MlirInstructionKind.Label,
@@ -1171,9 +1171,9 @@ public class HlirTreeToMlirTransformerTests
             // Relational operands are biased by 32768 first (signed order:
             // the carry test alone decides unsigned order, so -5 read as
             // 65531); the compare reads the biased temps.
-            Assert.That(stream[0], Is.EqualTo((byte)LlirInstructionKind.Add),
+            Assert.That(stream[0], Is.EqualTo((byte)MlirInstructionKind.Add),
                 "'<' must bias its operands before comparing");
-            Assert.That(stream, Does.Contain((byte)LlirInstructionKind.Cmp),
+            Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Compare),
                 "'<' must compare the biased operands");
             Assert.That(stream, Does.Contain((byte)MlirInstructionKind.Branch),
                 "'<' must emit a conditional Branch");
@@ -1195,7 +1195,7 @@ public class HlirTreeToMlirTransformerTests
         byte[] stream = IfKindStream('=');
         Assert.That(stream, Is.EqualTo(new byte[]
         {
-            (byte)LlirInstructionKind.Cmp,
+            (byte)MlirInstructionKind.Compare,
             (byte)MlirInstructionKind.Branch,
             (byte)MlirInstructionKind.Assign,
             (byte)MlirInstructionKind.Label,
@@ -1257,13 +1257,13 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(result.Count, Is.EqualTo(11),
                 "x := y = z should lower to Cmp; Transition; Branch; Load 0; Assign(tmp,0); Branch; Label; Load 1; Assign(tmp,0); Label; Assign(x,tmp)");
 
-            Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Cmp));
+            Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Compare));
             var cmpOps = result.GetOperands(0);
             Assert.That(cmpOps.Length, Is.EqualTo(2));
             Assert.That(cmpOps[0], Is.EqualTo(yOffset), "Cmp left operand = y");
             Assert.That(cmpOps[1], Is.EqualTo(zOffset), "Cmp right operand = z");
 
-            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Transition),
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual),
                 "'=' branches on equality (BEQ)");
 
             Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.Branch));
@@ -1271,7 +1271,7 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(branchOps.Length, Is.EqualTo(1));
             Assert.That(branchOps[0], Is.EqualTo(result.GetBlockId(6)), "Branch target = true arm block");
 
-            Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Load));
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Constant));
             var fallthroughOps = result.GetOperands(3);
             Assert.That(fallthroughOps.Length, Is.EqualTo(1));
             Assert.That(fallthroughOps[0], Is.EqualTo(zeroOffset), "Fall-through arm loads 0");
@@ -1287,7 +1287,7 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(result.GetKind(6), Is.EqualTo((byte)MlirInstructionKind.Label));
             Assert.That(result.GetOperands(6)[0], Is.EqualTo(trueLabelOffset), "True arm label");
 
-            Assert.That(result.GetKind(7), Is.EqualTo((byte)LlirInstructionKind.Load));
+            Assert.That(result.GetKind(7), Is.EqualTo((byte)MlirInstructionKind.Constant));
             var trueOps = result.GetOperands(7);
             Assert.That(trueOps.Length, Is.EqualTo(1));
             Assert.That(trueOps[0], Is.EqualTo(oneOffset), "True arm loads 1");
@@ -1313,12 +1313,12 @@ public class HlirTreeToMlirTransformerTests
     // so the single BCS expresses them: `left > right` is false exactly
     // when `right >= left`, `left <= right` is true exactly when
     // `right >= left`.
-    [TestCase('=', (byte)LlirInstructionKind.Transition, true, false)]
+    [TestCase('=', (byte)MlirInstructionKind.BranchOnEqual, true, false)]
     [TestCase('!', (byte)0, true, false)]
-    [TestCase('<', (byte)LlirInstructionKind.Bcs, false, false)]
-    [TestCase('>', (byte)LlirInstructionKind.Bcs, false, true)]
-    [TestCase('L', (byte)LlirInstructionKind.Bcs, true, true)]
-    [TestCase('G', (byte)LlirInstructionKind.Bcs, true, false)]
+    [TestCase('<', (byte)MlirInstructionKind.BranchOnGreaterOrEqual, false, false)]
+    [TestCase('>', (byte)MlirInstructionKind.BranchOnGreaterOrEqual, false, true)]
+    [TestCase('L', (byte)MlirInstructionKind.BranchOnGreaterOrEqual, true, true)]
+    [TestCase('G', (byte)MlirInstructionKind.BranchOnGreaterOrEqual, true, false)]
     public void ComparisonInValuePositionMaterializesZeroOrOne(
         char op, byte markerKind, bool branchOnTrue, bool swapOperands)
     {
@@ -1353,7 +1353,7 @@ public class HlirTreeToMlirTransformerTests
             {
                 // Each operand is biased into its own temp first; those
                 // biased temps are what the compare below reads.
-                Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Add),
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Add),
                     $"'{op}' must bias the left operand first");
                 Assert.That(result.GetOperands(i)[0], Is.EqualTo(yOffset));
                 Assert.That(result.GetOperands(i)[1], Is.EqualTo(biasOffset));
@@ -1361,7 +1361,7 @@ public class HlirTreeToMlirTransformerTests
                 Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Assign));
                 Assert.That(result.GetOperands(i)[0], Is.EqualTo(biasedY));
                 i++;
-                Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Add),
+                Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Add),
                     $"'{op}' must bias the right operand");
                 Assert.That(result.GetOperands(i)[0], Is.EqualTo(zOffset));
                 Assert.That(result.GetOperands(i)[1], Is.EqualTo(biasOffset));
@@ -1371,7 +1371,7 @@ public class HlirTreeToMlirTransformerTests
                 i++;
             }
 
-            Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Cmp),
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Compare),
                 $"'{op}' must compare after any bias");
             var cmpOps = result.GetOperands(i);
             Assert.That(cmpOps.Length, Is.EqualTo(2));
@@ -1396,7 +1396,7 @@ public class HlirTreeToMlirTransformerTests
                 $"'{op}' branch target = {(branchOnTrue ? "true" : "false")} arm");
             i++;
 
-            Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Load),
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Constant),
                 $"'{op}' fall-through arm must load a literal");
             Assert.That(result.GetOperands(i)[0],
                 Is.EqualTo(branchOnTrue ? zeroOffset : oneOffset),
@@ -1420,7 +1420,7 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(result.GetOperands(i)[0], Is.EqualTo(armLabelOffset));
             i++;
 
-            Assert.That(result.GetKind(i), Is.EqualTo((byte)LlirInstructionKind.Load),
+            Assert.That(result.GetKind(i), Is.EqualTo((byte)MlirInstructionKind.Constant),
                 $"'{op}' target arm must load a literal");
             Assert.That(result.GetOperands(i)[0],
                 Is.EqualTo(branchOnTrue ? oneOffset : zeroOffset),
@@ -1456,17 +1456,17 @@ public class HlirTreeToMlirTransformerTests
     /// assigns the new bitwise kind values.</summary>
     private static readonly byte[] NonBitwiseKinds =
     {
-        (byte)LlirInstructionKind.Cmp,
-        (byte)LlirInstructionKind.Add,
-        (byte)LlirInstructionKind.Sub,
+        (byte)MlirInstructionKind.Compare,
+        (byte)MlirInstructionKind.Add,
+        (byte)MlirInstructionKind.Subtract,
         (byte)MlirInstructionKind.Assign,
         (byte)MlirInstructionKind.Branch,
         (byte)MlirInstructionKind.Label,
         (byte)MlirInstructionKind.Return,
         (byte)MlirInstructionKind.Call,
         (byte)MlirInstructionKind.Nop,
-        (byte)LlirInstructionKind.Transition,
-        (byte)LlirInstructionKind.Bcs,
+        (byte)MlirInstructionKind.BranchOnEqual,
+        (byte)MlirInstructionKind.BranchOnGreaterOrEqual,
     };
 
     /// <summary>Lowers `x := y op z` with a fresh transformer (so the temp
@@ -1625,8 +1625,8 @@ public class HlirTreeToMlirTransformerTests
         {
             Assert.That(result.Count, Is.EqualTo(7));
             Assert.That(result.GetKind(0), Is.EqualTo((byte)MlirInstructionKind.Label));
-            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Cmp));
-            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Transition));
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)MlirInstructionKind.Compare));
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual));
             Assert.That(result.GetKind(3), Is.EqualTo((byte)MlirInstructionKind.Branch));
             Assert.That(result.GetKind(4), Is.EqualTo((byte)MlirInstructionKind.Assign));
             Assert.That(result.GetKind(5), Is.EqualTo((byte)MlirInstructionKind.Branch));
@@ -1665,7 +1665,7 @@ public class HlirTreeToMlirTransformerTests
         // skip branch fires, so the then-arm is skipped although the
         // condition is true; with a=0, b=0 it runs although the
         // condition is false.
-        AssertBitwiseConditionIsEvaluated("a or b", (byte)LlirInstructionKind.BitwiseOr, "or");
+        AssertBitwiseConditionIsEvaluated("a or b", (byte)MlirInstructionKind.BitwiseOr, "or");
     }
 
     [Test]
@@ -1674,7 +1674,7 @@ public class HlirTreeToMlirTransformerTests
         // Same defect as the `or` condition: `if (a and b) then`
         // currently compares a against b instead of evaluating the
         // `and` and testing the result against zero.
-        AssertBitwiseConditionIsEvaluated("a and b", (byte)LlirInstructionKind.BitwiseAnd, "and");
+        AssertBitwiseConditionIsEvaluated("a and b", (byte)MlirInstructionKind.BitwiseAnd, "and");
     }
 
     [Test]
@@ -1692,7 +1692,7 @@ public class HlirTreeToMlirTransformerTests
         uint xOffset = pool.Intern("x");
         uint oneOffset = pool.Intern("1");
 
-        int notIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseNot);
+        int notIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseNot);
         int cmpIdx = FindCmpIndex(mlir, aOffset, 0);
         int branchIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Branch);
         int assignIdx = FindAssign(mlir, xOffset, oneOffset);
@@ -1731,18 +1731,18 @@ public class HlirTreeToMlirTransformerTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+            Assert.That(FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
                 "nested not in a condition must not complement bitwise at any depth");
             Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0),
                 "the operand itself must be compared against zero");
             if (cmpIdx >= 0 && cmpIdx + 2 < mlir.Count)
                 Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
                 {
-                    (byte)LlirInstructionKind.Cmp,
-                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnEqual,
                     (byte)MlirInstructionKind.Branch,
                 }), "double negation skips exactly when a is zero, so the branch is BEQ (Transition marker)");
-            Assert.That(FindKindIndex(tripleMlir, (byte)LlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+            Assert.That(FindKindIndex(tripleMlir, (byte)MlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
                 "triple not must not complement bitwise either");
             Assert.That(tripleCmpIdx, Is.GreaterThanOrEqualTo(0),
                 "the triple-not operand itself must be compared against zero");
@@ -2005,8 +2005,8 @@ public class HlirTreeToMlirTransformerTests
             if (cmpIdx >= 0 && cmpIdx + 4 < mlir.Count)
                 Assert.That(KindSlice(mlir, cmpIdx, 5), Is.EqualTo(new byte[]
                 {
-                    (byte)LlirInstructionKind.Cmp,
-                    (byte)LlirInstructionKind.Bcs,
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnGreaterOrEqual,
                     (byte)MlirInstructionKind.Branch,
                     (byte)MlirInstructionKind.Branch,
                     (byte)MlirInstructionKind.Label,
@@ -2035,22 +2035,22 @@ public class HlirTreeToMlirTransformerTests
         // there is no branch-on-carry-clear marker. Equality keeps its
         // two markers: Transition renders BEQ, no marker renders BNE.
         byte[] directBeq = {
-            (byte)LlirInstructionKind.Cmp,
-            (byte)LlirInstructionKind.Transition,
+            (byte)MlirInstructionKind.Compare,
+            (byte)MlirInstructionKind.BranchOnEqual,
             (byte)MlirInstructionKind.Branch,
         };
         byte[] directBne = {
-            (byte)LlirInstructionKind.Cmp,
+            (byte)MlirInstructionKind.Compare,
             (byte)MlirInstructionKind.Branch,
         };
         byte[] directBcs = {
-            (byte)LlirInstructionKind.Cmp,
-            (byte)LlirInstructionKind.Bcs,
+            (byte)MlirInstructionKind.Compare,
+            (byte)MlirInstructionKind.BranchOnGreaterOrEqual,
             (byte)MlirInstructionKind.Branch,
         };
         byte[] skipOver = {
-            (byte)LlirInstructionKind.Cmp,
-            (byte)LlirInstructionKind.Bcs,
+            (byte)MlirInstructionKind.Compare,
+            (byte)MlirInstructionKind.BranchOnGreaterOrEqual,
             (byte)MlirInstructionKind.Branch,
             (byte)MlirInstructionKind.Branch,
             (byte)MlirInstructionKind.Label,
@@ -2114,9 +2114,9 @@ public class HlirTreeToMlirTransformerTests
             uint aOffset = pool.Intern("a");
             uint bOffset = pool.Intern("b");
             uint biasOffset = pool.Intern("32768");
-            int leftBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, aOffset, biasOffset);
-            int rightBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, bOffset, biasOffset);
-            int cmpIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp);
+            int leftBiasIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, aOffset, biasOffset);
+            int rightBiasIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, bOffset, biasOffset);
+            int cmpIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Compare);
 
             using (Assert.EnterMultipleScope())
             {
@@ -2151,7 +2151,7 @@ public class HlirTreeToMlirTransformerTests
         int comparisons = 0;
         for (int i = 0; i < mlir.Count; i++)
         {
-            if (mlir.GetKind(i) != (byte)LlirInstructionKind.Cmp) continue;
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Compare) continue;
             var ops = mlir.GetOperands(i);
             comparisons++;
             Assert.That(ops[0], Is.Not.EqualTo(ops[1]),
@@ -2229,7 +2229,7 @@ public class HlirTreeToMlirTransformerTests
         // of complementing the evaluated result.
         var mlir = CompilePascal(ConditionProgram("if not (a or b) then x := 1;"), out var pool);
         uint tmpOffset = pool.Intern("__tmp_0");
-        int orIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseOr);
+        int orIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseOr);
         int cmpIdx = FindCmpIndex(mlir, tmpOffset, 0);
 
         using (Assert.EnterMultipleScope())
@@ -2269,8 +2269,8 @@ public class HlirTreeToMlirTransformerTests
             {
                 Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
                 {
-                    (byte)LlirInstructionKind.Cmp,
-                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnEqual,
                     (byte)MlirInstructionKind.Branch,
                 }), "the else branch fires when a = b, so it is BEQ (Transition marker)");
                 int elseLabel = FindLabelAfter(mlir, thenIdx);
@@ -2297,7 +2297,7 @@ public class HlirTreeToMlirTransformerTests
         uint bOffset = pool.Intern("b");
         uint tmpOffset = pool.Intern("__tmp_0");
 
-        int orIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseOr);
+        int orIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseOr);
         int cmpIdx = FindCmpIndex(mlir, tmpOffset, 0);
         int branchIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Branch);
 
@@ -2317,7 +2317,7 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(branchIdx, Is.GreaterThan(cmpIdx),
                 "the exit branch follows the zero test");
             if (branchIdx > 0)
-                Assert.That(mlir.GetKind(branchIdx - 1), Is.EqualTo((byte)LlirInstructionKind.Transition),
+                Assert.That(mlir.GetKind(branchIdx - 1), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual),
                     "the exit branch must fire when the result is zero (condition false), so a Transition (BEQ) marker must precede it");
         }
     }
@@ -2336,7 +2336,7 @@ public class HlirTreeToMlirTransformerTests
         uint oneOffset = pool.Intern("1");
         uint tmpOffset = pool.Intern("__tmp_0");
 
-        int orIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseOr);
+        int orIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseOr);
         int cmpIdx = FindCmpIndex(mlir, tmpOffset, 0);
         int thenIdx = FindAssign(mlir, xOffset, oneOffset);
 
@@ -2351,8 +2351,8 @@ public class HlirTreeToMlirTransformerTests
             if (cmpIdx >= 0 && cmpIdx + 2 < mlir.Count)
                 Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
                 {
-                    (byte)LlirInstructionKind.Cmp,
-                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnEqual,
                     (byte)MlirInstructionKind.Branch,
                 }), "the else branch fires when the result is zero, so it is BEQ (Transition marker)");
             Assert.That(thenIdx, Is.GreaterThan(cmpIdx),
@@ -2373,8 +2373,8 @@ public class HlirTreeToMlirTransformerTests
         uint orTmpOffset = pool.Intern("__tmp_0");
         uint andTmpOffset = pool.Intern("__tmp_1");
 
-        int orIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseOr);
-        int andIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseAnd);
+        int orIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseOr);
+        int andIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseAnd);
         int cmpIdx = FindCmpIndex(mlir, andTmpOffset, 0);
 
         using (Assert.EnterMultipleScope())
@@ -2601,7 +2601,7 @@ public class HlirTreeToMlirTransformerTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+            Assert.That(FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
                 "not true must fold to a literal, not evaluate through BitwiseNot");
             Assert.That(branchIdx, Is.GreaterThanOrEqualTo(0),
                 "the false literal condition must emit a skip branch");
@@ -2623,7 +2623,7 @@ public class HlirTreeToMlirTransformerTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+            Assert.That(FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
                 "not false must fold to a literal, not evaluate through BitwiseNot");
             Assert.That(FindKindIndex(mlir, (byte)MlirInstructionKind.Branch), Is.EqualTo(-1),
                 "the true literal condition must emit no skip branch");
@@ -2639,7 +2639,7 @@ public class HlirTreeToMlirTransformerTests
         // condition built only from supported operators still lowers —
         // this is the nested shape the spec pins.
         var mlir = CompilePascal(ConditionProgram("if ((a or b) and c) then x := 1;"), out _);
-        Assert.That(FindKindIndex(mlir, (byte)LlirInstructionKind.BitwiseAnd), Is.GreaterThanOrEqualTo(0),
+        Assert.That(FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseAnd), Is.GreaterThanOrEqualTo(0),
             "the supported compound condition must still be evaluated");
     }
 
@@ -2657,7 +2657,7 @@ public class HlirTreeToMlirTransformerTests
         var mlir = CompilePascal(ConditionProgram("if a then x := 1;"), out var pool);
         uint aOffset = pool.Intern("a");
 
-        int cmpIdx = FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp);
+        int cmpIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.Compare);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(cmpIdx, Is.GreaterThanOrEqualTo(0), "the condition must emit a compare");
@@ -2665,8 +2665,8 @@ public class HlirTreeToMlirTransformerTests
             {
                 Assert.That(KindSlice(mlir, cmpIdx, 5), Is.EqualTo(new byte[]
                 {
-                    (byte)LlirInstructionKind.Cmp,
-                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnEqual,
                     (byte)MlirInstructionKind.Branch,
                     (byte)MlirInstructionKind.Assign,
                     (byte)MlirInstructionKind.Label,
@@ -2690,8 +2690,8 @@ public class HlirTreeToMlirTransformerTests
         var eqMlir = CompilePascal(ConditionProgram("if (a = b) then x := 1;"), out var eqPool);
         var ltMlir = CompilePascal(ConditionProgram("if (a < b) then x := 1;"), out var ltPool);
 
-        int eqCmp = FindKindIndex(eqMlir, (byte)LlirInstructionKind.Cmp);
-        int ltCmp = FindKindIndex(ltMlir, (byte)LlirInstructionKind.Cmp);
+        int eqCmp = FindKindIndex(eqMlir, (byte)MlirInstructionKind.Compare);
+        int ltCmp = FindKindIndex(ltMlir, (byte)MlirInstructionKind.Compare);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(eqCmp, Is.GreaterThanOrEqualTo(0), "'=' must emit a compare");
@@ -2699,7 +2699,7 @@ public class HlirTreeToMlirTransformerTests
             {
                 Assert.That(KindSlice(eqMlir, eqCmp, 4), Is.EqualTo(new byte[]
                 {
-                    (byte)LlirInstructionKind.Cmp,
+                    (byte)MlirInstructionKind.Compare,
                     (byte)MlirInstructionKind.Branch,
                     (byte)MlirInstructionKind.Assign,
                     (byte)MlirInstructionKind.Label,
@@ -2714,8 +2714,8 @@ public class HlirTreeToMlirTransformerTests
             {
                 Assert.That(KindSlice(ltMlir, ltCmp, 5), Is.EqualTo(new byte[]
                 {
-                    (byte)LlirInstructionKind.Cmp,
-                    (byte)LlirInstructionKind.Bcs,
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnGreaterOrEqual,
                     (byte)MlirInstructionKind.Branch,
                     (byte)MlirInstructionKind.Assign,
                     (byte)MlirInstructionKind.Label,
@@ -2759,17 +2759,17 @@ public class HlirTreeToMlirTransformerTests
         int initialCaptureIdx = FindAssign(mlir, initialOffset, oneOffset);
         int initIdx = FindAssign(mlir, iOffset, initialOffset);
         int boundIdx = FindAssign(mlir, endOffset, tenOffset);
-        int boundBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, endOffset, biasOffset);
-        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
+        int boundBiasIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, endOffset, biasOffset);
+        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, iOffset, biasOffset);
         int cmpIdx = headBiasIdx >= 0
-            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp, headBiasIdx)
+            ? FindKindIndex(mlir, (byte)MlirInstructionKind.Compare, headBiasIdx)
             : -1;
-        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, xOffset, iOffset);
+        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, xOffset, iOffset);
         int equalityIdx = bodyAddIdx >= 0
             ? FindCmpIndex(mlir, iOffset, endOffset, bodyAddIdx)
             : -1;
         int stepIdx = equalityIdx >= 0
-            ? FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, oneOffset, equalityIdx)
+            ? FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, iOffset, oneOffset, equalityIdx)
             : -1;
 
         using (Assert.EnterMultipleScope())
@@ -2790,7 +2790,7 @@ public class HlirTreeToMlirTransformerTests
             {
                 Assert.That(mlir.GetOperands(cmpIdx)[0], Is.EqualTo(biasedEndOffset),
                     "the head compare's left operand is the biased bound (continue while bound >= i, signed)");
-                Assert.That(mlir.GetKind(cmpIdx + 1), Is.EqualTo((byte)LlirInstructionKind.Bcs),
+                Assert.That(mlir.GetKind(cmpIdx + 1), Is.EqualTo((byte)MlirInstructionKind.BranchOnGreaterOrEqual),
                     "the continue branch fires on carry-set (biased bound >= biased i), so a Bcs marker follows the compare");
             }
             Assert.That(bodyAddIdx, Is.GreaterThan(cmpIdx),
@@ -2800,8 +2800,8 @@ public class HlirTreeToMlirTransformerTests
             if (equalityIdx >= 0 && equalityIdx + 2 < mlir.Count)
                 Assert.That(KindSlice(mlir, equalityIdx, 3), Is.EqualTo(new byte[]
                 {
-                    (byte)LlirInstructionKind.Cmp,
-                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnEqual,
                     (byte)MlirInstructionKind.Branch,
                 }), "reaching the final value exits the loop (BEQ) before the step can wrap past it");
             Assert.That(stepIdx, Is.GreaterThan(equalityIdx),
@@ -2855,11 +2855,11 @@ public class HlirTreeToMlirTransformerTests
         uint endOffset = pool.Intern("__for_end_0");
         uint biasedEndOffset = pool.Intern("__for_end_biased_0");
 
-        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
+        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, iOffset, biasOffset);
         int cmpIdx = headBiasIdx >= 0
-            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp, headBiasIdx)
+            ? FindKindIndex(mlir, (byte)MlirInstructionKind.Compare, headBiasIdx)
             : -1;
-        int stepIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Sub, iOffset, oneOffset);
+        int stepIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Subtract, iOffset, oneOffset);
 
         using (Assert.EnterMultipleScope())
         {
@@ -2871,7 +2871,7 @@ public class HlirTreeToMlirTransformerTests
             {
                 Assert.That(mlir.GetOperands(cmpIdx)[1], Is.EqualTo(biasedEndOffset),
                     "the head compare's right operand is the biased bound (continue while i >= bound, signed)");
-                Assert.That(mlir.GetKind(cmpIdx + 1), Is.EqualTo((byte)LlirInstructionKind.Bcs),
+                Assert.That(mlir.GetKind(cmpIdx + 1), Is.EqualTo((byte)MlirInstructionKind.BranchOnGreaterOrEqual),
                     "the continue branch fires on carry-set (biased i >= biased bound)");
             }
             Assert.That(stepIdx, Is.GreaterThan(cmpIdx),
@@ -2897,12 +2897,12 @@ public class HlirTreeToMlirTransformerTests
         uint oneOffset = pool.Intern("1");
         uint endOffset = pool.Intern("__for_end_0");
 
-        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, xOffset, oneOffset);
+        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, xOffset, oneOffset);
         int equalityIdx = bodyAddIdx >= 0
             ? FindCmpIndex(mlir, iOffset, endOffset, bodyAddIdx)
             : -1;
         int stepIdx = equalityIdx >= 0
-            ? FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Sub, iOffset, oneOffset, equalityIdx)
+            ? FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Subtract, iOffset, oneOffset, equalityIdx)
             : -1;
 
         using (Assert.EnterMultipleScope())
@@ -2914,8 +2914,8 @@ public class HlirTreeToMlirTransformerTests
             if (equalityIdx >= 0 && equalityIdx + 2 < mlir.Count)
                 Assert.That(KindSlice(mlir, equalityIdx, 3), Is.EqualTo(new byte[]
                 {
-                    (byte)LlirInstructionKind.Cmp,
-                    (byte)LlirInstructionKind.Transition,
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnEqual,
                     (byte)MlirInstructionKind.Branch,
                 }), "i reaching 0 exits the loop (BEQ) instead of stepping to 65535");
             Assert.That(stepIdx, Is.GreaterThan(equalityIdx),
@@ -2941,12 +2941,12 @@ public class HlirTreeToMlirTransformerTests
         uint endOffset = pool.Intern("__for_end_0");
         uint biasedEndOffset = pool.Intern("__for_end_biased_0");
 
-        int boundBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, endOffset, biasOffset);
-        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, iOffset, biasOffset);
+        int boundBiasIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, endOffset, biasOffset);
+        int headBiasIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, iOffset, biasOffset);
         int cmpIdx = headBiasIdx >= 0
-            ? FindKindIndex(mlir, (byte)LlirInstructionKind.Cmp, headBiasIdx)
+            ? FindKindIndex(mlir, (byte)MlirInstructionKind.Compare, headBiasIdx)
             : -1;
-        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)LlirInstructionKind.Add, xOffset, oneOffset);
+        int bodyAddIdx = FindBinaryOpIndex(mlir, (byte)MlirInstructionKind.Add, xOffset, oneOffset);
 
         using (Assert.EnterMultipleScope())
         {
@@ -3015,7 +3015,7 @@ public class HlirTreeToMlirTransformerTests
             Assert.That(branchIdx, Is.GreaterThan(cmpIdx),
                 "the skip branch follows the zero test");
             if (branchIdx > 0)
-                Assert.That(mlir.GetKind(branchIdx - 1), Is.EqualTo((byte)LlirInstructionKind.Transition),
+                Assert.That(mlir.GetKind(branchIdx - 1), Is.EqualTo((byte)MlirInstructionKind.BranchOnEqual),
                     "the skip branch must fire when the result is zero (condition false), so a Transition (BEQ) marker must precede it");
             Assert.That(assignIdx, Is.GreaterThan(branchIdx),
                 "the then-arm assignment follows the skip branch");
@@ -3054,7 +3054,7 @@ public class HlirTreeToMlirTransformerTests
     {
         for (int i = startAt; i < mlir.Count; i++)
         {
-            if (mlir.GetKind(i) != (byte)LlirInstructionKind.Cmp) continue;
+            if (mlir.GetKind(i) != (byte)MlirInstructionKind.Compare) continue;
             var ops = mlir.GetOperands(i);
             if (ops.Length == 2 && ops[0] == left && ops[1] == right) return i;
         }

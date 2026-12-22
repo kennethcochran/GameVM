@@ -19,8 +19,9 @@ namespace GameVM.Compiler.Core.IR.Transformers;
 /// as the numeric value.
 ///
 /// Branch polarity: branches are branch-to-target-when-true. The MLIR stream carries
-/// branch polarity explicitly; the backend resolves the exact 6502 conditional from
-/// the comparison op and an optional <see cref="LlirInstructionKind.Transition"/> marker.
+/// a branch-condition kind that selects the comparison relation: <see cref="MlirInstructionKind.BranchOnEqual"/>
+/// for equality comparisons or <see cref="MlirInstructionKind.BranchOnGreaterOrEqual"/> for
+/// relational comparisons. The backend maps these to the appropriate 6502 conditional.
 /// </summary>
 public sealed class HlirTreeToMlirTransformer
 {
@@ -571,26 +572,20 @@ public sealed class HlirTreeToMlirTransformer
                     uint tempOffset = _pool.Intern(temp);
                     if ((char)node.Payload == '!')
                     {
-#pragma warning disable S1135
-                        // TODO (MLIR-own-types): this BitwiseNot is an LLIR kind borrowed into MLIR; give MLIR its own kind with language-level semantics instead of borrowing the LLIR value.
-#pragma warning restore S1135
-                        Emit(builder, (byte)LlirInstructionKind.BitwiseNot, InstructionFlag.None, operandSlot);
+                        Emit(builder, (byte)MlirInstructionKind.BitwiseNot, InstructionFlag.None, operandSlot);
                     }
                     else
                     {
-                        // The Sub carries WideResult: negation is a 16-bit
+                        // The Subtract carries WideResult: negation is a 16-bit
                         // operation, so its result temp is two slots wide
                         // regardless of the operand's width (matching the
                         // constant fold, where -5 is 65531). Without the
-                        // flag the width inference would see Sub(0, y)
+                        // flag the width inference would see Subtract(0, y)
                         // with two narrow operands and lower a single-byte
-                        // Sub, producing 251 for y = 5. A source-written
-                        // binary Sub never carries the flag.
+                        // Subtract, producing 251 for y = 5. A source-written
+                        // binary Subtract never carries the flag.
                         uint zeroSlot = _pool.Intern("0");
-#pragma warning disable S1135
-                        // TODO (MLIR-own-types): this Sub is an LLIR kind borrowed into MLIR; give MLIR its own kind with language-level semantics instead of borrowing the LLIR value.
-#pragma warning restore S1135
-                        Emit(builder, (byte)LlirInstructionKind.Sub, InstructionFlag.WideResult, zeroSlot, operandSlot);
+                        Emit(builder, (byte)MlirInstructionKind.Subtract, InstructionFlag.WideResult, zeroSlot, operandSlot);
                     }
                     Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
                     ReleaseCallResultSlot(operandSlot);
@@ -727,12 +722,14 @@ public sealed class HlirTreeToMlirTransformer
         // true (target arm loads 1) or false (target arm loads 0).
         bool branchOnTrue = op is '=' or '!' or 'L' or 'G';
 
-        // The marker selecting the branch opcode: Transition renders
-        // BEQ, Bcs renders BCS, no marker renders BNE.
+        // The branch-condition kind naming when the following Branch
+        // is taken: equality (BranchOnEqual) or greater-or-equal
+        // (BranchOnGreaterOrEqual); no kind means the branch fires
+        // on the comparison's negation (BNE).
         byte marker = op switch
         {
-            '=' => (byte)LlirInstructionKind.Transition,
-            '<' or '>' or 'L' or 'G' => (byte)LlirInstructionKind.Bcs,
+            '=' => (byte)MlirInstructionKind.BranchOnEqual,
+            '<' or '>' or 'L' or 'G' => (byte)MlirInstructionKind.BranchOnGreaterOrEqual,
             _ => 0,
         };
 
@@ -745,11 +742,11 @@ public sealed class HlirTreeToMlirTransformer
         // One arm: load the literal, then declare the result temp.
         void EmitArm(string literal)
         {
-            Emit(builder, (byte)LlirInstructionKind.Load, InstructionFlag.None, _pool.Intern(literal));
+            Emit(builder, (byte)MlirInstructionKind.Constant, InstructionFlag.None, _pool.Intern(literal));
             Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
         }
 
-        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, cmpLeft, cmpRight);
+        Emit(builder, (byte)MlirInstructionKind.Compare, InstructionFlag.None, cmpLeft, cmpRight);
         if (marker != 0)
             Emit(builder, marker, InstructionFlag.None);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(armLabel));
@@ -765,18 +762,15 @@ public sealed class HlirTreeToMlirTransformer
     // ValidateBranchCondition and ValidateCaseSelector reject them
     // rather than letting a substitution silently evaluate a
     // different operation.
-#pragma warning disable S1135
-    // TODO (MLIR-own-types): Add, Sub, Multiply, BitwiseAnd and BitwiseOr are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
-#pragma warning restore S1135
     private static byte ArithToMlirKind(char op)
     {
         return op switch
         {
-            '+' => (byte)LlirInstructionKind.Add,
-            '-' => (byte)LlirInstructionKind.Sub,
-            '*' => (byte)LlirInstructionKind.Multiply,
-            '&' => (byte)LlirInstructionKind.BitwiseAnd,
-            '|' => (byte)LlirInstructionKind.BitwiseOr,
+            '+' => (byte)MlirInstructionKind.Add,
+            '-' => (byte)MlirInstructionKind.Subtract,
+            '*' => (byte)MlirInstructionKind.Multiply,
+            '&' => (byte)MlirInstructionKind.BitwiseAnd,
+            '|' => (byte)MlirInstructionKind.BitwiseOr,
             _ => (byte)MlirInstructionKind.Nop
         };
     }
@@ -1076,10 +1070,7 @@ public sealed class HlirTreeToMlirTransformer
         }
 
         uint labelSlot = EvaluateExpression(tree, labelIdx, builder, out _);
-#pragma warning disable S1135
-        // TODO (MLIR-own-types): this Cmp is an LLIR kind borrowed into MLIR; give MLIR its own comparison kind with language-level semantics instead of borrowing the LLIR value.
-#pragma warning restore S1135
-        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, selectorSlot, labelSlot);
+        Emit(builder, (byte)MlirInstructionKind.Compare, InstructionFlag.None, selectorSlot, labelSlot);
         ReleaseCallResultSlot(labelSlot);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(skipLabelOffset));
     }
@@ -1274,27 +1265,21 @@ public sealed class HlirTreeToMlirTransformer
 
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, loopLabelOffset);
         uint biasedVarTemp = EmitBiasedValue(varOffset, builder, scratch: 0);
-#pragma warning disable S1135
-        // TODO (MLIR-own-types): this Cmp and the Bcs marker below are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
-#pragma warning restore S1135
         if (downto)
-            Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, biasedVarTemp, biasedEndOffset);
+            Emit(builder, (byte)MlirInstructionKind.Compare, InstructionFlag.None, biasedVarTemp, biasedEndOffset);
         else
-            Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, biasedEndOffset, biasedVarTemp);
-        Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
+            Emit(builder, (byte)MlirInstructionKind.Compare, InstructionFlag.None, biasedEndOffset, biasedVarTemp);
+        Emit(builder, (byte)MlirInstructionKind.BranchOnGreaterOrEqual, InstructionFlag.None);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(bodyLabelOffset));
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.None, (uint)BlockIdForLabel(endLabelOffset));
         Emit(builder, (byte)MlirInstructionKind.Label, InstructionFlag.None, bodyLabelOffset);
         ProcessNode(tree, bodyIdx, builder);
 
         // Exit on reaching the final value, before stepping past it
-        // (see the equality note above): Cmp(var, bound) with a
-        // Transition marker branches on equal (BEQ) to the end.
-#pragma warning disable S1135
-        // TODO (MLIR-own-types): this Cmp and the Transition marker below are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
-#pragma warning restore S1135
-        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, varOffset, endOffset);
-        Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
+        // (see the equality note above): Compare(var, bound) with a
+        // BranchOnEqual marker branches on equal to the end.
+        Emit(builder, (byte)MlirInstructionKind.Compare, InstructionFlag.None, varOffset, endOffset);
+        Emit(builder, (byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(endLabelOffset));
 
         // Step the control variable by one through the ordinary
@@ -1304,10 +1289,7 @@ public sealed class HlirTreeToMlirTransformer
         string temp = NewTemp();
         uint tempOffset = _pool.Intern(temp);
         uint oneOffset = _pool.Intern("1");
-#pragma warning disable S1135
-        // TODO (MLIR-own-types): this Add/Sub is an LLIR kind borrowed into MLIR; give MLIR its own kind with language-level semantics instead of borrowing the LLIR value.
-#pragma warning restore S1135
-        Emit(builder, downto ? (byte)LlirInstructionKind.Sub : (byte)LlirInstructionKind.Add,
+        Emit(builder, downto ? (byte)MlirInstructionKind.Subtract : (byte)MlirInstructionKind.Add,
             InstructionFlag.None, varOffset, oneOffset);
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, varOffset, tempOffset);
@@ -1331,10 +1313,7 @@ public sealed class HlirTreeToMlirTransformer
         if (tempOffset == 0)
             tempOffset = _biasScratchOffsets[scratch] = _pool.Intern(NewTemp());
         uint biasOffset = _pool.Intern("32768");
-#pragma warning disable S1135
-        // TODO (MLIR-own-types): this Add is an LLIR kind borrowed into MLIR; give MLIR its own kind with language-level semantics instead of borrowing the LLIR value.
-#pragma warning restore S1135
-        Emit(builder, (byte)LlirInstructionKind.Add, InstructionFlag.None, slot, biasOffset);
+        Emit(builder, (byte)MlirInstructionKind.Add, InstructionFlag.None, slot, biasOffset);
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
         return tempOffset;
     }
@@ -1481,10 +1460,7 @@ public sealed class HlirTreeToMlirTransformer
         }
         bool swapOperands = op is '>' or 'L';
 
-#pragma warning disable S1135
-        // TODO (MLIR-own-types): this Cmp, and the Transition and Bcs markers below, are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
-#pragma warning restore S1135
-        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None,
+Emit(builder, (byte)MlirInstructionKind.Compare, InstructionFlag.None,
             swapOperands ? rightSlot : leftSlot, swapOperands ? leftSlot : rightSlot);
         // Release the operand captures, not the bias scratch slots
         // that replaced them in leftSlot/rightSlot: the captures are
@@ -1498,12 +1474,12 @@ public sealed class HlirTreeToMlirTransformer
             // `=` is true exactly when equal and `<>` exactly when
             // not, so the marker follows from the op and the polarity.
             if ((op == '!') != branchWhenTrue)
-                Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
+                Emit(builder, (byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None);
             Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
             return;
         }
 
-        Emit(builder, (byte)LlirInstructionKind.Bcs, InstructionFlag.None);
+        Emit(builder, (byte)MlirInstructionKind.BranchOnGreaterOrEqual, InstructionFlag.None);
         bool carryWhenTrue = op is 'L' or 'G';
         if (carryWhenTrue == branchWhenTrue)
         {
@@ -1646,11 +1622,8 @@ public sealed class HlirTreeToMlirTransformer
     // is the skip/exit/else label in every caller.
     private void EmitBranchOnZero(InstListBuilder builder, uint slot, uint labelOffset)
     {
-#pragma warning disable S1135
-        // TODO (MLIR-own-types): this Cmp and the Transition marker below are LLIR kinds borrowed into MLIR; give MLIR its own kinds with language-level semantics instead of borrowing LLIR values.
-#pragma warning restore S1135
-        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, slot, 0);
-        Emit(builder, (byte)LlirInstructionKind.Transition, InstructionFlag.None);
+        Emit(builder, (byte)MlirInstructionKind.Compare, InstructionFlag.None, slot, 0);
+        Emit(builder, (byte)MlirInstructionKind.BranchOnEqual, InstructionFlag.None);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
     }
 
@@ -1659,10 +1632,7 @@ public sealed class HlirTreeToMlirTransformer
     // on Z clear).
     private void EmitBranchOnNonZero(InstListBuilder builder, uint slot, uint labelOffset)
     {
-#pragma warning disable S1135
-        // TODO (MLIR-own-types): this Cmp is an LLIR kind borrowed into MLIR; give MLIR its own comparison kind with language-level semantics instead of borrowing the LLIR value.
-#pragma warning restore S1135
-        Emit(builder, (byte)LlirInstructionKind.Cmp, InstructionFlag.None, slot, 0);
+        Emit(builder, (byte)MlirInstructionKind.Compare, InstructionFlag.None, slot, 0);
         Emit(builder, (byte)MlirInstructionKind.Branch, InstructionFlag.Conditional, (uint)BlockIdForLabel(labelOffset));
     }
 
