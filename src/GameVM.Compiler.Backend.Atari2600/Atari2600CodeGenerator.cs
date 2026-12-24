@@ -12,6 +12,7 @@ namespace GameVM.Compiler.Backend.Atari2600
     public class Atari2600CodeGenerator : ICodeGenerator, ICapabilityProvider
     {
         private const int RomSize = 4096; // 4K ROM
+        private const string LlirKindKey = "LlirKind";
         private const int VectorBaseOffset = 0x0FFC; // Offset from RomStartAddress for vectors ($FFFC - $F000)
 
         // Reset prologue emitted at the start of every ROM (13 bytes):
@@ -111,6 +112,8 @@ namespace GameVM.Compiler.Backend.Atari2600
                     LlirInstructionKind.BitwiseAnd => EmitBitwiseAnd(rom, ref currentAddress, operands),
                     LlirInstructionKind.BitwiseOr => EmitBitwiseOr(rom, ref currentAddress, operands),
                     LlirInstructionKind.BitwiseNot => EmitBitwiseNot(rom, ref currentAddress),
+                    LlirInstructionKind.LoadIndexed => EmitLoadIndexed(rom, ref currentAddress, operands),
+                    LlirInstructionKind.StoreIndexed => EmitStoreIndexed(rom, ref currentAddress, operands),
                     LlirInstructionKind.Cmp => EmitCmp(rom, ref currentAddress, operands, branchMarkers),
                     LlirInstructionKind.Assign => EmitAssign(rom, ref currentAddress, operands),
                     LlirInstructionKind.Label => EmitLabel(),
@@ -407,7 +410,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                     ErrorSeverity.Error,
                     new Dictionary<string, object?>
                     {
-                        ["LlirKind"] = nameof(LlirInstructionKind.Multiply),
+                        [LlirKindKey] = nameof(LlirInstructionKind.Multiply),
                         ["OperandCount"] = operands.Length,
                     });
 
@@ -494,7 +497,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                     ErrorSeverity.Error,
                     new Dictionary<string, object?>
                     {
-                        ["LlirKind"] = nameof(LlirInstructionKind.Multiply),
+                        [LlirKindKey] = nameof(LlirInstructionKind.Multiply),
                         ["OperandCount"] = operands.Length,
                     });
 
@@ -571,6 +574,104 @@ namespace GameVM.Compiler.Backend.Atari2600
                 rom[currentAddress++] = destHigh;
             }
             return size;
+        }
+
+        // LDX offset (zero-page or immediate), the shared entry of the
+        // indexed forms: the offset is a byte count from the array
+        // base, already accounting for lower bounds, strides, and
+        // element size, so base,X is the element.
+        private static void EmitLoadIndexRegister(byte[] rom, ref int currentAddress, uint offset, uint offsetIsAddress)
+        {
+            rom[currentAddress++] = offsetIsAddress != 0 ? (byte)0xA6 : (byte)0xA2; // LDX zp / LDX #imm
+            rom[currentAddress++] = (byte)offset;
+        }
+
+        private static void EmitLoadByteSource(byte[] rom, ref int currentAddress, uint value, uint isAddress)
+        {
+            rom[currentAddress++] = isAddress != 0 ? (byte)0xA5 : (byte)0xA9; // LDA zp / LDA #imm
+            rom[currentAddress++] = (byte)value;
+        }
+
+        /// <summary>
+        /// Reads one array element (see LlirInstructionKind.LoadIndexed):
+        /// LDX offset; LDA base,X leaves a one-byte element in A. A
+        /// two-byte element also stores both bytes to the destination
+        /// slots — STA dest; INX; LDA base,X; STA dest+1 — then reloads
+        /// the low byte, so A and the destination agree on the value a
+        /// following consumer reads either way.
+        /// </summary>
+        private static int EmitLoadIndexed(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands)
+        {
+            if (operands.Length < 5 || (operands[4] != 1 && operands[4] != 2))
+                throw MalformedIndexed(nameof(LlirInstructionKind.LoadIndexed), operands.Length,
+                    "five operands (destination, base, offset, offset-is-address, element size 1 or 2)");
+            int size = operands[4] == 2 ? 13 : 4;
+            if (currentAddress + size > RomSize)
+                return 0;
+            byte dest = (byte)operands[0];
+            byte baseAddr = (byte)operands[1];
+            EmitLoadIndexRegister(rom, ref currentAddress, operands[2], operands[3]);
+            rom[currentAddress++] = 0xB5; // LDA base,X
+            rom[currentAddress++] = baseAddr;
+            if (operands[4] == 2)
+            {
+                rom[currentAddress++] = 0x85; // STA dest
+                rom[currentAddress++] = dest;
+                rom[currentAddress++] = 0xE8; // INX
+                rom[currentAddress++] = 0xB5; // LDA base,X (high byte)
+                rom[currentAddress++] = baseAddr;
+                rom[currentAddress++] = 0x85; // STA dest+1
+                rom[currentAddress++] = (byte)(dest + 1);
+                rom[currentAddress++] = 0xA5; // LDA dest (low byte back in A)
+                rom[currentAddress++] = dest;
+            }
+            return size;
+        }
+
+        /// <summary>
+        /// Writes one array element (see LlirInstructionKind.StoreIndexed):
+        /// LDX offset; LDA low; STA base,X, and for a two-byte element
+        /// INX; LDA high; STA base,X. The value bytes are read from
+        /// their slots or immediates after X is loaded, so a value
+        /// slot the offset computation wrote is read at its final value.
+        /// </summary>
+        private static int EmitStoreIndexed(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands)
+        {
+            if (operands.Length < 8 || (operands[7] != 1 && operands[7] != 2))
+                throw MalformedIndexed(nameof(LlirInstructionKind.StoreIndexed), operands.Length,
+                    "eight operands (base, offset, offset-is-address, low value, " +
+                    "low-is-address, high value, high-is-address, element size 1 or 2)");
+            int size = operands[7] == 2 ? 11 : 6;
+            if (currentAddress + size > RomSize)
+                return 0;
+            byte baseAddr = (byte)operands[0];
+            EmitLoadIndexRegister(rom, ref currentAddress, operands[1], operands[2]);
+            EmitLoadByteSource(rom, ref currentAddress, operands[3], operands[4]);
+            rom[currentAddress++] = 0x95; // STA base,X
+            rom[currentAddress++] = baseAddr;
+            if (operands[7] == 2)
+            {
+                rom[currentAddress++] = 0xE8; // INX
+                EmitLoadByteSource(rom, ref currentAddress, operands[5], operands[6]);
+                rom[currentAddress++] = 0x95; // STA base,X (high byte)
+                rom[currentAddress++] = baseAddr;
+            }
+            return size;
+        }
+
+        private static GameVmException MalformedIndexed(string kindName, int operandCount, string expectation)
+        {
+            return new GameVmException(
+                ErrorCode.UnhandledLlirInstruction,
+                $"Atari2600CodeGenerator cannot emit LLIR {kindName} with {operandCount} " +
+                $"operand(s): a well-formed {kindName} carries {expectation}. Emitting " +
+                "nothing would silently drop the element access from the ROM.",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    [LlirKindKey] = kindName,
+                    ["OperandCount"] = operandCount,
+                });
         }
 
         private static int EmitCmp(byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands, BranchMarkers branchMarkers)
@@ -879,6 +980,12 @@ namespace GameVM.Compiler.Backend.Atari2600
                 // none of the three needs the carry-setup byte ADC/SBC use.
                 LlirInstructionKind.BitwiseAnd or LlirInstructionKind.BitwiseOr => 2,
                 LlirInstructionKind.BitwiseNot => 2,
+                // LDX offset; LDA base,X — plus, for a two-byte element,
+                // STA dest; INX; LDA base,X; STA dest+1; LDA dest.
+                LlirInstructionKind.LoadIndexed => op.Length >= 5 && op[4] == 2 ? 13 : 4,
+                // LDX offset; LDA low; STA base,X — plus, for a two-byte
+                // element, INX; LDA high; STA base,X.
+                LlirInstructionKind.StoreIndexed => op.Length >= 8 && op[7] == 2 ? 11 : 6,
                 LlirInstructionKind.Cmp => op.Length >= 1 ? 2 : 1,
                 LlirInstructionKind.Assign => op.Length >= 1 ? 4 : 0,
                 LlirInstructionKind.Branch => expandedBranch ? 5 : 2,
@@ -896,7 +1003,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                         ErrorSeverity.Error,
                         new Dictionary<string, object?>
                         {
-                            ["LlirKind"] = LlirKindName(k),
+                            [LlirKindKey] = LlirKindName(k),
                             ["LlirKindByte"] = k,
                         }),
             };

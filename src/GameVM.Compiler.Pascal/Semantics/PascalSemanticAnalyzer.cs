@@ -740,6 +740,22 @@ namespace GameVM.Compiler.Pascal.Semantics
                     ReportIntegerLiteralTypeMismatch(astTree, valueIdx, declaredOffset);
                 }
             }
+            else if (targetNode.Kind == (byte)PascalAstNodeKind.IndexedAccess)
+            {
+                // An element of an integer array is an integer target:
+                // the same literal check applies, or a string literal
+                // would reach lowering as a slot named after its text
+                // and the element would silently receive that slot's
+                // address instead of a value.
+                var targetChildren = astTree.Children(targetIdx);
+                if (targetChildren.Length > 0 &&
+                    TryResolveDeclaredVariable(astTree[targetChildren[0]].Payload, out uint baseOffset) &&
+                    _declaredTypes.TryGetValue(baseOffset, out string? baseType) &&
+                    IsNumericElementArrayType(baseType))
+                {
+                    ReportIntegerLiteralTypeMismatch(astTree, valueIdx, baseOffset, elementOfArray: true);
+                }
+            }
 
             // Never abort early — walk both children (skip target only when
             // it was an undefined Identifier, to avoid double-reporting).
@@ -753,10 +769,31 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// a string or boolean literal. A boolean literal's payload is the value
         /// itself (1/0), so it maps back to 'true'/'false' instead of resolving
         /// as a string-pool offset.</summary>
-        private void ReportIntegerLiteralTypeMismatch(AstTree astTree, int valueIdx, uint targetOffset)
+        /// <summary>Whether a declared type text is an array whose
+        /// element type is numeric (Integer, Word, Byte, ShortInt): the visitor
+        /// stores an inline array type as written, lowercased, so the
+        /// element type is the text after the last " of ".</summary>
+        private static bool IsNumericElementArrayType(string typeText)
         {
-            if (!_declaredTypes.TryGetValue(targetOffset, out string? targetType) ||
-                !string.Equals(targetType, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase))
+            string trimmed = typeText.Trim();
+            if (!trimmed.StartsWith("array", StringComparison.OrdinalIgnoreCase) &&
+                !trimmed.StartsWith("packed array", StringComparison.OrdinalIgnoreCase))
+                return false;
+            int ofIndex = trimmed.LastIndexOf(" of ", StringComparison.OrdinalIgnoreCase);
+            if (ofIndex < 0)
+                return false;
+            string element = trimmed.Substring(ofIndex + 4).Trim();
+            return string.Equals(element, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(element, "word", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(element, "byte", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(element, "shortint", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void ReportIntegerLiteralTypeMismatch(AstTree astTree, int valueIdx, uint targetOffset, bool elementOfArray = false)
+        {
+            if (!elementOfArray &&
+                (!_declaredTypes.TryGetValue(targetOffset, out string? targetType) ||
+                 !string.Equals(targetType, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase)))
                 return;
 
             string? valueText = StringOrBooleanLiteralText(astTree, valueIdx);
@@ -908,6 +945,11 @@ namespace GameVM.Compiler.Pascal.Semantics
                     return;
                 case PascalAstNodeKind.BinaryOp:
                 case PascalAstNodeKind.UnaryOp:
+                case PascalAstNodeKind.IndexedAccess:
+                    // The base identifier and every index expression are
+                    // checked like any other expression: an undeclared
+                    // array or index must be reported, not silently
+                    // lowered to a fresh slot.
                     foreach (int childIdx in astTree.Children(exprIdx))
                         ProcessExpression(astTree, childIdx);
                     return;

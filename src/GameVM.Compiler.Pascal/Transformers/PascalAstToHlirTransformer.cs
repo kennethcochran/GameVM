@@ -81,6 +81,35 @@ namespace GameVM.Compiler.Pascal.Transformers
         // to _callableScopes: a declaration's identity is computed
         // from its enclosing callable when the declaration is reached.
         private readonly List<(bool IsProgramEntry, string CallableIdentity)> _callableScopeContexts = new();
+
+        // Array shapes by declaring scope, innermost last, parallel to
+        // _identifierScopes: source name -> shape, or null for a name
+        // this scope declares as something other than an array (a
+        // scalar local shadowing an outer array must not let an
+        // indexed access resolve to the outer array's shape). A shape
+        // registers when its declaration is reached in walk order,
+        // like callable bindings, so visibility matches the analyzer.
+        private readonly List<Dictionary<string, ArrayShape?>> _arrayScopes = new();
+
+        /// <summary>The layout of a declared array: each dimension's
+        /// bounds in source order, the element size in bytes, and the
+        /// total storage the declaration reserves.</summary>
+        private sealed class ArrayShape
+        {
+            public ArrayShape(
+                (long Lower, long Upper)[] dimensions, int elementSize, int totalBytes, string elementType)
+            {
+                Dimensions = dimensions;
+                ElementSize = elementSize;
+                TotalBytes = totalBytes;
+                ElementType = elementType;
+            }
+
+            public (long Lower, long Upper)[] Dimensions { get; }
+            public int ElementSize { get; }
+            public int TotalBytes { get; }
+            public string ElementType { get; }
+        }
         private readonly SymbolTableBuilder _symbolBuilder = new();
         private readonly DeclarationContextBuilder _contextBuilder = new();
         private int _currentContextId;
@@ -100,6 +129,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             _identifierScopes.Clear();
             _callableScopes.Clear();
             _callableScopeContexts.Clear();
+            _arrayScopes.Clear();
             _currentContextId = _contextBuilder.Add(0, 0, ContextKind.Module);
 
             int programIdx = FindProgramRoot(astTree);
@@ -211,6 +241,13 @@ namespace GameVM.Compiler.Pascal.Transformers
             AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, callableIdentity, scope);
             CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
             var callableScope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            // Every name this callable declares shadows an outer array
+            // of the same name until its own declaration registers a
+            // shape (or confirms the shadow) in walk order.
+            var arrayScope = new Dictionary<string, ArrayShape?>(StringComparer.OrdinalIgnoreCase);
+            foreach (string declaredName in scope.Keys)
+                arrayScope[declaredName] = null;
+            _arrayScopes.Add(arrayScope);
             _identifierScopes.Add(scope);
             _callableScopes.Add(callableScope);
             _callableScopeContexts.Add((isProgramEntry, callableIdentity));
@@ -221,6 +258,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             }
             finally
             {
+                _arrayScopes.RemoveAt(_arrayScopes.Count - 1);
                 _identifierScopes.RemoveAt(_identifierScopes.Count - 1);
                 _callableScopes.RemoveAt(_callableScopes.Count - 1);
                 _callableScopeContexts.RemoveAt(_callableScopeContexts.Count - 1);
@@ -361,6 +399,9 @@ namespace GameVM.Compiler.Pascal.Transformers
             var identifierScope = _identifierScopes[_identifierScopes.Count - 1];
             if (!identifierScope.ContainsKey(name))
                 identifierScope[name] = identityOffset;
+            var arrayScope = _arrayScopes[_arrayScopes.Count - 1];
+            if (!arrayScope.ContainsKey(name))
+                arrayScope[name] = null;
         }
 
         // A program-level callable keeps its bare name, except one
@@ -538,6 +579,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                     // Constant definitions are hoisted into the body block by the
                     // visitor, so register the name and value before use.
                     RegisterConstant(astTree, stmtIdx);
+                    ShadowArrayShape(astTree, stmtIdx);
                     RegisterConstantSymbol(astTree, stmtIdx, (uint)_currentContextId);
                     return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
                 case PascalAstNodeKind.TypeDefinition:
@@ -600,10 +642,23 @@ namespace GameVM.Compiler.Pascal.Transformers
             }
             RegisterVariableSymbol(astTree, stmtIdx, (uint)_currentContextId);
 
+            // An array declaration reserves its whole extent: the HLIR
+            // payload carries the byte count so MLIR can reserve the
+            // storage at the declaration point. A scalar carries 0 and
+            // keeps the width-inferred single declaration assign.
+            string varName = _pool.Resolve(nameOffset);
+            string typeText = typeOffset != 0 ? _pool.Resolve(typeOffset) : string.Empty;
+            ArrayShape? shape = ParseArrayShape(typeText, varName);
+            if (_arrayScopes.Count > 0)
+                _arrayScopes[_arrayScopes.Count - 1][varName] = shape;
+
             int idHlir = _builder.Add((byte)HlirNodeKind.Identifier, 0, ResolveIdentifierSlot(nameOffset), HlirPayloadKind.PoolOffset);
             int typeHlir = _builder.Add((byte)HlirNodeKind.TypeReference, 0, typeOffset, HlirPayloadKind.PoolOffset);
 
-            return _builder.Add((byte)HlirNodeKind.VariableDeclaration, 0, 0, HlirPayloadKind.None, idHlir, typeHlir);
+            return _builder.Add((byte)HlirNodeKind.VariableDeclaration, 0,
+                shape != null ? (uint)shape.TotalBytes : 0,
+                shape != null ? HlirPayloadKind.Immediate : HlirPayloadKind.None,
+                idHlir, typeHlir);
         }
 
         private void RegisterVariableSymbol(AstTree astTree, int varDeclIdx, uint scopeId)
@@ -677,10 +732,57 @@ namespace GameVM.Compiler.Pascal.Transformers
             // Semantic validation (undefined variables, type mismatches) now runs in the
             // dedicated PascalSemanticAnalyzer pass before lowering; this transformer no
             // longer performs those checks.
+            RejectTooWideElementLiteral(astTree, targetIdx, valueIdx);
             int targetHlir = BuildExpression(astTree, targetIdx);
-            int valueHlir = BuildExpression(astTree, valueIdx);
+            int valueHlir = BuildCharElementValue(astTree, targetIdx, valueIdx)
+                ?? BuildExpression(astTree, valueIdx);
             if (targetHlir < 0 || valueHlir < 0) return -1;
             return _builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, targetHlir, valueHlir);
+        }
+
+        /// <summary>An element reserves one byte, so a literal that
+        /// provably exceeds one byte assigned to an element fails
+        /// loudly instead of silently truncating to its low byte.
+        /// Wider-than-byte element storage needs its own slice.</summary>
+        private void RejectTooWideElementLiteral(AstTree astTree, int targetIdx, int valueIdx)
+        {
+            if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.IndexedAccess)
+                return;
+            var valueNode = astTree[valueIdx];
+            bool negative = (PascalAstNodeKind)valueNode.Kind == PascalAstNodeKind.UnaryOp &&
+                            (char)valueNode.Payload == '-';
+            bool tooWide = (PascalAstNodeKind)valueNode.Kind == PascalAstNodeKind.LiteralInt &&
+                           uint.TryParse(_pool.Resolve(valueNode.Payload), out uint literal) &&
+                           literal > 255;
+            if (negative || tooWide)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    "A literal outside 0..255 cannot be stored in a one-byte array " +
+                    "element; wider-than-byte element storage is not supported yet, " +
+                    "and storing the low byte would silently change the value.");
+            }
+        }
+
+        /// <summary>A character literal assigned to a Char element
+        /// lowers to its code: the literal's text as a slot name would
+        /// silently store that slot's address in the element instead.
+        /// Null when the assignment is not that shape.</summary>
+        private int? BuildCharElementValue(AstTree astTree, int targetIdx, int valueIdx)
+        {
+            if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.IndexedAccess ||
+                (PascalAstNodeKind)astTree.GetKind(valueIdx) != PascalAstNodeKind.LiteralString)
+                return null;
+            var targetChildren = astTree.Children(targetIdx);
+            if (targetChildren.Length < 1)
+                return null;
+            string baseName = _pool.Resolve(astTree[targetChildren[0]].Payload);
+            if (LookupArrayShape(baseName)?.ElementType != "char")
+                return null;
+            string text = _pool.Resolve(astTree[valueIdx].Payload);
+            if (text.Length != 1)
+                return null;
+            return BuildLiteralHlir(text[0]);
         }
 
         private int ProcessExpressionStatement(AstTree astTree, int stmtIdx)
@@ -982,6 +1084,18 @@ namespace GameVM.Compiler.Pascal.Transformers
                 case PascalAstNodeKind.LiteralBool:
                     return _builder.Add((byte)HlirNodeKind.LiteralBool, 0, node.Payload, HlirPayloadKind.Immediate);
                 case PascalAstNodeKind.Identifier:
+                    if (LookupArrayShape(_pool.Resolve(node.Payload)) != null &&
+                        !_constantValues.ContainsKey(node.Payload))
+                    {
+                        // A whole array has no value lowering: copying
+                        // its base slot would silently move one element
+                        // (or an address) instead of the array.
+                        throw new GameVmException(
+                            ErrorCode.UnhandledInstruction,
+                            $"Array '{_pool.Resolve(node.Payload)}' used as a whole value; " +
+                            "only indexed element access is supported, and copying the " +
+                            "array's base slot would silently move the wrong data.");
+                    }
                     if (_constantValues.TryGetValue(node.Payload, out uint constVal))
                     {
                         // Named constant: fold to its literal value. Intern
@@ -1002,6 +1116,8 @@ namespace GameVM.Compiler.Pascal.Transformers
                     return BuildUnaryOp(astTree, exprIdx);
                 case PascalAstNodeKind.MethodCall:
                     return ProcessMethodCall(astTree, exprIdx);
+                case PascalAstNodeKind.IndexedAccess:
+                    return BuildIndexedAccess(astTree, exprIdx);
                 default:
                     return -1;
             }
@@ -1067,6 +1183,349 @@ namespace GameVM.Compiler.Pascal.Transformers
 #pragma warning restore S1135
                 _ => null,
             };
+        }
+
+        /// <summary>Records that a constant definition's name is not an
+        /// array in the current scope, shadowing any outer array of the
+        /// same name.</summary>
+        private void ShadowArrayShape(AstTree astTree, int constIdx)
+        {
+            var children = astTree.Children(constIdx);
+            if (children.Length < 1 || _arrayScopes.Count == 0)
+                return;
+            string name = _pool.Resolve(astTree[children[0]].Payload);
+            if (name.Length > 0)
+                _arrayScopes[_arrayScopes.Count - 1][name] = null;
+        }
+
+        /// <summary>The array shape a name resolves to: the innermost
+        /// scope declaring the name decides, exactly as identifier
+        /// slots resolve. Null when that declaration is not an array
+        /// (or no scope declares the name).</summary>
+        private ArrayShape? LookupArrayShape(string name)
+        {
+            for (int i = _arrayScopes.Count - 1; i >= 0; i--)
+            {
+                if (_arrayScopes[i].TryGetValue(name, out ArrayShape? shape))
+                    return shape;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Lowers an indexed access to an HLIR IndexedAccess whose
+        /// offset expression is base-relative byte addressing defined
+        /// once here: sum over dimensions of (index - lower bound)
+        /// times the dimension's stride in elements, times the element
+        /// size. Every index contributes in source order, so a[2, 3]
+        /// and a[3, 2] address different elements, and a lower bound
+        /// other than 1 shifts the first element to offset zero.
+        /// </summary>
+        private int BuildIndexedAccess(AstTree astTree, int exprIdx)
+        {
+            var children = astTree.Children(exprIdx);
+            if (children.Length < 2 ||
+                (PascalAstNodeKind)astTree.GetKind(children[0]) != PascalAstNodeKind.Identifier)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Indexed access at AST index {exprIdx} has no array identifier; " +
+                    "only an array variable can be indexed.");
+            }
+
+            uint baseOffset = astTree[children[0]].Payload;
+            string baseName = _pool.Resolve(baseOffset);
+            ArrayShape? shape = LookupArrayShape(baseName);
+            if (shape == null)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Indexed access on '{baseName}', which is not declared as an array " +
+                    "with a known shape in scope; indexing it would silently compute " +
+                    "an address from the wrong layout. Declare it with an inline " +
+                    "array type (for example 'array[1..10] of integer').");
+            }
+
+            int indexCount = children.Length - 1;
+            if (indexCount != shape.Dimensions.Length)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Indexed access on '{baseName}' supplies {indexCount} index(es) " +
+                    $"for a {shape.Dimensions.Length}-dimensional array; every " +
+                    "dimension needs exactly one index, or the element addressed " +
+                    "would not be the element written.");
+            }
+
+            int offsetHlir = -1;
+            for (int dim = 0; dim < shape.Dimensions.Length; dim++)
+            {
+                int termHlir = BuildExpression(astTree, children[dim + 1]);
+                if (termHlir < 0)
+                {
+                    throw new GameVmException(
+                        ErrorCode.UnhandledInstruction,
+                        $"Index {dim + 1} of the access on '{baseName}' did not lower " +
+                        "to an expression; the element address cannot be computed.");
+                }
+
+                long lower = shape.Dimensions[dim].Lower;
+                if (lower > 0)
+                    termHlir = BuildBinaryHlir('-', termHlir, BuildLiteralHlir(lower));
+                else if (lower < 0)
+                    termHlir = BuildBinaryHlir('+', termHlir, BuildLiteralHlir(-lower));
+
+                long strideBytes = DimensionStrideElements(shape, dim) * shape.ElementSize;
+                if (strideBytes != 1)
+                    termHlir = BuildBinaryHlir('*', termHlir, BuildLiteralHlir(strideBytes));
+
+                offsetHlir = offsetHlir < 0 ? termHlir : BuildBinaryHlir('+', offsetHlir, termHlir);
+            }
+
+            int baseHlir = _builder.Add((byte)HlirNodeKind.Identifier, 0,
+                ResolveIdentifierSlot(baseOffset), HlirPayloadKind.PoolOffset);
+            return _builder.Add((byte)HlirNodeKind.IndexedAccess, 0,
+                (uint)shape.ElementSize, HlirPayloadKind.Immediate, baseHlir, offsetHlir);
+        }
+
+        /// <summary>Elements one step in dimension <paramref name="dim"/>
+        /// skips: the product of the counts of every later dimension.</summary>
+        private static long DimensionStrideElements(ArrayShape shape, int dim)
+        {
+            long stride = 1;
+            for (int later = dim + 1; later < shape.Dimensions.Length; later++)
+                stride *= shape.Dimensions[later].Upper - shape.Dimensions[later].Lower + 1;
+            return stride;
+        }
+
+        private int BuildLiteralHlir(long value)
+        {
+            return _builder.Add((byte)HlirNodeKind.LiteralInt, 0,
+                _pool.Intern(value.ToString()), HlirPayloadKind.Immediate);
+        }
+
+        private int BuildBinaryHlir(char op, int leftHlir, int rightHlir)
+        {
+            return _builder.Add((byte)HlirNodeKind.BinaryOp, 0, (uint)op,
+                HlirPayloadKind.Immediate, leftHlir, rightHlir);
+        }
+
+        /// <summary>
+        /// Parses an inline array type text ('array[5..10] of integer',
+        /// 'array[1..3, 1..3] of integer', a nested array element type)
+        /// into its shape, or returns null when the type is not an
+        /// array type. An array type this lowering cannot lay out —
+        /// dynamic arrays, a non-integer index type, an element type
+        /// with no known size — fails loudly at the declaration:
+        /// reserving one slot for it, as a scalar declaration would,
+        /// silently overlaps every element with its neighbours.
+        /// </summary>
+        private ArrayShape? ParseArrayShape(string typeText, string varName)
+        {
+            string text = typeText.Trim();
+            string rest = StripPackedPrefix(text);
+            if (!StartsWithWord(rest, "array"))
+                return null;
+            return ParseArrayType(rest, varName, typeText);
+        }
+
+        private ArrayShape ParseArrayType(string text, string varName, string wholeTypeText)
+        {
+            string rest = StripPackedPrefix(text.Trim());
+            rest = rest.Substring("array".Length).TrimStart();
+            if (rest.Length == 0 || (rest[0] != '[' && !rest.StartsWith("(.", StringComparison.Ordinal)))
+            {
+                throw UnsupportedArrayType(varName, wholeTypeText,
+                    "a dynamic array has no fixed extent to reserve");
+            }
+
+            int bracketLength = rest[0] == '[' ? 1 : 2;
+            int closeIndex = FindDimensionListEnd(rest, bracketLength);
+            if (closeIndex < 0)
+                throw UnsupportedArrayType(varName, wholeTypeText, "the dimension list is not closed");
+
+            string dimensionList = rest.Substring(bracketLength, closeIndex - bracketLength);
+            string afterDimensions = rest.Substring(closeIndex + bracketLength).TrimStart();
+            if (!StartsWithWord(afterDimensions, "of"))
+                throw UnsupportedArrayType(varName, wholeTypeText, "the element type is missing");
+            string elementText = afterDimensions.Substring("of".Length).Trim();
+
+            var dimensions = new List<(long Lower, long Upper)>();
+            foreach (string dimensionText in SplitTopLevel(dimensionList))
+                dimensions.Add(ParseDimensionBounds(dimensionText, varName, wholeTypeText));
+
+            int elementSize;
+            string elementType;
+            string elementRest = StripPackedPrefix(elementText);
+            if (StartsWithWord(elementRest, "array"))
+            {
+                ArrayShape nested = ParseArrayType(elementRest, varName, wholeTypeText);
+                dimensions.AddRange(nested.Dimensions);
+                elementSize = nested.ElementSize;
+                elementType = nested.ElementType;
+            }
+            else
+            {
+                elementSize = ElementSizeOf(elementText, varName, wholeTypeText);
+                elementType = elementText.Trim().ToLowerInvariant();
+            }
+
+            long totalBytes;
+            try
+            {
+                long elementCount = 1;
+                foreach ((long lower, long upper) in dimensions)
+                {
+                    if (upper < lower)
+                    {
+                        throw UnsupportedArrayType(varName, wholeTypeText,
+                            $"dimension {lower}..{upper} is empty");
+                    }
+                    elementCount = checked(elementCount * (upper - lower + 1));
+                }
+                totalBytes = checked(elementCount * elementSize);
+            }
+            catch (OverflowException)
+            {
+                throw UnsupportedArrayType(varName, wholeTypeText, "the array is too large to reserve");
+            }
+            if (totalBytes > int.MaxValue)
+                throw UnsupportedArrayType(varName, wholeTypeText, "the array is too large to reserve");
+            return new ArrayShape(dimensions.ToArray(), elementSize, (int)totalBytes, elementType);
+        }
+
+        /// <summary>Index of the bracket closing the dimension list that
+        /// opens at <paramref name="bracketLength"/>, or -1. Dimension
+        /// bounds contain no brackets, but a bound written with the
+        /// alternative bracket spelling still closes the list.</summary>
+        private static int FindDimensionListEnd(string text, int bracketLength)
+        {
+            for (int i = bracketLength; i < text.Length; i++)
+            {
+                if (text[i] == ']')
+                    return i;
+                if (text[i] == '.' && i + 1 < text.Length && text[i + 1] == ')')
+                    return i;
+            }
+            return -1;
+        }
+
+        /// <summary>Splits on commas that are not nested in brackets or
+        /// parentheses, so an enumerated element type or a nested array
+        /// dimension list stays one piece.</summary>
+        private static List<string> SplitTopLevel(string text)
+        {
+            var parts = new List<string>();
+            int depth = 0;
+            int start = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '[' || text[i] == '(')
+                    depth++;
+                else if (text[i] == ']' || text[i] == ')')
+                    depth--;
+                else if (text[i] == ',' && depth == 0)
+                {
+                    parts.Add(text.Substring(start, i - start));
+                    start = i + 1;
+                }
+            }
+            parts.Add(text.Substring(start));
+            return parts;
+        }
+
+        private (long Lower, long Upper) ParseDimensionBounds(
+            string dimensionText, string varName, string wholeTypeText)
+        {
+            string[] bounds = dimensionText.Split(new[] { ".." }, StringSplitOptions.None);
+            if (bounds.Length != 2)
+            {
+                throw UnsupportedArrayType(varName, wholeTypeText,
+                    $"index type '{dimensionText.Trim()}' is not an integer subrange; " +
+                    "only integer-bounded dimensions have a known layout");
+            }
+            return (ParseBound(bounds[0], varName, wholeTypeText),
+                    ParseBound(bounds[1], varName, wholeTypeText));
+        }
+
+        /// <summary>An integer bound: a signed literal, or a named
+        /// integer constant declared before the array.</summary>
+        private long ParseBound(string boundText, string varName, string wholeTypeText)
+        {
+            string bound = boundText.Trim();
+            if (long.TryParse(bound, out long literal))
+                return literal;
+            uint? namedConstant = _constantValues
+                .Where(constant => string.Equals(
+                    _pool.Resolve(constant.Key), bound, StringComparison.OrdinalIgnoreCase))
+                .Select(constant => (uint?)constant.Value)
+                .FirstOrDefault();
+            if (namedConstant.HasValue)
+                return namedConstant.Value;
+            throw UnsupportedArrayType(varName, wholeTypeText,
+                $"bound '{bound}' is not an integer literal or a declared integer constant");
+        }
+
+        /// <summary>
+        /// Storage size of one element: one byte, the allocation an
+        /// Integer variable holding byte-fitting values takes today.
+        /// Wider-than-byte element storage is not claimed by this
+        /// slice, so an element type whose values need more — a
+        /// signed or wide subrange, ShortInt, Real, String, LongInt,
+        /// a named or structured type — fails loudly at the
+        /// declaration instead of reserving a size that would
+        /// silently truncate or sign-flip its values. A literal that
+        /// provably exceeds one byte assigned to an element likewise
+        /// fails loudly (see ProcessAssignment).
+        /// </summary>
+        private static int ElementSizeOf(string elementText, string varName, string wholeTypeText)
+        {
+            string element = elementText.Trim();
+            switch (element.ToLowerInvariant())
+            {
+                case "integer":
+                case "word":
+                case "byte":
+                case "char":
+                case "boolean":
+                    return 1;
+            }
+
+            string[] bounds = element.Split(new[] { ".." }, StringSplitOptions.None);
+            if (bounds.Length == 2 &&
+                long.TryParse(bounds[0].Trim(), out long lower) &&
+                long.TryParse(bounds[1].Trim(), out long upper))
+            {
+                if (lower >= 0 && upper <= 255)
+                    return 1;
+                throw UnsupportedArrayType(varName, wholeTypeText,
+                    $"element subrange {lower}..{upper} needs wider-than-byte element storage");
+            }
+
+            throw UnsupportedArrayType(varName, wholeTypeText,
+                $"element type '{element}' has no known element size");
+        }
+
+        private static string StripPackedPrefix(string text)
+        {
+            string trimmed = text.TrimStart();
+            return StartsWithWord(trimmed, "packed")
+                ? trimmed.Substring("packed".Length).TrimStart()
+                : trimmed;
+        }
+
+        private static bool StartsWithWord(string text, string word)
+        {
+            return text.StartsWith(word, StringComparison.OrdinalIgnoreCase) &&
+                   (text.Length == word.Length || !char.IsLetterOrDigit(text[word.Length]));
+        }
+
+        private static GameVmException UnsupportedArrayType(string varName, string typeText, string reason)
+        {
+            return new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"Array '{varName}' of type '{typeText.Trim()}' cannot be laid out: {reason}. " +
+                "Reserving scalar storage for it would silently overlap its elements.");
         }
 
         private int BuildUnaryOp(AstTree astTree, int exprIdx)

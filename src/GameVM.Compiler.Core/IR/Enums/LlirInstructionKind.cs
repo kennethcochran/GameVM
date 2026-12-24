@@ -119,4 +119,25 @@ public enum LlirInstructionKind : byte
     /// EOR #$FF and leaves the complement in the accumulator.
     /// </summary>
     BitwiseNot = 213,
+
+    /// <summary>
+    /// LoadIndexed: reads one array element. Operands are [destination
+    /// address, base address, offset value, offset-is-address,
+    /// element size in bytes]. The backend loads the offset into the
+    /// index register and reads base+offset; a two-byte element also
+    /// stores both bytes to the destination slots (low first) and
+    /// leaves the low byte in the accumulator, a one-byte element
+    /// leaves its byte in the accumulator.
+    /// </summary>
+    LoadIndexed = 214,
+
+    /// <summary>
+    /// StoreIndexed: writes one array element. Operands are [base
+    /// address, offset value, offset-is-address, low-byte value,
+    /// low-byte-is-address, high-byte value, high-byte-is-address,
+    /// element size in bytes]. The backend loads the offset into the
+    /// index register and stores the value byte(s) at base+offset,
+    /// low byte first.
+    /// </summary>
+    StoreIndexed = 215,
 }

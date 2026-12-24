@@ -1,0 +1,200 @@
+using GameVM.Compiler.Core.IR.Hlir;
+
+namespace GameVM.Compiler.Pascal.Tests.Transformers
+{
+    /// <summary>
+    /// Indexed-access lowering at the Pascal frontend seam: an array
+    /// declaration reserves its whole extent, an indexed access
+    /// carries the element size, and shapes with no known layout fail
+    /// loudly instead of reserving scalar storage for an array.
+    /// </summary>
+    [TestFixture]
+    public class PascalIndexedAccessTests
+    {
+        private static (PascalFrontend Frontend, int HlirCount) Parse(string source)
+        {
+            var frontend = new PascalFrontend();
+            var result = frontend.ParseToHlir(source);
+            return (frontend, result.Hlir.Count);
+        }
+
+        private static List<HlirNode> NodesOfKind(PascalFrontend frontend, string source, HlirNodeKind kind)
+        {
+            var result = frontend.ParseToHlir(source);
+            var nodes = new List<HlirNode>();
+            for (int i = 0; i < result.Hlir.Count; i++)
+            {
+                if ((HlirNodeKind)result.Hlir[i].Kind == kind)
+                    nodes.Add(result.Hlir[i]);
+            }
+            return nodes;
+        }
+
+        [Test]
+        public void ArrayDeclaration_ReservesWholeExtent()
+        {
+            // Six Integer elements at one byte each — the allocation
+            // an Integer holding byte-fitting values takes today: the
+            // declaration payload is the 6-byte extent MLIR reserves,
+            // not the one slot a scalar declaration would take.
+            var frontend = new PascalFrontend();
+            var declarations = NodesOfKind(frontend, @"
+                program Test;
+                var a: array[5..10] of Integer;
+                var x: Integer;
+                begin
+                    x := a[5];
+                end.", HlirNodeKind.VariableDeclaration);
+
+            Assert.That(declarations.Select(d => d.Payload), Does.Contain(6u),
+                "array[5..10] of Integer reserves 6 elements x 1 byte");
+            Assert.That(declarations.Select(d => d.Payload), Does.Contain(0u),
+                "the scalar declaration keeps payload 0");
+        }
+
+        [Test]
+        public void IndexedAccess_CarriesElementSize()
+        {
+            var frontend = new PascalFrontend();
+            var accesses = NodesOfKind(frontend, @"
+                program Test;
+                var a: array[1..10] of Integer;
+                var b: array[1..10] of Byte;
+                var x: Integer;
+                begin
+                    a[2] := 30;
+                    x := a[2] + b[3];
+                end.", HlirNodeKind.IndexedAccess);
+
+            Assert.That(accesses.Select(a => a.Payload), Is.EquivalentTo(new uint[] { 1, 1, 1 }),
+                "elements reserve one byte, the allocation Integer takes today");
+        }
+
+        [Test]
+        public void TooWideLiteralElementAssignment_FailsLoudly()
+        {
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[1..10] of Integer;
+                begin
+                    a[2] := 300;
+                end.");
+
+            Assert.That(count, Is.EqualTo(0));
+            Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+        }
+
+        [Test]
+        public void WholeArrayAssignment_FailsLoudly()
+        {
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[1..10] of Integer;
+                var b: array[1..10] of Integer;
+                begin
+                    a := b;
+                end.");
+
+            Assert.That(count, Is.EqualTo(0));
+            Assert.That(frontend.LastParseErrors, Has.Some.Contains("whole value"));
+        }
+
+        [Test]
+        public void IndexCountMismatch_FailsLoudly()
+        {
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[1..3, 1..3] of Integer;
+                var x: Integer;
+                begin
+                    x := a[2];
+                end.");
+
+            Assert.That(count, Is.EqualTo(0));
+            Assert.That(frontend.LastParseErrors, Has.Some.Contains("2-dimensional"));
+        }
+
+        [Test]
+        public void DynamicArray_FailsLoudly()
+        {
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array of Integer;
+                begin
+                end.");
+
+            // The grammar itself rejects the dynamic form; either way
+            // it fails loudly rather than reserving scalar storage.
+            Assert.That(count, Is.EqualTo(0));
+            Assert.That(frontend.LastParseErrors, Is.Not.Empty);
+        }
+
+        [Test]
+        public void UnsupportedElementType_FailsLoudly()
+        {
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[1..10] of Real;
+                begin
+                end.");
+
+            Assert.That(count, Is.EqualTo(0));
+            Assert.That(frontend.LastParseErrors, Has.Some.Contains("no known element size"));
+        }
+
+        [Test]
+        public void GlobalArray_AccessibleInsideProcedure()
+        {
+            var (_, count) = Parse(@"
+                program Test;
+                var a: array[1..10] of Integer;
+                var x: Integer;
+                procedure ReadFirst;
+                begin
+                    x := a[1];
+                end;
+                begin
+                    ReadFirst;
+                end.");
+
+            Assert.That(count, Is.GreaterThan(0));
+        }
+
+        [Test]
+        public void ScalarLocal_ShadowsOuterArray()
+        {
+            // The procedure's scalar x shadows the global array x:
+            // indexing it must not resolve to the outer array's shape.
+            var (frontend, count) = Parse(@"
+                program Test;
+                var x: array[1..10] of Integer;
+                var y: Integer;
+                procedure P;
+                var x: Integer;
+                begin
+                    y := x[1];
+                end;
+                begin
+                    P;
+                end.");
+
+            Assert.That(count, Is.EqualTo(0));
+            Assert.That(frontend.LastParseErrors, Has.Some.Contains("not declared as an array"));
+        }
+
+        [Test]
+        public void UndefinedIndexVariable_IsReported()
+        {
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[1..10] of Integer;
+                var x: Integer;
+                begin
+                    x := a[missing];
+                end.");
+
+            Assert.That(count, Is.EqualTo(0));
+            Assert.That(frontend.LastParseErrors, Has.Some.Contains("Undefined variable 'missing'"));
+        }
+    }
+}

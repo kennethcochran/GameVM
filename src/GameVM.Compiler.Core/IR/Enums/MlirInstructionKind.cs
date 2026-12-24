@@ -99,6 +99,26 @@ namespace GameVM.Compiler.Core.IR
         ClassDeclaration = 26,
 
         /// <summary>Namespace declaration</summary>
-        NamespaceDeclaration = 27
+        NamespaceDeclaration = 27,
+
+        /// <summary>ReserveStorage: reserves contiguous storage for a
+        /// declared array; operands are [name pool offset, byte count].
+        /// Emits no code — the storage starts zeroed like every other
+        /// variable — but allocation must hand out the whole extent at
+        /// the declaration point so indexed accesses reach every element
+        /// and no later variable lands inside the array.</summary>
+        ReserveStorage = 28,
+
+        /// <summary>IndexedRead: reads one array element into a result
+        /// temp; operands are [result temp pool offset, base pool offset,
+        /// byte-offset slot, element size in bytes]. The offset already
+        /// accounts for lower bounds, strides, and element size.</summary>
+        IndexedRead = 29,
+
+        /// <summary>IndexedWrite: writes one array element; operands are
+        /// [base pool offset, byte-offset slot, value slot, element size
+        /// in bytes]. The offset already accounts for lower bounds,
+        /// strides, and element size.</summary>
+        IndexedWrite = 30
     }
 }
