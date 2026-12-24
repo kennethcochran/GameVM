@@ -6,7 +6,7 @@
         },
         {
             "description": "Project glossary: the ubiquitous language for compiler concepts.",
-            "path": "CONTEXT.md"
+            "path": "GLOSSARY.md"
         },
         {
             "description": "Compiler architecture, development guidelines, and code standards.",
