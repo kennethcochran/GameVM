@@ -81,10 +81,13 @@ line of rejected synonyms. Only project-specific terms belong.
 
 ## Work tracking
 
-Work is tracked as GitHub Issues; the spec is failing test files
-committed red — NUnit (`test/GameVM.Compiler.*.Tests/`) for unit
-behavior, Reqnroll (`test/GameVM.Compiler.Specs/`) for acceptance
-and end-to-end. See `docs/agents/issue-tracker.md`,
+Work is tracked as GitHub Issues. A behavior slice's spec is
+failing test files committed red — NUnit
+(`test/GameVM.Compiler.*.Tests/`) for unit behavior, Reqnroll
+(`test/GameVM.Compiler.Specs/`) for acceptance and end-to-end. A
+nonfunctional slice's spec instead states acceptance criteria and
+how the result will be observed, with no failing tests. See
+`docs/agents/issue-tracker.md`,
 `docs/agents/triage-labels.md`, `docs/agents/domain.md`.
 
 The gates, for any agent given only this repo:
