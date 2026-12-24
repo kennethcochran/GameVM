@@ -7,9 +7,10 @@ For agents touching compiler source under `src/`. Supplements the
 
 - **HLIR**: language-agnostic tree preserving high-level semantics.
 - **MLIR**: control-flow graph; optimizations and resource
-  management. The intended design gives MLIR its own types, with
-  no LLIR types; arithmetic and branch markers still borrow LLIR
-  kinds, and separating them is tracked under `MLIR-own-types`.
+  management. MLIR has its own types and kinds, with no LLIR
+  types and no borrowing of LLIR vocabulary — analyzer GVM007
+  enforces the boundary. New code follows the own-types design;
+  there is no remaining borrowing to copy.
 - **LLIR**: accumulator-based virtual ISA, close to machine code.
   Definitions live in `GameVM.Compiler.Core/IR/`; there is no
   separate ISA document. `LowLevelIR.cs` is the obsolete legacy
@@ -74,7 +75,9 @@ because the code changed. If a guide is wrong or missing, file it at
 ## Sonar
 
 After changing code, check SonarCloud for the pull request: zero
-open issues is the bar; never suppress one (root rule 3). Nudge sees
+open issues on the PR is the bar — not merely zero new — checked
+on the non-draft head (SonarCloud does not analyze drafts, so a
+draft's zero is not evidence); never suppress one (root rule 3). Nudge sees
 only build diagnostics — inactive, info-level, and non-C# rules
 surface only in the SonarCloud scan, so decompose proactively
 rather than waiting for Sonar to flag complexity.
@@ -93,4 +96,8 @@ rather than waiting for Sonar to flag complexity.
 Add a `LlirInstructionKind` value
 (`GameVM.Compiler.Core/IR/Enums/LlirInstructionKind.cs`), emit it
 from the lowering transformer, handle it in optimizer passes,
-implement it in target backends, add test cases.
+implement it in target backends, add test cases, and update the
+glossary/docs if a term or documented behavior changes. Every
+backend and optimizer pass either handles the new kind or fails
+loudly on it (root rule 4) — an unhandled case that silently
+falls through is a defect, never a default.

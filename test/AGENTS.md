@@ -7,13 +7,20 @@ For agents writing tests under `test/`. Supplements the
 - Acceptance/end-to-end: Reqnroll/Gherkin,
   `test/GameVM.Compiler.Specs/`.
 - A `Then` step asserts observable behavior, never emitted bytes.
-  Exact codegen belongs in NUnit; a byte pin needs a comment naming
-  the silent miscompile it guards.
+  Exact codegen belongs in NUnit, where a byte pin needs a
+  comment naming the silent miscompile it guards. That comment
+  requirement applies to NUnit pins; in Gherkin there are no
+  byte pins at all (below).
 - Every assertion must discriminate: it fails if the behavior is
   wrong, and no skip, fallback, or early exit bypasses it.
 - The hex-sequence step (`the output binary should contain the
-  hex sequence`) is not available for new scenarios; assert what
-  the programmer observes, via the behavioral step library.
+  hex sequence`) is not available for new scenarios, with no
+  guarded-pin exception; assert what the programmer observes,
+  via the behavioral step library. Pre-existing pins are
+  grandfathered history to migrate, never a pattern to copy.
+- Naming follows `src/AGENTS.md`: PascalCase types and methods,
+  camelCase variables, UPPER_SNAKE_CASE constants — tests
+  included.
 
 ## MAME scenarios
 
@@ -21,4 +28,7 @@ For agents writing tests under `test/`. Supplements the
 compiled ROMs in real MAME (`dotnet run --project
 src/GameVM.DevTools -- mame install`). Without MAME or a display,
 scenarios report skipped, not failed. `GAMEVM_SKIP_MAME=1` forces
-the skip.
+the skip and is for local iteration only. A skipped scenario is
+unverified, not passed: it blocks a merge-ready report until the
+scenario has run somewhere (CI counts), and whoever reports
+results names the skip rather than letting it read as a pass.
