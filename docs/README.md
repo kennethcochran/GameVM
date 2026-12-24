@@ -10,9 +10,9 @@ GameVM documentation keeps agents and humans on the same page and prevents aspir
 |---|---|
 | [`GLOSSARY.md`](../GLOSSARY.md) | Shared vocabulary: canonical term definitions and avoided synonyms. Vocabulary only, no implementation detail. |
 | [`docs/adr/`](adr/) | Architectural Decision Records — immutable `why` records (e.g. SoA over OOP AST). |
-| GitHub Issues | In-flight planned work — one issue per feature or slice. (Specs are the failing test files.) |
+| GitHub Issues | In-flight planned work — one issue per feature or slice. (A behavior slice's spec is the failing test files; a nonfunctional slice's spec states acceptance criteria and how the result will be observed, with no failing tests.) |
 
-> `docs/` is strictly **what exists**, with two exceptions: ADRs, and documents recording an approved decision that state plainly at the top that the behavior is not yet implemented. Planned work otherwise lives as failing test files (tracked as GitHub issues) until implemented. See [`docs/AGENTS.md`](AGENTS.md) and [`docs/DOC-IMPACT.md`](DOC-IMPACT.md).
+> `docs/` is strictly **what exists**, with two exceptions: ADRs, and documents recording an approved decision that state plainly at the top that the behavior is not yet implemented. Planned work otherwise lives as failing test files for a behavior slice (tracked as GitHub issues) until implemented; a nonfunctional slice's spec instead states acceptance criteria and how the result will be observed, with no failing tests. See [`docs/AGENTS.md`](AGENTS.md) and [`docs/DOC-IMPACT.md`](DOC-IMPACT.md).
 
 ## Documentation in this directory
 
