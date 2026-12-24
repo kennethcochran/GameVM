@@ -90,8 +90,11 @@ and end-to-end. See `docs/agents/issue-tracker.md`,
 The gates, for any agent given only this repo:
 
 - A slice starts as a proposal issue. Spec preparation starts
-  only on the maintainer's `proposal-approved` label; the spec
-  is a draft PR of failing tests; implementation starts only on
+  only on the maintainer's `proposal-approved` label; a behavior
+  slice's spec is a draft PR of failing tests, and a
+  nonfunctional slice (rule 2) needs no failing-test spec — its
+  spec states acceptance criteria and how the result will be
+  observed instead. Implementation starts only on
   his `spec-approved` label. An approval counts only from a
   signal whose actor is the maintainer himself — never apply an
   approval label on his behalf, and never advance work on an

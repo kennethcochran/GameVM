@@ -8,8 +8,14 @@ For agents touching compiler source under `src/`. Supplements the
 - **HLIR**: language-agnostic tree preserving high-level semantics.
 - **MLIR**: control-flow graph; optimizations and resource
   management. MLIR has its own types and kinds, with no LLIR
-  types and no borrowing of LLIR vocabulary — analyzer GVM007
-  enforces the boundary. New code follows the own-types design;
+  types and no borrowing of LLIR vocabulary. Analyzer GVM007
+  guards part of that boundary: MLIR code may not reference
+  LLIR types, cast between the MLIR and LLIR kind enums, or
+  name an `MlirInstructionKind` member with a word from its
+  fixed low-level word set. That set is not exhaustive — an
+  LLIR name outside it (for example `Bne`) passes the name
+  check — so a clean GVM007 result does not by itself prove
+  the boundary held. New code follows the own-types design;
   there is no remaining borrowing to copy.
 - **LLIR**: accumulator-based virtual ISA, close to machine code.
   Definitions live in `GameVM.Compiler.Core/IR/`; there is no

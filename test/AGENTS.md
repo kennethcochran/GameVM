@@ -30,5 +30,7 @@ src/GameVM.DevTools -- mame install`). Without MAME or a display,
 scenarios report skipped, not failed. `GAMEVM_SKIP_MAME=1` forces
 the skip and is for local iteration only. A skipped scenario is
 unverified, not passed: it blocks a merge-ready report until the
-scenario has run somewhere (CI counts), and whoever reports
-results names the skip rather than letting it read as a pass.
+scenario has passed on the current head (a CI run of that head
+counts; a pass on an earlier revision does not), and whoever
+reports results names the skip rather than letting it read as a
+pass.
