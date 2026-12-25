@@ -485,6 +485,14 @@ public class PascalSemanticAnalyzerTests
     }
 
     [Test]
+    public void RealVariableDeclarationIsRejectedWithClearError()
+    {
+        var errors = Analyze("program Test;\nvar x: real;\nbegin\n  x := 1;\nend.");
+        Assert.That(errors, Is.Not.Empty, "A real variable declaration must be rejected with a clear error");
+        Assert.That(errors[0].Message, Does.Contain("real"), "The error must name the real type");
+    }
+
+    [Test]
     public void Analyze_ParameterDeclaredWithUndeclaredType_ReportsUndefinedType()
     {
         // A procedure parameter with a type name that is neither built in

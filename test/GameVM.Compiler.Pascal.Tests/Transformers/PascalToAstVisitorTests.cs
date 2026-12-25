@@ -1,3 +1,4 @@
+using GameVM.Compiler.Pascal;
 using GameVM.Compiler.Pascal.Ast;
 
 using GameVM.Compiler.Pascal.ANTLR;
@@ -948,6 +949,36 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     "the argument must be the literal 5, not the callee name");
                 Assert.That(visitor.StringPool.Resolve(tree[callChildren[0]].Payload), Is.EqualTo("5"));
             }
+        }
+
+        [Test]
+        public void RealLiteralIsRejectedWithClearError()
+        {
+            // A real literal must be rejected with a clear error naming
+            // the real, through the frontend's error surface — not
+            // silently compiled as an integer literal (today
+            // VisitUnsignedReal emits LiteralInt for "3.14"), and not
+            // silently dropped to a Nop either: an absence assertion
+            // ("no LiteralInt node") would pass on the drop, so this
+            // asserts the positive diagnostic and that no HLIR is
+            // produced. Whether the diagnostic comes from the semantic
+            // analyzer or a loud frontend failure is the
+            // implementation's choice; the error must name the real.
+            var frontend = new PascalFrontend();
+            var result = frontend.ParseToHlir(
+                "program Test;\n" +
+                "var x: integer;\n" +
+                "begin\n" +
+                "  x := 3.14;\n" +
+                "end.");
+
+            Assert.That(frontend.LastParseErrors, Is.Not.Null.And.Not.Empty,
+                "a real literal must be rejected with a clear error, not compiled as an integer or dropped");
+            Assert.That(frontend.LastParseErrors!,
+                Has.Some.Contains("real").IgnoreCase,
+                "the error must name the real literal/type being rejected");
+            Assert.That(result.Hlir.Count, Is.Zero,
+                "no HLIR may be produced for a program containing a real literal");
         }
     }
 }
