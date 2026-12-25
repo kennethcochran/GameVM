@@ -183,6 +183,83 @@ Feature: MAME Execution Validation
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 03"
 
+  Scenario: Function Call Returns The Value Assigned To The Function Name
+    Given the following Pascal program:
+      """
+      program FunctionReturn;
+      var x: integer;
+      var y: integer;
+      function Seven(n: Integer): Integer;
+      begin
+          Seven := 42;
+          y := 7;
+      end;
+      begin
+          x := Seven(0);
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # x allocates to $80 and y to $81. Seven returns 42 by assigning its
+    # function name, then does other work (y := 7) before returning, so
+    # the value x receives must be the returned 42 ($2A), not the 7 the
+    # callee computed last. Seven takes a parameter because that is the
+    # call shape the frontend accepts: parameter passing and arity
+    # checking landed with PR #83, and a bare zero-argument call is
+    # still rejected as an undefined variable.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 2A"
+    And MAME execution output should contain "$81: 07"
+
+  Scenario: Function Return Value Is Used In An Expression
+    Given the following Pascal program:
+      """
+      program FunctionReturnExpression;
+      var x: integer;
+      var y: integer;
+      function Seven(n: Integer): Integer;
+      begin
+          Seven := 42;
+          y := 7;
+      end;
+      begin
+          x := Seven(0) + 1;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # The call's value feeds the addition: x must become 42 + 1 = 43
+    # ($2B) in RAM at $80, not 7 + 1 from the callee's last assignment.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 2B"
+
+  Scenario: Each Function Call Returns Its Own Value
+    Given the following Pascal program:
+      """
+      program FunctionReturnTwice;
+      var x: integer;
+      var y: integer;
+      function Seven(n: Integer): Integer;
+      begin
+          y := y + 1;
+          Seven := y;
+      end;
+      begin
+          y := 40;
+          x := Seven(0) + Seven(0);
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # The first call returns 41 and the second 42, so x ($80) must
+    # hold 83 ($53) and y must end at 42 ($2A). The wide addition
+    # result occupies the $80-$81 pair, so y allocates to $82.
+    # Capturing each call's value at call time is what keeps the first
+    # result from being overwritten by the second call.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 53"
+    And MAME execution output should contain "$82: 2A"
+
   Scenario: Arithmetic Bitwise Comparison And Case Keep Their Meaning
     Given the following Pascal program:
       """
