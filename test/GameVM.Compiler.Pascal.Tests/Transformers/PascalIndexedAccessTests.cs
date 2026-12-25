@@ -80,8 +80,11 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     a[2] := 300;
                 end.");
 
-            Assert.That(count, Is.EqualTo(0));
-            Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
         }
 
         [Test]
@@ -95,8 +98,11 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     a := b;
                 end.");
 
-            Assert.That(count, Is.EqualTo(0));
-            Assert.That(frontend.LastParseErrors, Has.Some.Contains("whole value"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("whole value"));
+            }
         }
 
         [Test]
@@ -110,8 +116,11 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     x := a[2];
                 end.");
 
-            Assert.That(count, Is.EqualTo(0));
-            Assert.That(frontend.LastParseErrors, Has.Some.Contains("2-dimensional"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("2-dimensional"));
+            }
         }
 
         [Test]
@@ -125,8 +134,11 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             // The grammar itself rejects the dynamic form; either way
             // it fails loudly rather than reserving scalar storage.
-            Assert.That(count, Is.EqualTo(0));
-            Assert.That(frontend.LastParseErrors, Is.Not.Empty);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Not.Empty);
+            }
         }
 
         [Test]
@@ -138,8 +150,11 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 begin
                 end.");
 
-            Assert.That(count, Is.EqualTo(0));
-            Assert.That(frontend.LastParseErrors, Has.Some.Contains("no known element size"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("no known element size"));
+            }
         }
 
         [Test]
@@ -178,8 +193,11 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     P;
                 end.");
 
-            Assert.That(count, Is.EqualTo(0));
-            Assert.That(frontend.LastParseErrors, Has.Some.Contains("not declared as an array"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("not declared as an array"));
+            }
         }
 
         [Test]
@@ -193,8 +211,11 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                     x := a[missing];
                 end.");
 
-            Assert.That(count, Is.EqualTo(0));
-            Assert.That(frontend.LastParseErrors, Has.Some.Contains("Undefined variable 'missing'"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("Undefined variable 'missing'"));
+            }
         }
     }
 }
