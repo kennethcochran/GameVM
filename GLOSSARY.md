@@ -71,9 +71,9 @@ _Avoid_: Scope (scope is the visibility rule; a declaration context is the conta
 ### Work
 
 **Slice**:
-One behavior, specified by failing tests and implemented end-to-end through the whole pipeline, delivered as a single pull request.
+One behavior — or, for a nonfunctional slice, one rule or document outcome — specified before implementation and delivered as a single pull request; a behavior slice is implemented end-to-end through the whole pipeline.
 _Avoid_: Ticket, task (a slice is defined by the behavior it delivers, not the tracking item)
 
 **Spec**:
-The failing tests that state a **slice**'s intended behavior before it is implemented. A spec is executable; prose describing behavior is not a spec.
+What states a **slice**'s intended outcome before it is implemented: failing tests for a behavior slice, acceptance criteria and how the result will be observed for a nonfunctional slice. Prose describing behavior is not a spec.
 _Avoid_: Specification document
