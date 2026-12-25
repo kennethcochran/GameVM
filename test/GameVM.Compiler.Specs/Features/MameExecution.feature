@@ -183,6 +183,50 @@ Feature: MAME Execution Validation
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 03"
 
+  Scenario: Membership In A Set Takes The Then Arm For A Member
+    Given the following Pascal program:
+      """
+      program SetMembership;
+      var x: integer;
+      var y: integer;
+      begin
+          x := 2;
+          y := 0;
+          if x in [1, 2, 3] then
+              y := 1;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # x allocates to $80 and y to $81. 2 is a member of [1, 2, 3], so
+    # the then-arm must run and y must end at 1.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 02"
+    And MAME execution output should contain "$81: 01"
+
+  Scenario: Membership In A Set Skips The Then Arm For A Non Member
+    Given the following Pascal program:
+      """
+      program SetNonMembership;
+      var x: integer;
+      var y: integer;
+      begin
+          x := 5;
+          y := 0;
+          if x in [1, 2, 3] then
+              y := 1;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # x allocates to $80 and y to $81. 5 is not a member of [1, 2, 3],
+    # so the then-arm must not run and y must stay 0. Together with the
+    # member scenario this pins "exactly when": membership is a real
+    # bit test, not a comparison path that always yields 1.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 05"
+    And MAME execution output should contain "$81: 00"
+
   Scenario: Arithmetic Bitwise Comparison And Case Keep Their Meaning
     Given the following Pascal program:
       """

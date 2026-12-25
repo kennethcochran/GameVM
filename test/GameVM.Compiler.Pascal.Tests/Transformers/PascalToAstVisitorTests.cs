@@ -949,5 +949,68 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 Assert.That(visitor.StringPool.Resolve(tree[callChildren[0]].Payload), Is.EqualTo("5"));
             }
         }
+
+        [Test]
+        public void SetLiteralAndMembershipTestProduceCorrectNodes()
+        {
+            // A set literal `[1, 2, 3]` must not be dropped to a Nop, and the
+            // `in` membership operator must not fall through to the unknown
+            // operator ('?') that the relational-operator switch uses for
+            // anything it does not recognize. Both defects silently swallow
+            // the construct today.
+            string code = @"
+                program Test;
+                var x: integer;
+                begin
+                    x := 1 in [1, 2, 3];
+                end.
+            ";
+
+            var context = Parse(code);
+            var builder = new AstBuilder();
+            var pool = new StringPool();
+            var visitor = new PascalToAstVisitor(builder, pool);
+            visitor.Visit(context);
+
+            AstTree tree = visitor.BuildTree();
+            Assert.That(tree.Count, Is.GreaterThan(0));
+
+            int assignment = -1;
+            for (int i = 0; i < tree.Count; i++)
+            {
+                if (tree.GetKind(i) == (byte)PascalAstNodeKind.Assignment)
+                {
+                    assignment = i;
+                    break;
+                }
+            }
+            Assert.That(assignment, Is.GreaterThanOrEqualTo(0),
+                "the assignment `x := 1 in [1, 2, 3]` should be present");
+
+            var assignChildren = tree.Children(assignment);
+            Assert.That(assignChildren.Length, Is.EqualTo(2),
+                "an assignment has a target and a value");
+
+            int valueIdx = assignChildren[1];
+            Assert.That(tree.GetKind(valueIdx), Is.EqualTo((byte)PascalAstNodeKind.BinaryOp),
+                "the assigned value `1 in [1, 2, 3]` must be a BinaryOp, not dropped to Nop");
+
+            var valueChildren = tree.Children(valueIdx);
+            // children: [left = 1, right = set literal [1, 2, 3], op = BinaryOp(char)]
+            int setLiteralIdx = valueChildren[1];
+            int opIdx = valueChildren[2];
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.GetKind(opIdx), Is.EqualTo((byte)PascalAstNodeKind.BinaryOp),
+                    "the relational operator must be its own BinaryOp node carrying the operator char");
+                char op = (char)tree[opIdx].Payload;
+                Assert.That(op, Is.Not.EqualTo('?'),
+                    "the `in` operator must not fall through to the unknown-operator fallback ('?')");
+
+                Assert.That(tree.GetKind(setLiteralIdx), Is.Not.EqualTo((byte)PascalAstNodeKind.Nop),
+                    "the set literal `[1, 2, 3]` must not be dropped to a Nop");
+            }
+        }
     }
 }

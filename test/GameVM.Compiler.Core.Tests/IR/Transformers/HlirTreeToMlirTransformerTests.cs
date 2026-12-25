@@ -3061,6 +3061,93 @@ public class HlirTreeToMlirTransformerTests
         return -1;
     }
 
+    [Test]
+    public void SetIsBitmaskAndMembershipIsBitTest()
+    {
+        // A set is a bitmask and membership (`in`) is a bit test on that
+        // mask. Drive the real seam — Pascal source through the frontend
+        // to HLIR, then to MLIR — rather than constructing HLIR by hand:
+        // the encoding of `in` between the frontend and the transformer
+        // is theirs to choose, and this spec does not pin it. In
+        // particular it must not be the unknown operator '?': unknown
+        // operators fail loudly now (an unhandled operator in a value
+        // position throws instead of silently evaluating as something
+        // else), so pinning '?' as the membership encoding would
+        // contradict that. Today the frontend emits '?' for `in` in the
+        // AST and drops the set literal, and membership reaches MLIR as
+        // no computation at all — the assignment materializes without a
+        // bit test — so this fails on the missing computation.
+        //
+        // The MLIR assertions name no kind values either (MLIR is
+        // getting its own kinds in PR #87): what is pinned is that
+        // membership lowers to an arithmetic/bitwise computation whose
+        // result is assigned to y — not a comparison path that always
+        // yields 1. The member/non-member MAME scenarios pin the
+        // observable values.
+        const string source =
+            "program Test;\n" +
+            "var x: Integer;\n" +
+            "var y: Integer;\n" +
+            "begin\n" +
+            "  x := 2;\n" +
+            "  y := x in [1, 2, 3];\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        Assert.That(parsed.Hlir.Count, Is.GreaterThan(0), "frontend must produce HLIR");
+
+        bool foundUnknownOp = false;
+        for (int i = 0; i < parsed.Hlir.Count; i++)
+        {
+            HlirNode node = parsed.Hlir[i];
+            if ((HlirNodeKind)node.Kind == HlirNodeKind.BinaryOp && (char)node.Payload == '?')
+                foundUnknownOp = true;
+        }
+        Assert.That(foundUnknownOp, Is.False,
+            "`in` must have its own encoding, not fall through to the unknown operator '?'");
+
+        var pool = frontend.StringPool!;
+        InstList result = default;
+        GameVmException? error = null;
+        try
+        {
+            result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+        }
+        catch (GameVmException ex)
+        {
+            error = ex;
+        }
+        Assert.That(error, Is.Null,
+            "membership (`x in [1, 2, 3]`) must lower to a bit test on the set's bitmask, not throw");
+        if (error != null) return;
+
+        byte[] nonArithmeticKinds =
+        {
+            (byte)MlirInstructionKind.Nop,
+            (byte)MlirInstructionKind.Label,
+            (byte)MlirInstructionKind.Branch,
+            (byte)MlirInstructionKind.Assign,
+            (byte)MlirInstructionKind.Call,
+            (byte)MlirInstructionKind.Output,
+            (byte)MlirInstructionKind.Return,
+        };
+        bool computesBitTest = false;
+        bool assignsY = false;
+        for (int i = 0; i < result.Count; i++)
+        {
+            var ops = result.GetOperands(i);
+            if (!nonArithmeticKinds.Contains(result.GetKind(i)))
+                computesBitTest = true;
+            if (result.GetKind(i) == (byte)MlirInstructionKind.Assign &&
+                ops.Length > 0 && pool.Resolve(ops[0]) == "y")
+                assignsY = true;
+        }
+        Assert.That(computesBitTest, Is.True,
+            "membership must lower to a bit-test computation on the set's bitmask");
+        Assert.That(assignsY, Is.True,
+            "the membership result must be assigned to y");
+    }
+
     private static int FindBinaryOpIndex(InstList mlir, byte kind, uint left, uint right) =>
         FindBinaryOpIndex(mlir, kind, left, right, 0);
 
