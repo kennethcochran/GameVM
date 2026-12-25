@@ -98,6 +98,10 @@ namespace GameVM.Compiler.Pascal.Transformers
         {
             var childIndices = new List<int>();
 
+            foreach (var ldp in context.labelDeclarationPart().Where(l => l != null))
+                foreach (var label in ldp.label())
+                    childIndices.Add(Add((byte)PascalAstNodeKind.LabelDeclaration, 0, InternIdentifier(label.GetText()), label.Start));
+
             foreach (var cdp in context.constantDefinitionPart().Where(c => c != null))
             {
                 foreach (var cd in cdp.constantDefinition())
@@ -393,44 +397,73 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         public override object VisitStatement(PascalParser.StatementContext context)
         {
-            if (context.unlabelledStatement() != null)
+            int labelIdx = -1;
+            if (context.label() != null)
+                labelIdx = Add((byte)PascalAstNodeKind.Label, 0, InternIdentifier(context.label().GetText()), context.label().Start);
+            int stmtIdx = VisitUnlabelledStatement(context);
+            return labelIdx >= 0
+                ? Add((byte)PascalAstNodeKind.Block, 0, 0, context.Start, labelIdx, stmtIdx)
+                : stmtIdx;
+        }
+
+        private int VisitUnlabelledStatement(PascalParser.StatementContext context)
+        {
+            var unlabelled = context.unlabelledStatement();
+            if (unlabelled != null)
             {
-                var unlabelled = context.unlabelledStatement();
-                if (unlabelled.simpleStatement()?.assignmentStatement() != null)
-                    return VisitAssignmentStatement(unlabelled.simpleStatement().assignmentStatement());
-
-                if (unlabelled.simpleStatement()?.procedureStatement() != null)
-                    return VisitProcedureStatement(unlabelled.simpleStatement().procedureStatement());
-
-                if (unlabelled.structuredStatement() != null)
-                {
-                    var structured = unlabelled.structuredStatement();
-                    if (structured.compoundStatement() != null)
-                        return VisitCompoundStatement(structured.compoundStatement());
-
-                    if (structured.conditionalStatement() != null)
-                    {
-                        var conditional = structured.conditionalStatement();
-                        if (conditional.ifStatement() != null)
-                            return VisitIfStatement(conditional.ifStatement());
-                        if (conditional.caseStatement() != null)
-                            return VisitCaseStatement(conditional.caseStatement());
-                    }
-
-                    if (structured.repetetiveStatement() != null)
-                    {
-                        var repetitive = structured.repetetiveStatement();
-                        if (repetitive.whileStatement() != null)
-                            return VisitWhileStatement(repetitive.whileStatement());
-                        if (repetitive.repeatStatement() != null)
-                            return VisitRepeatStatement(repetitive.repeatStatement());
-                        if (repetitive.forStatement() != null)
-                            return VisitForStatement(repetitive.forStatement());
-                    }
-                }
+                int? simple = LowerSimpleStatement(unlabelled.simpleStatement());
+                if (simple != null)
+                    return simple.Value;
+                int? structured = LowerStructuredStatement(unlabelled.structuredStatement());
+                if (structured != null)
+                    return structured.Value;
             }
 
             return Add((byte)PascalAstNodeKind.Nop, 0, 0, context.Start);
+        }
+
+        private int? LowerSimpleStatement(PascalParser.SimpleStatementContext? simple)
+        {
+            if (simple?.assignmentStatement() != null)
+                return (int)VisitAssignmentStatement(simple.assignmentStatement());
+            if (simple?.gotoStatement() != null)
+            {
+                var gotoStmt = simple.gotoStatement();
+                return Add((byte)PascalAstNodeKind.Goto, 0, InternIdentifier(gotoStmt.label().GetText()), gotoStmt.Start);
+            }
+            if (simple?.procedureStatement() != null)
+                return (int)VisitProcedureStatement(simple.procedureStatement());
+            return null;
+        }
+
+        private int? LowerStructuredStatement(PascalParser.StructuredStatementContext? structured)
+        {
+            if (structured?.compoundStatement() != null)
+                return (int)VisitCompoundStatement(structured.compoundStatement());
+            int? conditional = LowerConditionalStatement(structured?.conditionalStatement());
+            if (conditional != null)
+                return conditional;
+            return LowerRepetitiveStatement(structured?.repetetiveStatement());
+        }
+
+        private int? LowerConditionalStatement(PascalParser.ConditionalStatementContext? conditional)
+        {
+            if (conditional?.ifStatement() != null)
+                return (int)VisitIfStatement(conditional.ifStatement());
+            if (conditional?.caseStatement() != null)
+                return (int)VisitCaseStatement(conditional.caseStatement());
+            return null;
+        }
+
+        private int? LowerRepetitiveStatement(PascalParser.RepetetiveStatementContext? repetitive)
+        {
+            if (repetitive?.whileStatement() != null)
+                return (int)VisitWhileStatement(repetitive.whileStatement());
+            if (repetitive?.repeatStatement() != null)
+                return (int)VisitRepeatStatement(repetitive.repeatStatement());
+            if (repetitive?.forStatement() != null)
+                return (int)VisitForStatement(repetitive.forStatement());
+            return null;
         }
 
         public override object VisitAssignmentStatement(PascalParser.AssignmentStatementContext context)

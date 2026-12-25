@@ -181,6 +181,28 @@ Feature: Pascal Language Extended
     # x = 0, so the then-arm runs and x becomes 1
     And MAME execution output should contain "$80: 01"
 
+  Scenario: Goto Jumps Over The Statements Between It And Its Label
+    Given the following Pascal program:
+      """
+      program GotoSkip;
+      label 1;
+      var x: Integer;
+      begin
+          x := 1;
+          goto 1;
+          x := 2;
+      1:  x := x + 10;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    Then the compilation succeeds
+    # x allocates to $80; the goto must skip `x := 2`, so the labelled
+    # statement computes 1 + 10 = 11 ($0B). If the goto were dropped,
+    # execution would fall through and x would be 2 + 10 = 12 ($0C).
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 0B"
+
   Scenario: Case Of Dispatches To The Matching Branch
     Given the following Pascal program:
       """

@@ -1593,6 +1593,91 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void GotoLowersToJumpToLabel()
+    {
+        // A Pascal `goto` must lower to an unconditional MLIR Branch
+        // targeting the block the MLIR Label instruction opens at the
+        // labelled statement — the branch lands on that block, over
+        // the statements in between. A Branch operand is a Block ID,
+        // while a Label operand is the label's string-pool offset, so
+        // the two operands are different encodings and are not compared
+        // directly; what must hold is that the branch targets the
+        // labelled block.
+        const string source =
+            "program Test;\n" +
+            "label 1;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  x := 1;\n" +
+            "  goto 1;\n" +
+            "  x := 2;\n" +
+            "1: x := 3;\n" +
+            "end.";
+
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        Assert.That(parsed.Hlir.Count, Is.GreaterThan(0), "frontend must produce HLIR");
+
+        var mlir = new HlirTreeToMlirTransformer(frontend.StringPool!)
+            .Transform(parsed.Hlir);
+
+        uint xOffset = frontend.StringPool!.Intern("x");
+        uint oneOffset = frontend.StringPool.Intern("1");
+        uint twoOffset = frontend.StringPool.Intern("2");
+        uint threeOffset = frontend.StringPool.Intern("3");
+        int firstAssign = FindAssign(mlir, xOffset, oneOffset);
+        int skippedAssign = FindAssign(mlir, xOffset, twoOffset);
+        int labelledAssign = FindAssign(mlir, xOffset, threeOffset);
+
+        int branchIdx = -1;
+        if (firstAssign >= 0)
+        {
+            for (int i = firstAssign + 1; i < mlir.Count; i++)
+            {
+                if ((MlirInstructionKind)mlir.GetKind(i) == MlirInstructionKind.Branch)
+                { branchIdx = i; break; }
+            }
+        }
+        int labelIdx = -1;
+        if (branchIdx >= 0)
+        {
+            for (int i = branchIdx + 1; i < mlir.Count; i++)
+            {
+                if ((MlirInstructionKind)mlir.GetKind(i) == MlirInstructionKind.Label)
+                { labelIdx = i; break; }
+            }
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstAssign, Is.GreaterThanOrEqualTo(0), "x := 1 must be emitted");
+            Assert.That(branchIdx, Is.GreaterThanOrEqualTo(0),
+                "the goto must lower to a Branch after x := 1");
+            Assert.That(skippedAssign, Is.GreaterThan(branchIdx),
+                "x := 2 sits between the branch and its label (it is the skipped statement)");
+            Assert.That(labelIdx, Is.GreaterThan(skippedAssign),
+                "the Label instruction must sit after the skipped statement");
+            Assert.That(labelledAssign, Is.GreaterThan(labelIdx),
+                "x := 3 (the labelled statement) must be emitted after the Label");
+        }
+        if (branchIdx >= 0 && labelIdx >= 0)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((int)mlir.GetOperands(branchIdx)[0], Is.EqualTo(mlir.GetBlockId(labelIdx)),
+                    "the Branch must target the block opened by the Label at the labelled statement");
+                Assert.That(mlir.GetBlockId(labelledAssign), Is.EqualTo(mlir.GetBlockId(labelIdx)),
+                    "the labelled statement must sit in the block the Branch targets");
+                Assert.That(mlir.GetBlockId(skippedAssign), Is.Not.EqualTo(mlir.GetBlockId(labelIdx)),
+                    "the skipped statement must not sit in the targeted block");
+                Assert.That((InstructionFlag)mlir.GetFlags(branchIdx) & InstructionFlag.Conditional,
+                    Is.EqualTo(InstructionFlag.None),
+                    "a goto branch is unconditional: it must not carry the Conditional flag");
+            }
+        }
+    }
+
+    [Test]
     public void BranchTargetsBlockIdNotStringPoolOffset()
     {
         // A branch in the MLIR must target the block it jumps to by
@@ -1655,6 +1740,7 @@ public class HlirTreeToMlirTransformerTests
                 "the exit branch must target the exit block by Block ID");
         }
     }
+
     [Test]
     public void OrUsedAsConditionIsEvaluatedNotCompared()
     {

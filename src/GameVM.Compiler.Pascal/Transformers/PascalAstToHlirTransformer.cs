@@ -532,6 +532,18 @@ namespace GameVM.Compiler.Pascal.Transformers
 
             switch (kind)
             {
+                case PascalAstNodeKind.LabelDeclaration:
+                    // Register label declaration in symbol table for goto resolution.
+                    RegisterLabelSymbol(astTree, stmtIdx);
+                    return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
+                case PascalAstNodeKind.Label:
+                    // Lower Label AST node to HLIR Label instruction.
+                    int labelOffset = (int)astTree[stmtIdx].Payload;
+                    return _builder.Add((byte)HlirNodeKind.Label, 0, (uint)labelOffset, HlirPayloadKind.PoolOffset);
+                case PascalAstNodeKind.Goto:
+                    // Lower Goto AST node to HLIR Jump instruction.
+                    int gotoOffset = (int)astTree[stmtIdx].Payload;
+                    return _builder.Add((byte)HlirNodeKind.Jump, 0, (uint)gotoOffset, HlirPayloadKind.PoolOffset);
                 case PascalAstNodeKind.VariableDeclaration:
                     return ProcessVariableDeclaration(astTree, stmtIdx);
                 case PascalAstNodeKind.ConstantDefinition:
@@ -615,6 +627,14 @@ namespace GameVM.Compiler.Pascal.Transformers
             uint typeOffset = children.Length > 1 ? astTree[children[1]].Payload : 0;
 
             _symbolBuilder.Add(nameOffset, SymbolKind.Variable, typeOffset, scopeId, 0, 0, 0, StorageClass.Local);
+        }
+
+        private void RegisterLabelSymbol(AstTree astTree, int labelDeclIdx)
+        {
+            // A LabelDeclaration node carries the label's pool offset in its Payload.
+            // Register it in the symbol table so the backend can resolve the goto target.
+            uint nameOffset = astTree[labelDeclIdx].Payload;
+            _symbolBuilder.Add(nameOffset, SymbolKind.Label, 0, (uint)_currentContextId, 0, 0, 0, StorageClass.Local);
         }
 
         private void RegisterParameterSymbol(AstTree astTree, int paramIdx, uint scopeId)
