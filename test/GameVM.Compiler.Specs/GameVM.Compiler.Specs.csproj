@@ -41,6 +41,7 @@
     <ProjectReference Include="..\..\src\GameVM.Compiler.Optimizers.LowLevel\GameVM.Compiler.Optimizers.LowLevel.csproj" />
     <ProjectReference Include="..\..\src\GameVM.Compiler.Backend.Atari2600\GameVM.Compiler.Backend.Atari2600.csproj" />
     <ProjectReference Include="..\..\src\GameVM.Compiler.Capabilities\GameVM.Compiler.Capabilities.csproj" />
+    <ProjectReference Include="..\..\src\GameVM.Analyzers\GameVM.Analyzers.csproj" />
   </ItemGroup>
 
   <ItemGroup>
