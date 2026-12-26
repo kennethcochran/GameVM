@@ -21,6 +21,7 @@ namespace GameVM.Compiler.Backend.Atari2600
         // data dictionaries; shared by every throw site in this class so
         // the key is spelled one way everywhere.
         private const string SlabIndexKey = "SlabIndex";
+        private const string MlirKindKey = "MlirKind";
         private const string TempPrefix = "__tmp_";
         private const string InvalidPoolOffsetPrefix = "<invalid_pool_offset";
 
@@ -61,6 +62,14 @@ namespace GameVM.Compiler.Backend.Atari2600
         // for every TransformSlab call; allocation consults it through
         // WidthOf, which defaults an unrecorded name to one slot.
         private readonly Dictionary<string, int> _variableWidths = new(StringComparer.OrdinalIgnoreCase);
+
+        // Array storage reserved by ReserveStorage in the slab being
+        // transformed: name -> byte extent. The base address lives in
+        // _userAddresses like any variable, but the extent is what
+        // allocation handed out, and a scalar use of the name (an
+        // Assign or arithmetic operand naming the whole array) must
+        // fail loudly instead of touching only its first element.
+        private readonly Dictionary<string, int> _reservedStorage = new(StringComparer.OrdinalIgnoreCase);
 
         // Counter for result slots invented by a wide op that no
         // following Assign names (defensive only: real MLIR always
@@ -104,6 +113,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             // whose width changed between compilations.
             _userAddresses.Clear();
             _scratchAddresses.Clear();
+            _reservedStorage.Clear();
             _nextUserAddress = 0x80;
             _maxCallDepth = ComputeMaxCallDepth(inputSlab);
 
@@ -182,6 +192,18 @@ namespace GameVM.Compiler.Backend.Atari2600
                         // NOPs for scaffolding would be pure waste.
                         break;
 
+                    case MlirInstructionKind.ReserveStorage:
+                        ProcessReserveStorage(i, operands, stringPool);
+                        break;
+
+                    case MlirInstructionKind.IndexedRead:
+                        ProcessIndexedRead(i, operands, builder, stringPool);
+                        break;
+
+                    case MlirInstructionKind.IndexedWrite:
+                        ProcessIndexedWrite(i, operands, builder, stringPool);
+                        break;
+
                     case MlirInstructionKind.Output:
                         // write/writeln have no lowering on this target: the
                         // 2600 has no console. Fail loudly instead of silently
@@ -195,7 +217,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                             new Dictionary<string, object?>
                             {
                                 [SlabIndexKey] = i,
-                                ["MlirKind"] = nameof(MlirInstructionKind.Output),
+                                [MlirKindKey] = nameof(MlirInstructionKind.Output),
                                 ["MlirKindByte"] = kind,
                             });
 
@@ -243,6 +265,102 @@ namespace GameVM.Compiler.Backend.Atari2600
                 Array.Empty<int>(),
                 0,
                 0);
+        }
+
+        /// <summary>Reserves an array's whole extent at its declaration
+        /// point in the stream, so every element has its own zero-page
+        /// address and no later variable is allocated inside the array.
+        /// Emits no LLIR: RAM starts zeroed by the reset prologue, like
+        /// every other variable. The name allocates RAM even when it
+        /// matches a hardware register — an array is storage, never a
+        /// register — and reserving one name twice is malformed MLIR:
+        /// the second extent would alias or strand the first.</summary>
+        private void ProcessReserveStorage(int instIdx, ReadOnlySpan<uint> operands, StringPool stringPool)
+        {
+            if (operands.Length < 2 || operands[1] == 0)
+                throw MalformedIndexed(instIdx, "ReserveStorage", operands.Length,
+                    "a name and a positive byte count");
+            string name = stringPool.Resolve(operands[0]);
+            if (name.Length == 0 || _reservedStorage.ContainsKey(name) || _userAddresses.ContainsKey(name))
+                throw MalformedIndexed(instIdx, "ReserveStorage", operands.Length,
+                    $"a single reservation for '{name}', which is not already allocated");
+            ushort baseAddr = AllocateZeroPageAddress(name);
+            for (uint extra = 1; extra < operands[1]; extra++)
+                AllocateZeroPageAddress(name);
+            _userAddresses[name] = baseAddr;
+            _reservedStorage[name] = (int)operands[1];
+        }
+
+        /// <summary>Lowers an element read to LLIR LoadIndexed: the
+        /// result temp takes the element's width, so a two-byte element
+        /// lands in two temp slots and a following copy moves both
+        /// bytes instead of truncating the element to its low byte.</summary>
+        private void ProcessIndexedRead(
+            int instIdx, ReadOnlySpan<uint> operands, InstListBuilder builder, StringPool stringPool)
+        {
+            if (operands.Length < 4 || (operands[3] != 1 && operands[3] != 2))
+                throw MalformedIndexed(instIdx, "IndexedRead", operands.Length,
+                    "a result temp, a base, an offset, and an element size of 1 or 2");
+            string destName = stringPool.Resolve(operands[0]);
+            RecordWidth(destName, (int)operands[3]);
+            ushort destAddr = GetAddressForVariable(destName);
+            ushort baseAddr = ReservedBaseAddress(instIdx, "IndexedRead", operands[1], stringPool);
+            (uint offset, uint offsetIsAddress) = SourceByte(stringPool, operands[2], high: false);
+            builder.Add((byte)LlirInstructionKind.LoadIndexed, InstructionFlag.None, 0,
+                new uint[] { destAddr, baseAddr, offset, offsetIsAddress, operands[3] });
+        }
+
+        /// <summary>Lowers an element write to LLIR StoreIndexed. The
+        /// value's bytes come from its slot or literal exactly as a
+        /// wide op reads them: a one-slot value stored into a two-byte
+        /// element writes immediate 0 as the high byte, so no stale
+        /// byte survives from a previous wider element value.</summary>
+        private void ProcessIndexedWrite(
+            int instIdx, ReadOnlySpan<uint> operands, InstListBuilder builder, StringPool stringPool)
+        {
+            if (operands.Length < 4 || (operands[3] != 1 && operands[3] != 2))
+                throw MalformedIndexed(instIdx, "IndexedWrite", operands.Length,
+                    "a base, an offset, a value, and an element size of 1 or 2");
+            ushort baseAddr = ReservedBaseAddress(instIdx, "IndexedWrite", operands[0], stringPool);
+            (uint offset, uint offsetIsAddress) = SourceByte(stringPool, operands[1], high: false);
+            (uint low, uint lowIsAddress) = SourceByte(stringPool, operands[2], high: false);
+            (uint high, uint highIsAddress) = SourceByte(stringPool, operands[2], high: true);
+            builder.Add((byte)LlirInstructionKind.StoreIndexed, InstructionFlag.None, 0,
+                new uint[]
+                {
+                    baseAddr, offset, offsetIsAddress, low, lowIsAddress,
+                    high, highIsAddress, operands[3],
+                });
+        }
+
+        /// <summary>The base address of reserved array storage. An
+        /// indexed access naming storage no ReserveStorage reserved is
+        /// malformed MLIR: allocating a scalar slot for the base here
+        /// would silently overlap the elements with later variables.</summary>
+        private ushort ReservedBaseAddress(int instIdx, string kindName, uint baseSlot, StringPool stringPool)
+        {
+            string name = stringPool.Resolve(baseSlot);
+            if (!_reservedStorage.ContainsKey(name) || !_userAddresses.TryGetValue(name, out ushort baseAddr))
+                throw MalformedIndexed(instIdx, kindName, 0,
+                    $"reserved array storage for '{name}'");
+            return baseAddr;
+        }
+
+        private static GameVmException MalformedIndexed(
+            int instIdx, string kindName, int operandCount, string expectation)
+        {
+            return new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"MidToLowLevelTransformer cannot lower MLIR {kindName} at slab index " +
+                $"{instIdx}: expected {expectation}, got {operandCount} operand(s). " +
+                "Lowering it anyway would silently address the wrong storage.",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    [SlabIndexKey] = instIdx,
+                    [MlirKindKey] = kindName,
+                    ["OperandCount"] = operandCount,
+                });
         }
 
         /// <summary>Maps an arithmetic/compare MLIR op to its LLIR op with resolved operands.</summary>
@@ -320,7 +438,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                     new Dictionary<string, object?>
                     {
                         [SlabIndexKey] = instIdx,
-                        ["MlirKind"] = nameof(MlirInstructionKind.Multiply),
+                        [MlirKindKey] = nameof(MlirInstructionKind.Multiply),
                         ["OperandCount"] = operands.Length,
                     });
 
@@ -817,7 +935,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                     new Dictionary<string, object?>
                     {
                         [SlabIndexKey] = instIdx,
-                        ["MlirKind"] = nameof(LlirInstructionKind.BitwiseNot),
+                        [MlirKindKey] = nameof(LlirInstructionKind.BitwiseNot),
                         ["OperandCount"] = operands.Length,
                     });
 
@@ -1221,6 +1339,8 @@ namespace GameVM.Compiler.Backend.Atari2600
             || kind == (byte)MlirInstructionKind.BitwiseOr
             || kind == (byte)MlirInstructionKind.BitwiseNot
             || kind == (byte)MlirInstructionKind.Compare
+            || kind == (byte)MlirInstructionKind.IndexedRead
+            || kind == (byte)MlirInstructionKind.IndexedWrite
             || kind == (byte)MlirInstructionKind.Call;
 
         private void ProcessBranch(InstList inputSlab, int instIdx, InstListBuilder builder)
@@ -1393,29 +1513,45 @@ namespace GameVM.Compiler.Backend.Atari2600
             {
                 changed = false;
                 for (int i = 0; i < inputSlab.Count; i++)
-                {
-                    byte kind = inputSlab.GetKind(i);
-                    ReadOnlySpan<uint> operands = inputSlab.GetOperands(i);
-
-                    switch (kind)
-                    {
-                        case (byte)MlirInstructionKind.Assign:
-                            changed |= InferAssignWidth(operands, stringPool);
-                            break;
-                        case (byte)MlirInstructionKind.Add:
-                        case (byte)MlirInstructionKind.Subtract:
-                            changed |= InferArithmeticWidth(inputSlab, i, operands, stringPool);
-                            break;
-                        case (byte)MlirInstructionKind.Multiply:
-                        case (byte)MlirInstructionKind.BitwiseAnd:
-                        case (byte)MlirInstructionKind.BitwiseOr:
-                        case (byte)MlirInstructionKind.BitwiseNot:
-                            changed |= InferResultTempWidth(inputSlab, i,
-                                ResultWidth(MapToLlirKind(kind, i), operands, stringPool), stringPool);
-                            break;
-                    }
-                }
+                    changed |= InferInstructionWidth(inputSlab, i, stringPool);
             }
+        }
+
+        // The width evidence one instruction carries, by kind; kinds
+        // not named here carry none (see InferWidths).
+        private bool InferInstructionWidth(InstList inputSlab, int instIdx, StringPool stringPool)
+        {
+            byte kind = inputSlab.GetKind(instIdx);
+            ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
+
+            switch (kind)
+            {
+                case (byte)MlirInstructionKind.Assign:
+                    return InferAssignWidth(operands, stringPool);
+                case (byte)MlirInstructionKind.Add:
+                case (byte)MlirInstructionKind.Subtract:
+                    return InferArithmeticWidth(inputSlab, instIdx, operands, stringPool);
+                case (byte)MlirInstructionKind.IndexedRead:
+                    return InferIndexedReadWidth(operands, stringPool);
+                case (byte)MlirInstructionKind.Multiply:
+                case (byte)MlirInstructionKind.BitwiseAnd:
+                case (byte)MlirInstructionKind.BitwiseOr:
+                case (byte)MlirInstructionKind.BitwiseNot:
+                    return InferResultTempWidth(inputSlab, instIdx,
+                        ResultWidth(MapToLlirKind(kind, instIdx), operands, stringPool), stringPool);
+                default:
+                    return false;
+            }
+        }
+
+        // An indexed read's destination takes the element width the
+        // instruction carries (operand 3, one or two slots).
+        private bool InferIndexedReadWidth(ReadOnlySpan<uint> operands, StringPool stringPool)
+        {
+            if (operands.Length < 4 || (operands[3] != 1 && operands[3] != 2))
+                return false;
+            string destName = stringPool.Resolve(operands[0]);
+            return destName.Length > 0 && RecordWidth(destName, (int)operands[3]);
         }
 
         private bool InferAssignWidth(ReadOnlySpan<uint> operands, StringPool stringPool)
@@ -1640,6 +1776,20 @@ namespace GameVM.Compiler.Backend.Atari2600
 
         private ushort GetAddressForVariable(string name)
         {
+            if (_reservedStorage.ContainsKey(name))
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"MidToLowLevelTransformer found a scalar use of array '{name}': " +
+                    "the whole array has no single-slot value, and touching its base " +
+                    "slot would silently read or write only the first element. " +
+                    "Indexed element access is the supported form.",
+                    ErrorSeverity.Error,
+                    new Dictionary<string, object?>
+                    {
+                        ["VariableName"] = name,
+                    });
+            }
             string? registerName = HardwareRegisterName(name);
             string? addrStr = null;
             bool isTia = registerName != null &&

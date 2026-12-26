@@ -142,9 +142,11 @@ public class CompilationSteps
     {
         _context.SourceCode = @"
             program Test;
+            var retrieved: Integer;
             var arr: array[1..10] of Integer;
             begin
               arr[1] := 42;
+              retrieved := arr[1];
             end.";
     }
 

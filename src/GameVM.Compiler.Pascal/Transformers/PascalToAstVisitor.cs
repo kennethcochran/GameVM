@@ -816,18 +816,44 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         public override object VisitVariable(PascalParser.VariableContext context)
         {
-            string varName = context.GetText().Split('.', '[', '(', ' ')[0].Trim();
+            // A field access, pointer dereference, or address-of has no
+            // lowering yet: dropping the selector and treating the base
+            // name as the whole variable would silently read or write
+            // the wrong storage, so it fails loudly here.
+            if (context.DOT().Length > 0 || context.POINTER().Length > 0 || context.AT() != null)
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"PascalToAstVisitor has no lowering for the variable '{context.GetText()}': " +
+                    "field access, pointer dereference, and address-of are not supported, " +
+                    "and treating the base name as the whole variable would silently " +
+                    "access the wrong storage.",
+                    ErrorSeverity.Error);
+            }
+
+            string varName = context.identifier(0)?.GetText() ?? string.Empty;
             if (string.IsNullOrEmpty(varName))
                 return Add((byte)PascalAstNodeKind.Nop, 0, 0, context.Start);
 
             uint nameOffset = _strings.Intern(varName);
             int nameIdx = Add((byte)PascalAstNodeKind.Identifier, 0, nameOffset, context.Start);
 
-            if (context.expression() != null && context.expression().Length > 0)
+            var expressions = context.expression();
+            if (expressions != null && expressions.Length > 0)
             {
-                var exprResult = Visit(context.expression()[0]);
-                int exprIdx = exprResult is int ei ? ei : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.expression()[0]?.Start ?? context.Start);
-                return Add((byte)PascalAstNodeKind.BinaryOp, 0, (uint)'[', context.Start, nameIdx, exprIdx);
+                // Every index contributes, in source order: a[i, j] and
+                // a[i][j] both carry two index expressions. Visiting
+                // only the first would silently address the wrong
+                // element of a multi-dimensional array.
+                var children = new List<int> { nameIdx };
+                foreach (var expression in expressions)
+                {
+                    var exprResult = Visit(expression);
+                    children.Add(exprResult is int ei
+                        ? ei
+                        : Add((byte)PascalAstNodeKind.Nop, 0, 0, expression.Start));
+                }
+                return Add((byte)PascalAstNodeKind.IndexedAccess, 0, 0, context.Start, children.ToArray());
             }
 
             return nameIdx;

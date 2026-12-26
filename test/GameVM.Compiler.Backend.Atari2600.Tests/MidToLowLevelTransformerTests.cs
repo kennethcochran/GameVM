@@ -3308,4 +3308,88 @@ public class MidToLowLevelTransformerTests
         }
 
         #endregion
+
+        #region Indexed Access Tests
+
+        [Test]
+        public void Transform_ReserveStorage_AllocatesWholeExtentBeforeLaterVariables()
+        {
+            // x at $80, the array reserves $81..$8C (12 bytes), so y
+            // lands at $8D — never inside the array, where an element
+            // write would silently overwrite it.
+            uint x = _stringPool.Intern("x");
+            uint a = _stringPool.Intern("a");
+            uint y = _stringPool.Intern("y");
+            uint zero = _stringPool.Intern("0");
+            uint seven = _stringPool.Intern("7");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { x, zero }),
+                ((byte)MlirInstructionKind.ReserveStorage, new[] { a, 12u }),
+                ((byte)MlirInstructionKind.Assign, new[] { y, seven }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            var yAssign = result.GetOperands(result.Count - 1);
+            Assert.That(yAssign[0], Is.EqualTo(0x8Du),
+                "y allocates after the array's whole 12-byte extent");
+        }
+
+        [Test]
+        public void Transform_IndexedWriteAndRead_ResolveBaseAndOffset()
+        {
+            uint a = _stringPool.Intern("a");
+            uint offset = _stringPool.Intern("4");
+            uint value = _stringPool.Intern("300");
+            uint temp = _stringPool.Intern("__tmp_0");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.ReserveStorage, new[] { a, 12u }),
+                ((byte)MlirInstructionKind.IndexedWrite, new[] { a, offset, value, 2u }),
+                ((byte)MlirInstructionKind.IndexedRead, new[] { temp, a, offset, 2u }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.EqualTo(2));
+                Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.StoreIndexed));
+                // Base $80, offset immediate 4, value 300 as low 44 / high 1
+                // immediates: both bytes of the element are written, so a
+                // value above 255 is not truncated to its low byte.
+                Assert.That(result.GetOperands(0).ToArray(),
+                    Is.EqualTo(new uint[] { 0x80, 4, 0, 44, 0, 1, 0, 2 }));
+                Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.LoadIndexed));
+                // The result temp allocates after the array extent, two
+                // slots wide for the two-byte element.
+                Assert.That(result.GetOperands(1).ToArray(),
+                    Is.EqualTo(new uint[] { 0x8C, 0x80, 4, 0, 2 }));
+            }
+        }
+
+        [Test]
+        public void Transform_IndexedAccessWithoutReservation_Throws()
+        {
+            uint a = _stringPool.Intern("a");
+            uint offset = _stringPool.Intern("0");
+            uint value = _stringPool.Intern("7");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.IndexedWrite, new[] { a, offset, value, 2u }));
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+        }
+
+        [Test]
+        public void Transform_ScalarUseOfArray_Throws()
+        {
+            uint a = _stringPool.Intern("a");
+            uint x = _stringPool.Intern("x");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.ReserveStorage, new[] { a, 12u }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, a }));
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+        }
+
+        #endregion
 }

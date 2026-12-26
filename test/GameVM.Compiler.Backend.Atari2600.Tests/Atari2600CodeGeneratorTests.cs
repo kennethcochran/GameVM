@@ -94,6 +94,43 @@ public class Atari2600CodeGeneratorTests
     }
 
     [Test]
+    public void GenerateFromSlab_WithIndexedAccess_EmitsBasePlusOffsetAddressing()
+    {
+        // Byte pin guarding the silent miscompile this slice fixes:
+        // an element access must address base+offset through X
+        // (LDA/STA base,X), never the base slot alone, and a two-byte
+        // element must move both bytes. StoreIndexed then LoadIndexed
+        // at base $83, offset immediate 10, value 300, dest $90.
+        var builder = new InstListBuilder();
+        builder.Add((byte)LlirInstructionKind.StoreIndexed, InstructionFlag.None, 0,
+            new uint[] { 0x83, 10, 0, 44, 0, 1, 0, 2 });
+        builder.Add((byte)LlirInstructionKind.LoadIndexed, InstructionFlag.None, 0,
+            new uint[] { 0x90, 0x83, 10, 0, 2 });
+        var slab = builder.Build();
+
+        var rom = _codeGenerator.GenerateFromSlab(slab, new StringPool(), new CodeGenOptions());
+
+        var expected = new byte[]
+        {
+            0xA2, 10,       // LDX #10 (byte offset)
+            0xA9, 44,       // LDA #44 (300 low byte)
+            0x95, 0x83,     // STA $83,X
+            0xE8,           // INX
+            0xA9, 1,        // LDA #1 (300 high byte)
+            0x95, 0x83,     // STA $83,X
+            0xA2, 10,       // LDX #10
+            0xB5, 0x83,     // LDA $83,X
+            0x85, 0x90,     // STA $90 (dest low)
+            0xE8,           // INX
+            0xB5, 0x83,     // LDA $83,X (high byte)
+            0x85, 0x91,     // STA $91 (dest high)
+            0xA5, 0x90,     // LDA $90 (low byte back in A)
+        };
+        for (int i = 0; i < expected.Length; i++)
+            Assert.That(rom[PrologueSize + i], Is.EqualTo(expected[i]), $"Indexed byte {i}");
+    }
+
+    [Test]
     public void GenerateFromSlab_EmitsResetPrologue()
     {
         // Every ROM starts with the reset prologue at $F000:

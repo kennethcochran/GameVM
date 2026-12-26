@@ -740,6 +740,22 @@ namespace GameVM.Compiler.Pascal.Semantics
                     ReportIntegerLiteralTypeMismatch(astTree, valueIdx, declaredOffset);
                 }
             }
+            else if (targetNode.Kind == (byte)PascalAstNodeKind.IndexedAccess)
+            {
+                // An element of an integer array is an integer target:
+                // the same literal check applies, or a string literal
+                // would reach lowering as a slot named after its text
+                // and the element would silently receive that slot's
+                // address instead of a value.
+                var targetChildren = astTree.Children(targetIdx);
+                if (targetChildren.Length > 0 &&
+                    TryResolveDeclaredVariable(astTree[targetChildren[0]].Payload, out uint baseOffset) &&
+                    _declaredTypes.TryGetValue(baseOffset, out string? baseType) &&
+                    IsNumericElementArrayType(baseType))
+                {
+                    ReportIntegerLiteralTypeMismatch(astTree, valueIdx, baseOffset, elementOfArray: true);
+                }
+            }
 
             // Never abort early — walk both children (skip target only when
             // it was an undefined Identifier, to avoid double-reporting).
@@ -753,10 +769,85 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// a string or boolean literal. A boolean literal's payload is the value
         /// itself (1/0), so it maps back to 'true'/'false' instead of resolving
         /// as a string-pool offset.</summary>
-        private void ReportIntegerLiteralTypeMismatch(AstTree astTree, int valueIdx, uint targetOffset)
+        /// <summary>Whether a declared type text is an array whose
+        /// element type is numeric (Integer, Word, Byte, ShortInt, or an
+        /// integer subrange such as 0..255): the visitor
+        /// stores an inline array type as written, lowercased, so the
+        /// element type is the text after the last standalone "of",
+        /// whatever whitespace surrounds it.</summary>
+        private static bool IsNumericElementArrayType(string typeText)
         {
-            if (!_declaredTypes.TryGetValue(targetOffset, out string? targetType) ||
-                !string.Equals(targetType, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase))
+            string trimmed = typeText.Trim();
+            if (!StartsWithArrayType(trimmed))
+                return false;
+            int ofIndex = FindLastOfKeywordIndex(trimmed);
+            if (ofIndex < 0)
+                return false;
+            string element = trimmed.Substring(ofIndex + 2).Trim();
+            return string.Equals(element, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(element, "word", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(element, "byte", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(element, "shortint", StringComparison.OrdinalIgnoreCase) ||
+                   IsIntegerSubrange(element);
+        }
+
+        /// <summary>Whether an element type text is an integer subrange
+        /// (signed integer literal bounds, as in 0..255): such elements
+        /// are numeric, so a string or boolean literal assigned to one
+        /// is the same mismatch as for an Integer element. A character
+        /// subrange ('a'..'z') is not numeric and does not match.</summary>
+        private static bool IsIntegerSubrange(string element)
+        {
+            string[] bounds = element.Split(new[] { ".." }, StringSplitOptions.None);
+            return bounds.Length == 2 &&
+                   long.TryParse(bounds[0].Trim(), out _) &&
+                   long.TryParse(bounds[1].Trim(), out _);
+        }
+
+        /// <summary>Finds the index of the last standalone "of" word,
+        /// ignoring the whitespace that may surround it: "array[1..2]
+        /// of integer" and "array[1..2] of\ninteger" both resolve.</summary>
+        private static int FindLastOfKeywordIndex(string text)
+        {
+            for (int i = text.Length - 2; i >= 0; i--)
+            {
+                if (!text.Substring(i, 2).Equals("of", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (i > 0 && char.IsLetterOrDigit(text[i - 1]))
+                    continue;
+                if (i + 2 < text.Length && char.IsLetterOrDigit(text[i + 2]))
+                    continue;
+                return i;
+            }
+            return -1;
+        }
+
+        /// <summary>Whether the trimmed type text starts with the array
+        /// keyword: a bare "array" or a "packed" followed by whitespace
+        /// and then "array" ("packed array", "packed\narray").</summary>
+        private static bool StartsWithArrayType(string trimmed)
+        {
+            if (StartsWithWord(trimmed, "array"))
+                return true;
+            if (!StartsWithWord(trimmed, "packed"))
+                return false;
+            int rest = "packed".Length;
+            while (rest < trimmed.Length && char.IsWhiteSpace(trimmed[rest]))
+                rest++;
+            return StartsWithWord(trimmed.Substring(rest), "array");
+        }
+
+        private static bool StartsWithWord(string text, string word)
+        {
+            return text.StartsWith(word, StringComparison.OrdinalIgnoreCase) &&
+                   (text.Length == word.Length || !char.IsLetterOrDigit(text[word.Length]));
+        }
+
+        private void ReportIntegerLiteralTypeMismatch(AstTree astTree, int valueIdx, uint targetOffset, bool elementOfArray = false)
+        {
+            if (!elementOfArray &&
+                (!_declaredTypes.TryGetValue(targetOffset, out string? targetType) ||
+                 !string.Equals(targetType, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase)))
                 return;
 
             string? valueText = StringOrBooleanLiteralText(astTree, valueIdx);
@@ -908,6 +999,11 @@ namespace GameVM.Compiler.Pascal.Semantics
                     return;
                 case PascalAstNodeKind.BinaryOp:
                 case PascalAstNodeKind.UnaryOp:
+                case PascalAstNodeKind.IndexedAccess:
+                    // The base identifier and every index expression are
+                    // checked like any other expression: an undeclared
+                    // array or index must be reported, not silently
+                    // lowered to a fresh slot.
                     foreach (int childIdx in astTree.Children(exprIdx))
                         ProcessExpression(astTree, childIdx);
                     return;

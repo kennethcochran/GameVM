@@ -58,6 +58,7 @@ namespace GameVM.Compiler.Pascal
         CaseBranch = 48,
         VariantCase = 49,
         ConstantDefinition = 58,
+        IndexedAccess = 61,
     }
 
     /// <summary>

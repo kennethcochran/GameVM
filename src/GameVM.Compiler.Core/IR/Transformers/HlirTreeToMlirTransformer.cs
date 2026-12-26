@@ -416,6 +416,7 @@ public sealed class HlirTreeToMlirTransformer
     private static bool IsExpressionKind(HlirNodeKind kind) => kind switch
     {
         HlirNodeKind.BinaryOp or HlirNodeKind.UnaryOp or HlirNodeKind.Identifier
+            or HlirNodeKind.IndexedAccess
             or HlirNodeKind.LiteralInt or HlirNodeKind.LiteralBool or HlirNodeKind.LiteralString => true,
         _ => false,
     };
@@ -450,6 +451,28 @@ public sealed class HlirTreeToMlirTransformer
         var targetNode = tree[targetIdx];
         uint targetOffset = targetNode.Payload;
 
+        if ((HlirNodeKind)targetNode.Kind == HlirNodeKind.IndexedAccess)
+        {
+            ProcessIndexedAssign(tree, targetIdx, valueIdx, builder);
+            return;
+        }
+        if ((HlirNodeKind)targetNode.Kind != HlirNodeKind.Identifier)
+        {
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"HlirTreeToMlirTransformer cannot assign to an HLIR node of kind " +
+                $"'{(HlirNodeKind)targetNode.Kind}' at tree index {targetIdx}; an " +
+                "assignment target is an identifier or an indexed element, and " +
+                "treating its payload as a variable slot would silently write " +
+                "the wrong storage.",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    [TreeIndexKey] = targetIdx,
+                    [HlirKindKey] = ((HlirNodeKind)targetNode.Kind).ToString(),
+                });
+        }
+
         if (valueIdx < 0)
         {
             Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, targetOffset, 0);
@@ -460,6 +483,61 @@ public sealed class HlirTreeToMlirTransformer
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, targetOffset, valueSlot);
         ReleaseCallResultSlot(valueSlot);
     }
+
+    // An indexed assignment: the element offset is evaluated first
+    // and captured in its own temp, then the value, then the write.
+    // Capturing the offset before the value matters when the value
+    // expression assigns the index variable (a[i] := F() where F sets
+    // i): the element addressed is the one the index named when the
+    // statement began, not whichever element the call left i naming.
+    private void ProcessIndexedAssign(HlirTree tree, int targetIdx, int valueIdx, InstListBuilder builder)
+    {
+        var targetNode = tree[targetIdx];
+        var targetChildren = tree.Children(targetIdx);
+        if (targetChildren.Length < 2 || valueIdx < 0)
+            throw MalformedIndexedAccess(targetIdx, targetNode);
+        uint baseOffset = tree[ChildIndex(tree, targetIdx, 0)].Payload;
+        uint offsetSlot = EvaluateExpression(tree, ChildIndex(tree, targetIdx, 1), builder, out _);
+        // The capture slot is named, never a __tmp_ temp: a plain
+        // identifier or literal offset emits no code, so the
+        // accumulator still holds an earlier value, and an Assign to
+        // a __tmp_ target only declares that accumulator value
+        // instead of copying the offset — the write would address
+        // the element the accumulator names. The counter keeps each
+        // write's capture its own, so a nested write in the value
+        // expression cannot clobber this one.
+        uint capturedOffset = _pool.Intern($"__index_capture_{_tempCounter++}");
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, capturedOffset, offsetSlot);
+        ReleaseCallResultSlot(offsetSlot);
+        uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);
+        EmitIndexedWrite(builder, baseOffset, capturedOffset, valueSlot, targetNode.Payload);
+        ReleaseCallResultSlot(valueSlot);
+    }
+
+    private void EmitIndexedWrite(
+        InstListBuilder builder, uint baseOffset, uint offsetSlot, uint valueSlot, uint elementSize)
+    {
+        Span<uint> ops = stackalloc uint[4];
+        ops[0] = baseOffset;
+        ops[1] = offsetSlot;
+        ops[2] = valueSlot;
+        ops[3] = elementSize;
+        Emit(builder, (byte)MlirInstructionKind.IndexedWrite, InstructionFlag.None, ops);
+    }
+
+    private static GameVmException MalformedIndexedAccess(int idx, HlirNode node) =>
+        new(
+            ErrorCode.UnhandledInstruction,
+            $"HlirTreeToMlirTransformer found a malformed IndexedAccess at tree " +
+            $"index {idx}: it needs a base identifier child, a byte-offset child, " +
+            "and a positive element size, and without them the element addressed " +
+            "cannot be known.",
+            ErrorSeverity.Error,
+            new Dictionary<string, object?>
+            {
+                [TreeIndexKey] = idx,
+                [HlirKindKey] = ((HlirNodeKind)node.Kind).ToString(),
+            });
 
     private uint AcquireCallResultSlot()
     {
@@ -537,6 +615,32 @@ public sealed class HlirTreeToMlirTransformer
                     Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, resultOffset, resultSlotOffset);
                     isImmediate = false;
                     return resultOffset;
+                }
+
+            case HlirNodeKind.IndexedAccess:
+                {
+                    // Read the element into a fresh temp, then declare
+                    // the temp the way the arithmetic path does: the
+                    // Assign(temp, 0) names the accumulator's value
+                    // for a following consumer, and the read itself
+                    // has already stored both bytes when the element
+                    // is two bytes wide.
+                    var children = tree.Children(idx);
+                    if (children.Length < 2 || node.Payload == 0)
+                        throw MalformedIndexedAccess(idx, node);
+                    uint baseOffset = tree[children[0]].Payload;
+                    uint offsetSlot = EvaluateExpression(tree, children[1], builder, out _);
+                    uint tempOffset = _pool.Intern(NewTemp());
+                    Span<uint> ops = stackalloc uint[4];
+                    ops[0] = tempOffset;
+                    ops[1] = baseOffset;
+                    ops[2] = offsetSlot;
+                    ops[3] = node.Payload;
+                    Emit(builder, (byte)MlirInstructionKind.IndexedRead, InstructionFlag.None, ops);
+                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+                    ReleaseCallResultSlot(offsetSlot);
+                    isImmediate = false;
+                    return tempOffset;
                 }
 
             case HlirNodeKind.BinaryOp:
@@ -892,6 +996,18 @@ public sealed class HlirTreeToMlirTransformer
         int nameIdx = ChildIndex(tree, idx, 0);
         var nameNode = tree[nameIdx];
         uint nameOffset = nameNode.Payload;
+
+        // An array declaration carries its byte extent in the node
+        // payload: reserve the whole storage at the declaration
+        // point, so allocation hands out every element and no later
+        // variable lands inside the array. A scalar declaration
+        // carries 0 and keeps the clearing assign.
+        if (tree[idx].Payload > 0)
+        {
+            Emit(builder, (byte)MlirInstructionKind.ReserveStorage,
+                InstructionFlag.None, nameOffset, tree[idx].Payload);
+            return;
+        }
 
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, nameOffset, 0);
     }
@@ -1387,10 +1503,12 @@ public sealed class HlirTreeToMlirTransformer
             case HlirNodeKind.BinaryOp:
             case HlirNodeKind.UnaryOp:
             case HlirNodeKind.Call:
+            case HlirNodeKind.IndexedAccess:
                 {
-                    // A value condition (and/or, arithmetic, a call, or a nested
-                    // expression): evaluate it through the expression
-                    // lowering and branch on the result's truth. Treating
+                    // A value condition (and/or, arithmetic, a call, an
+                    // indexed element, or a nested expression): evaluate
+                    // it through the expression lowering and branch on
+                    // the result's truth. Treating
                     // it as a comparison instead would compare the operands
                     // against each other (for and/or).
                     uint resultSlot = EvaluateExpression(tree, condIdx, builder, out _);
