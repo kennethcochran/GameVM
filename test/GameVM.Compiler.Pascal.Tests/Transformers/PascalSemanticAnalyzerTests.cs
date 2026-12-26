@@ -740,4 +740,23 @@ public class PascalSemanticAnalyzerTests
             Assert.That(errors[0].ErrorCode, Is.EqualTo("PAS0005"));
         }
     }
+
+    [Test]
+    public void Analyze_WrappedArrayDeclaration_StillChecksElementType()
+    {
+        // Source whitespace is not significant in Pascal: wrapping the
+        // declaration after 'of', or between 'packed' and 'array', must
+        // not skip the element type check — otherwise a string literal
+        // assigned to an Integer element is silently accepted.
+        // (CodeRabbit review on PR #95.)
+        var wrappedOf = Analyze("program Test;\nvar a: array[1..2] of\n  Integer;\nbegin\n  a[1] := '300';\nend.");
+        var wrappedPacked = Analyze("program Test;\nvar a: packed\n  array[1..2] of Integer;\nbegin\n  a[1] := '300';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(wrappedOf, Has.Length.EqualTo(1));
+            Assert.That(wrappedOf[0].ErrorCode, Is.EqualTo("PAS0002"));
+            Assert.That(wrappedPacked, Has.Length.EqualTo(1));
+            Assert.That(wrappedPacked[0].ErrorCode, Is.EqualTo("PAS0002"));
+        }
+    }
 }

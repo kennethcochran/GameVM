@@ -772,21 +772,60 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// <summary>Whether a declared type text is an array whose
         /// element type is numeric (Integer, Word, Byte, ShortInt): the visitor
         /// stores an inline array type as written, lowercased, so the
-        /// element type is the text after the last " of ".</summary>
+        /// element type is the text after the last standalone "of",
+        /// whatever whitespace surrounds it.</summary>
         private static bool IsNumericElementArrayType(string typeText)
         {
             string trimmed = typeText.Trim();
-            if (!trimmed.StartsWith("array", StringComparison.OrdinalIgnoreCase) &&
-                !trimmed.StartsWith("packed array", StringComparison.OrdinalIgnoreCase))
+            if (!StartsWithArrayType(trimmed))
                 return false;
-            int ofIndex = trimmed.LastIndexOf(" of ", StringComparison.OrdinalIgnoreCase);
+            int ofIndex = FindLastOfKeywordIndex(trimmed);
             if (ofIndex < 0)
                 return false;
-            string element = trimmed.Substring(ofIndex + 4).Trim();
+            string element = trimmed.Substring(ofIndex + 2).Trim();
             return string.Equals(element, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(element, "word", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(element, "byte", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(element, "shortint", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Finds the index of the last standalone "of" word,
+        /// ignoring the whitespace that may surround it: "array[1..2]
+        /// of integer" and "array[1..2] of\ninteger" both resolve.</summary>
+        private static int FindLastOfKeywordIndex(string text)
+        {
+            for (int i = text.Length - 2; i >= 0; i--)
+            {
+                if (!text.Substring(i, 2).Equals("of", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (i > 0 && char.IsLetterOrDigit(text[i - 1]))
+                    continue;
+                if (i + 2 < text.Length && char.IsLetterOrDigit(text[i + 2]))
+                    continue;
+                return i;
+            }
+            return -1;
+        }
+
+        /// <summary>Whether the trimmed type text starts with the array
+        /// keyword: a bare "array" or a "packed" followed by whitespace
+        /// and then "array" ("packed array", "packed\narray").</summary>
+        private static bool StartsWithArrayType(string trimmed)
+        {
+            if (StartsWithWord(trimmed, "array"))
+                return true;
+            if (!StartsWithWord(trimmed, "packed"))
+                return false;
+            int rest = "packed".Length;
+            while (rest < trimmed.Length && char.IsWhiteSpace(trimmed[rest]))
+                rest++;
+            return StartsWithWord(trimmed.Substring(rest), "array");
+        }
+
+        private static bool StartsWithWord(string text, string word)
+        {
+            return text.StartsWith(word, StringComparison.OrdinalIgnoreCase) &&
+                   (text.Length == word.Length || !char.IsLetterOrDigit(text[word.Length]));
         }
 
         private void ReportIntegerLiteralTypeMismatch(AstTree astTree, int valueIdx, uint targetOffset, bool elementOfArray = false)
