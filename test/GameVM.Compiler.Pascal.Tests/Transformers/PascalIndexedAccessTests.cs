@@ -217,5 +217,26 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 Assert.That(frontend.LastParseErrors, Has.Some.Contains("Undefined variable 'missing'"));
             }
         }
+
+        [Test]
+        public void ScalarAliasStartingWithArrayUnderscore_IsNotAnArrayDeclaration()
+        {
+            // Array_Size is one identifier, not the array keyword:
+            // the underscore continues the name, so a variable of
+            // that alias type takes scalar lowering.
+            var (frontend, count) = Parse(@"
+                program Test;
+                type Array_Size = Integer;
+                var x: Array_Size;
+                begin
+                    x := 5;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.GreaterThan(0));
+                Assert.That(frontend.LastParseErrors, Is.Null);
+            }
+        }
     }
 }

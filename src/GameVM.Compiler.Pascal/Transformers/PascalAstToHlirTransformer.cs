@@ -1521,8 +1521,11 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         private static bool StartsWithWord(string text, string word)
         {
+            // An underscore continues an identifier, so Array_Size is
+            // one name, not the array keyword followed by _Size.
             return text.StartsWith(word, StringComparison.OrdinalIgnoreCase) &&
-                   (text.Length == word.Length || !char.IsLetterOrDigit(text[word.Length]));
+                   (text.Length == word.Length ||
+                    !(char.IsLetterOrDigit(text[word.Length]) || text[word.Length] == '_'));
         }
 
         private static GameVmException UnsupportedArrayType(string varName, string typeText, string reason)
