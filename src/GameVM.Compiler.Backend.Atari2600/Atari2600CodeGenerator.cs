@@ -964,38 +964,22 @@ namespace GameVM.Compiler.Backend.Atari2600
             LlirInstructionKind kind = (LlirInstructionKind)k;
             return kind switch
             {
-                LlirInstructionKind.Label => 0,
+                LlirInstructionKind.Label or LlirInstructionKind.Transition
+                    or LlirInstructionKind.Bcs => 0,
                 LlirInstructionKind.Load => LoadSize(op),
                 LlirInstructionKind.Store => StoreSize(op),
-                // ADC/SBC are 3 bytes with their CLC/SEC setup, 2 when
-                // CarryIn omits it (the high byte of a 16-bit op).
-                LlirInstructionKind.Add or LlirInstructionKind.Sub => flags.HasFlag(InstructionFlag.CarryIn) ? 2 : 3,
-                // The narrow shift-and-add routine is 22 bytes; the
-                // wide (WideResult) routine is 58, or 54 when the
-                // destination high operand is the 256 sentinel and
-                // only the product's low byte is stored.
-                LlirInstructionKind.Multiply => MultiplySize(op, flags),
-                // AND/ORA occupy 2 bytes in both the zero-page and
-                // immediate forms, and the complement is 2 bytes too —
-                // none of the three needs the carry-setup byte ADC/SBC use.
-                LlirInstructionKind.BitwiseAnd or LlirInstructionKind.BitwiseOr => 2,
-                LlirInstructionKind.BitwiseNot => 2,
-                // LDX offset; LDA base,X — plus, for a two-byte element,
-                // STA dest; INX; LDA base,X; STA dest+1; LDA dest.
-                LlirInstructionKind.LoadIndexed => op.Length >= 5 && op[4] == 2 ? 13 : 4,
-                // LDX offset; LDA low; STA base,X — plus, for a two-byte
-                // element, INX; LDA high; STA base,X.
-                LlirInstructionKind.StoreIndexed => op.Length >= 8 && op[7] == 2 ? 11 : 6,
+                LlirInstructionKind.Add or LlirInstructionKind.Sub
+                    or LlirInstructionKind.Multiply or LlirInstructionKind.BitwiseAnd
+                    or LlirInstructionKind.BitwiseOr or LlirInstructionKind.BitwiseNot
+                    => ArithmeticSize(kind, op, flags),
+                LlirInstructionKind.LoadIndexed or LlirInstructionKind.StoreIndexed
+                    => IndexedAccessSize(kind, op),
                 LlirInstructionKind.Cmp => op.Length >= 1 ? 2 : 1,
                 LlirInstructionKind.Assign => op.Length >= 1 ? 4 : 0,
-                LlirInstructionKind.Branch => expandedBranch ? 5 : 2,
-                LlirInstructionKind.Jump => 3,
-                // Callee returns are a 1-byte RTS; the entry return is a
-                // 3-byte JMP <halt-loop>, patched after emission.
-                LlirInstructionKind.Return => flags.HasFlag(InstructionFlag.CalleeReturn) ? 1 : 3,
-                LlirInstructionKind.Call or LlirInstructionKind.Syscall => 3,
-                LlirInstructionKind.Transition => 0,
-                LlirInstructionKind.Bcs => 0,
+                LlirInstructionKind.Branch or LlirInstructionKind.Jump
+                    or LlirInstructionKind.Return or LlirInstructionKind.Call
+                    or LlirInstructionKind.Syscall
+                    => ControlTransferSize(kind, flags, expandedBranch),
                 _ => throw new GameVmException(
                         ErrorCode.UnhandledLlirInstruction,
                         $"Atari2600CodeGenerator cannot size LLIR instruction '{LlirKindName(k)}' " +
@@ -1006,6 +990,51 @@ namespace GameVM.Compiler.Backend.Atari2600
                             [LlirKindKey] = LlirKindName(k),
                             ["LlirKindByte"] = k,
                         }),
+            };
+        }
+
+        private static int ArithmeticSize(LlirInstructionKind kind, ReadOnlySpan<uint> op, InstructionFlag flags)
+        {
+            return kind switch
+            {
+                // ADC/SBC are 3 bytes with their CLC/SEC setup, 2 when
+                // CarryIn omits it (the high byte of a 16-bit op).
+                LlirInstructionKind.Add or LlirInstructionKind.Sub
+                    => flags.HasFlag(InstructionFlag.CarryIn) ? 2 : 3,
+                // The narrow shift-and-add routine is 22 bytes; the
+                // wide (WideResult) routine is 58, or 54 when the
+                // destination high operand is the 256 sentinel and
+                // only the product's low byte is stored.
+                LlirInstructionKind.Multiply => MultiplySize(op, flags),
+                // AND/ORA occupy 2 bytes in both the zero-page and
+                // immediate forms, and the complement is 2 bytes too —
+                // none of the three needs the carry-setup byte ADC/SBC use.
+                _ => 2,
+            };
+        }
+
+        private static int IndexedAccessSize(LlirInstructionKind kind, ReadOnlySpan<uint> op)
+        {
+            if (kind == LlirInstructionKind.LoadIndexed)
+            {
+                // LDX offset; LDA base,X — plus, for a two-byte element,
+                // STA dest; INX; LDA base,X; STA dest+1; LDA dest.
+                return op.Length >= 5 && op[4] == 2 ? 13 : 4;
+            }
+            // LDX offset; LDA low; STA base,X — plus, for a two-byte
+            // element, INX; LDA high; STA base,X.
+            return op.Length >= 8 && op[7] == 2 ? 11 : 6;
+        }
+
+        private static int ControlTransferSize(LlirInstructionKind kind, InstructionFlag flags, bool expandedBranch)
+        {
+            return kind switch
+            {
+                LlirInstructionKind.Branch => expandedBranch ? 5 : 2,
+                // Callee returns are a 1-byte RTS; the entry return is a
+                // 3-byte JMP <halt-loop>, patched after emission.
+                LlirInstructionKind.Return => flags.HasFlag(InstructionFlag.CalleeReturn) ? 1 : 3,
+                _ => 3,
             };
         }
 
