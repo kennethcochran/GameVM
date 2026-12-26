@@ -1788,6 +1788,57 @@ public class HlirTreeToMlirTransformerTests
         }
     }
 
+    [TestCase("if flags[i] then x := 1;", true)]
+    [TestCase("if not flags[i] then x := 1;", false)]
+    [TestCase("while flags[i] do x := 1;", true)]
+    [TestCase("while not flags[i] do x := 1;", false)]
+    [TestCase("repeat x := 1 until flags[i];", true)]
+    [TestCase("repeat x := 1 until not flags[i];", false)]
+    public void IndexedAccessUsedAsConditionIsReadAndTested(string statement, bool branchOnZero)
+    {
+        // A bare Boolean element is a value condition: the element
+        // must be read and its value tested against zero. Falling
+        // into the unconditional-branch default instead skips the
+        // then-arm and the while body, repeats until forever, and
+        // does the same under `not` after the polarity flip — the
+        // element is never even read. Direct conditions branch
+        // (skip/exit/repeat) exactly when the element is zero, so
+        // the branch carries the BranchOnEqual marker; negated
+        // conditions branch exactly when it is nonzero, with no
+        // marker and no bitwise complement of the element.
+        string program =
+            "program Test;\n" +
+            "var flags: array[0..3] of Boolean;\n" +
+            "var i, x: Integer;\n" +
+            $"begin\n  {statement}\nend.";
+        var mlir = CompilePascal(program, out _);
+        int readIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.IndexedRead);
+        int cmpIdx = -1;
+        if (readIdx >= 0)
+            cmpIdx = FindCmpIndex(mlir, mlir.GetOperands(readIdx)[0], 0, readIdx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readIdx, Is.GreaterThanOrEqualTo(0),
+                "the indexed condition must read the element");
+            Assert.That(cmpIdx, Is.GreaterThan(readIdx),
+                "the element value must be compared against zero");
+            Assert.That(FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+                "a negated indexed condition flips branch polarity, never complements the element");
+            if (cmpIdx >= 0 && branchOnZero && cmpIdx + 2 < mlir.Count)
+                Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
+                {
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnEqual,
+                    (byte)MlirInstructionKind.Branch,
+                }), "direct indexed condition branches exactly when the element is zero (BEQ)");
+            if (cmpIdx >= 0 && !branchOnZero && cmpIdx + 1 < mlir.Count)
+                Assert.That(mlir.GetKind(cmpIdx + 1),
+                    Is.EqualTo((byte)MlirInstructionKind.Branch),
+                    "negated indexed condition branches exactly when the element is nonzero (BNE, no marker)");
+        }
+    }
+
     [Test]
     public void EarlierArgumentValueIsCapturedBeforeLaterArgumentEvaluates()
     {

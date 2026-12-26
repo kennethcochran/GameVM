@@ -1503,10 +1503,12 @@ public sealed class HlirTreeToMlirTransformer
             case HlirNodeKind.BinaryOp:
             case HlirNodeKind.UnaryOp:
             case HlirNodeKind.Call:
+            case HlirNodeKind.IndexedAccess:
                 {
-                    // A value condition (and/or, arithmetic, a call, or a nested
-                    // expression): evaluate it through the expression
-                    // lowering and branch on the result's truth. Treating
+                    // A value condition (and/or, arithmetic, a call, an
+                    // indexed element, or a nested expression): evaluate
+                    // it through the expression lowering and branch on
+                    // the result's truth. Treating
                     // it as a comparison instead would compare the operands
                     // against each other (for and/or).
                     uint resultSlot = EvaluateExpression(tree, condIdx, builder, out _);
