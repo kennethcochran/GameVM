@@ -138,6 +138,46 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [TestCase("a[1] := '12';")]
+        [TestCase("a[1] := 'ab';")]
+        [TestCase("a[1] := '';")]
+        public void MultiCharacterLiteralCharElementAssignment_FailsLoudly(string assignment)
+        {
+            // A Char element holds one character. A longer literal
+            // falling through to ordinary expression lowering would
+            // silently store a value derived from its text ('12'
+            // becoming the number 12) instead of a character.
+            var (frontend, count) = Parse($@"
+                program Test;
+                var a: array[1..2] of Char;
+                begin
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one byte"));
+            }
+        }
+
+        [Test]
+        public void SingleCharacterLiteralCharElementAssignment_IsAccepted()
+        {
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[1..2] of Char;
+                begin
+                    a[1] := 'x';
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
         [Test]
         public void WholeArrayAssignment_FailsLoudly()
         {

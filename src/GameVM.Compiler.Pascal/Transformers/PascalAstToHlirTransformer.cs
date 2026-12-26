@@ -902,8 +902,17 @@ namespace GameVM.Compiler.Pascal.Transformers
             if (LookupArrayShape(baseName)?.ElementType != "char")
                 return null;
             string text = _pool.Resolve(astTree[valueIdx].Payload);
-            if (text.Length != 1)
-                return null;
+            if (text.Length != 1 || text[0] > 255)
+            {
+                // Falling through to ordinary expression lowering
+                // would silently store a value derived from the
+                // literal's text ('12' becoming the number 12)
+                // instead of a character.
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"Character literal '{text}' does not fit one byte; " +
+                    "a Char array element holds a single character.");
+            }
             return BuildLiteralHlir(text[0]);
         }
 
