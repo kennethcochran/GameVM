@@ -1513,37 +1513,45 @@ namespace GameVM.Compiler.Backend.Atari2600
             {
                 changed = false;
                 for (int i = 0; i < inputSlab.Count; i++)
-                {
-                    byte kind = inputSlab.GetKind(i);
-                    ReadOnlySpan<uint> operands = inputSlab.GetOperands(i);
-
-                    switch (kind)
-                    {
-                        case (byte)MlirInstructionKind.Assign:
-                            changed |= InferAssignWidth(operands, stringPool);
-                            break;
-                        case (byte)MlirInstructionKind.Add:
-                        case (byte)MlirInstructionKind.Subtract:
-                            changed |= InferArithmeticWidth(inputSlab, i, operands, stringPool);
-                            break;
-                        case (byte)MlirInstructionKind.IndexedRead:
-                            if (operands.Length >= 4 && (operands[3] == 1 || operands[3] == 2))
-                            {
-                                string destName = stringPool.Resolve(operands[0]);
-                                if (destName.Length > 0)
-                                    changed |= RecordWidth(destName, (int)operands[3]);
-                            }
-                            break;
-                        case (byte)MlirInstructionKind.Multiply:
-                        case (byte)MlirInstructionKind.BitwiseAnd:
-                        case (byte)MlirInstructionKind.BitwiseOr:
-                        case (byte)MlirInstructionKind.BitwiseNot:
-                            changed |= InferResultTempWidth(inputSlab, i,
-                                ResultWidth(MapToLlirKind(kind, i), operands, stringPool), stringPool);
-                            break;
-                    }
-                }
+                    changed |= InferInstructionWidth(inputSlab, i, stringPool);
             }
+        }
+
+        // The width evidence one instruction carries, by kind; kinds
+        // not named here carry none (see InferWidths).
+        private bool InferInstructionWidth(InstList inputSlab, int instIdx, StringPool stringPool)
+        {
+            byte kind = inputSlab.GetKind(instIdx);
+            ReadOnlySpan<uint> operands = inputSlab.GetOperands(instIdx);
+
+            switch (kind)
+            {
+                case (byte)MlirInstructionKind.Assign:
+                    return InferAssignWidth(operands, stringPool);
+                case (byte)MlirInstructionKind.Add:
+                case (byte)MlirInstructionKind.Subtract:
+                    return InferArithmeticWidth(inputSlab, instIdx, operands, stringPool);
+                case (byte)MlirInstructionKind.IndexedRead:
+                    return InferIndexedReadWidth(operands, stringPool);
+                case (byte)MlirInstructionKind.Multiply:
+                case (byte)MlirInstructionKind.BitwiseAnd:
+                case (byte)MlirInstructionKind.BitwiseOr:
+                case (byte)MlirInstructionKind.BitwiseNot:
+                    return InferResultTempWidth(inputSlab, instIdx,
+                        ResultWidth(MapToLlirKind(kind, instIdx), operands, stringPool), stringPool);
+                default:
+                    return false;
+            }
+        }
+
+        // An indexed read's destination takes the element width the
+        // instruction carries (operand 3, one or two slots).
+        private bool InferIndexedReadWidth(ReadOnlySpan<uint> operands, StringPool stringPool)
+        {
+            if (operands.Length < 4 || (operands[3] != 1 && operands[3] != 2))
+                return false;
+            string destName = stringPool.Resolve(operands[0]);
+            return destName.Length > 0 && RecordWidth(destName, (int)operands[3]);
         }
 
         private bool InferAssignWidth(ReadOnlySpan<uint> operands, StringPool stringPool)
