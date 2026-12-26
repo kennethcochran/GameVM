@@ -88,6 +88,14 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [TestCase("a[2] := 200 + 100;")]
+        [TestCase("a[2] := 400 - 100;")]
+        [TestCase("a[2] := 5 - 10;")]
+        [TestCase("a[2] := 100 * 3;")]
+        [TestCase("a[2] := 600 div 2;")]
+        [TestCase("a[2] := 700 mod 400;")]
+        [TestCase("a[2] := 511 and 300;")]
+        [TestCase("a[2] := 256 or 44;")]
+        [TestCase("a[2] := -5;")]
         [TestCase("a[2] := Big;")]
         [TestCase("a[2] := Big + 0;")]
         public void TooWideConstantElementAssignment_FailsLoudly(string assignment)

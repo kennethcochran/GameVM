@@ -767,105 +767,123 @@ namespace GameVM.Compiler.Pascal.Transformers
             }
         }
 
+        // The constant operators the range check evaluates, in source
+        // arithmetic — never wrapped to the target width, so a value
+        // that would truncate stays visibly out of range. The same
+        // operator set FoldBinaryOp and BuildUnaryOp fold.
+        private static readonly Dictionary<char, Func<long, long>> UnaryConstantOps = new()
+        {
+            ['-'] = operand => checked(-operand),
+            ['!'] = operand => ~operand,
+        };
+
+        private static readonly Dictionary<char, Func<long, long, long>> BinaryConstantOps = new()
+        {
+            ['+'] = (left, right) => checked(left + right),
+            ['-'] = (left, right) => checked(left - right),
+            ['*'] = (left, right) => checked(left * right),
+            ['/'] = (left, right) => left / right,
+            ['%'] = (left, right) => left % right,
+            ['&'] = (left, right) => left & right,
+            ['|'] = (left, right) => left | right,
+            ['<'] = (left, right) => left < right ? 1 : 0,
+        };
+
         /// <summary>The constant value of an expression built only
-        /// from literals, named constants, and operators, evaluated
-        /// in source arithmetic — never wrapped to the target width,
-        /// so a value that would truncate stays visibly out of range.
-        /// False when any part is not constant.</summary>
+        /// from literals, named constants, and operators. False when
+        /// any part is not constant.</summary>
         private bool TryEvaluateConstant(AstTree astTree, int exprIdx, out long value)
         {
-            value = 0;
-            var node = astTree[exprIdx];
-            var children = astTree.Children(exprIdx);
-            switch ((PascalAstNodeKind)node.Kind)
-            {
-                case PascalAstNodeKind.LiteralInt:
-                    return long.TryParse(_pool.Resolve(node.Payload), out value);
-                case PascalAstNodeKind.LiteralBool:
-                    value = node.Payload;
-                    return true;
-                case PascalAstNodeKind.Identifier:
-                    if (!_constantValues.TryGetValue(node.Payload, out uint named))
-                        return false;
-                    value = named;
-                    return true;
-                case PascalAstNodeKind.UnaryOp:
-                    if (children.Length < 1 ||
-                        !TryEvaluateConstant(astTree, children[0], out long operand))
-                        return false;
-                    // Logical not on a Boolean literal is the opposite
-                    // Boolean, as BuildUnaryOp folds it — not the
-                    // integer complement.
-                    if ((char)node.Payload == '!' &&
-                        (PascalAstNodeKind)astTree[children[0]].Kind == PascalAstNodeKind.LiteralBool)
-                    {
-                        value = operand == 0 ? 1 : 0;
-                        return true;
-                    }
-                    return TryApplyUnaryConstant((char)node.Payload, operand, out value);
-                case PascalAstNodeKind.BinaryOp:
-                    if (children.Length < 2 ||
-                        !TryEvaluateConstant(astTree, children[0], out long left) ||
-                        !TryEvaluateConstant(astTree, children[1], out long right))
-                        return false;
-                    char op = children.Length >= 3
-                        ? (char)astTree[children[2]].Payload
-                        : (char)node.Payload;
-                    return TryApplyBinaryConstant(op, left, right, out value);
-                default:
-                    return false;
-            }
+            return TryEvaluateConstantLeaf(astTree, exprIdx, out value) ||
+                   TryEvaluateConstantOperation(astTree, exprIdx, out value);
         }
 
-        private static bool TryApplyUnaryConstant(char op, long operand, out long value)
+        private bool TryEvaluateConstantLeaf(AstTree astTree, int exprIdx, out long value)
+        {
+            var node = astTree[exprIdx];
+            value = node.Payload;
+            if ((PascalAstNodeKind)node.Kind == PascalAstNodeKind.LiteralInt)
+                return long.TryParse(_pool.Resolve(node.Payload), out value);
+            if ((PascalAstNodeKind)node.Kind == PascalAstNodeKind.LiteralBool)
+                return true;
+            if ((PascalAstNodeKind)node.Kind != PascalAstNodeKind.Identifier ||
+                !_constantValues.TryGetValue(node.Payload, out uint named))
+                return false;
+            value = named;
+            return true;
+        }
+
+        private bool TryEvaluateConstantOperation(AstTree astTree, int exprIdx, out long value)
+        {
+            value = 0;
+            var children = astTree.Children(exprIdx);
+            if (children.Length < 1 ||
+                !TryEvaluateConstant(astTree, children[0], out long left))
+                return false;
+            return (PascalAstNodeKind)astTree[exprIdx].Kind switch
+            {
+                PascalAstNodeKind.UnaryOp =>
+                    TryApplyUnaryConstant(astTree, exprIdx, children[0], left, out value),
+                PascalAstNodeKind.BinaryOp =>
+                    TryApplyBinaryConstant(astTree, exprIdx, children, left, out value),
+                _ => false,
+            };
+        }
+
+        private static bool TryApplyUnaryConstant(
+            AstTree astTree, int exprIdx, int operandIdx, long operand, out long value)
+        {
+            char op = (char)astTree[exprIdx].Payload;
+            // Logical not on a Boolean literal is the opposite
+            // Boolean, as BuildUnaryOp folds it — not the integer
+            // complement.
+            if (op == '!' &&
+                (PascalAstNodeKind)astTree[operandIdx].Kind == PascalAstNodeKind.LiteralBool)
+            {
+                value = operand == 0 ? 1 : 0;
+                return true;
+            }
+            if (!UnaryConstantOps.TryGetValue(op, out var apply))
+            {
+                value = 0;
+                return false;
+            }
+            value = ApplyConstant(() => apply(operand));
+            return true;
+        }
+
+        private bool TryApplyBinaryConstant(
+            AstTree astTree, int exprIdx, ReadOnlySpan<int> children, long left, out long value)
+        {
+            value = 0;
+            if (children.Length < 2 ||
+                !TryEvaluateConstant(astTree, children[1], out long right))
+                return false;
+            char op = children.Length >= 3
+                ? (char)astTree[children[2]].Payload
+                : (char)astTree[exprIdx].Payload;
+            // Division and remainder by zero have no constant value to
+            // range-check; the runtime lowering owns that failure.
+            if ((op is '/' or '%') && right == 0)
+                return false;
+            if (!BinaryConstantOps.TryGetValue(op, out var apply))
+                return false;
+            value = ApplyConstant(() => apply(left, right));
+            return true;
+        }
+
+        private static long ApplyConstant(Func<long> apply)
         {
             try
             {
-                value = op switch
-                {
-                    '-' => checked(-operand),
-                    '!' => ~operand,
-                    _ => 0,
-                };
+                return apply();
             }
             catch (OverflowException)
             {
                 // Out of range by construction; wrapping it back into
                 // one byte is the silent truncation being rejected.
-                value = long.MaxValue;
+                return long.MaxValue;
             }
-            return op is '-' or '!';
-        }
-
-        private static bool TryApplyBinaryConstant(char op, long left, long right, out long value)
-        {
-            // Division and remainder by zero have no constant value to
-            // range-check; the runtime lowering owns that failure.
-            if ((op is '/' or '%') && right == 0)
-            {
-                value = 0;
-                return false;
-            }
-            try
-            {
-                value = op switch
-                {
-                    '+' => checked(left + right),
-                    '-' => checked(left - right),
-                    '*' => checked(left * right),
-                    '/' => left / right,
-                    '%' => left % right,
-                    '&' => left & right,
-                    '|' => left | right,
-                    '<' => left < right ? 1 : 0,
-                    _ => 0,
-                };
-            }
-            catch (OverflowException)
-            {
-                value = long.MaxValue;
-            }
-            return op is '+' or '-' or '*' or '/' or '%' or '&' or '|' or '<';
         }
 
         /// <summary>A character literal assigned to a Char element
