@@ -737,7 +737,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             // Semantic validation (undefined variables, type mismatches) now runs in the
             // dedicated PascalSemanticAnalyzer pass before lowering; this transformer no
             // longer performs those checks.
-            RejectTooWideElementLiteral(astTree, targetIdx, valueIdx);
+            RejectTooWideElementConstant(astTree, targetIdx, valueIdx);
             int targetHlir = BuildExpression(astTree, targetIdx);
             int valueHlir = BuildCharElementValue(astTree, targetIdx, valueIdx)
                 ?? BuildExpression(astTree, valueIdx);
@@ -745,28 +745,127 @@ namespace GameVM.Compiler.Pascal.Transformers
             return _builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, targetHlir, valueHlir);
         }
 
-        /// <summary>An element reserves one byte, so a literal that
-        /// provably exceeds one byte assigned to an element fails
-        /// loudly instead of silently truncating to its low byte.
-        /// Wider-than-byte element storage needs its own slice.</summary>
-        private void RejectTooWideElementLiteral(AstTree astTree, int targetIdx, int valueIdx)
+        /// <summary>An element reserves one byte, so a constant value
+        /// outside one byte assigned to an element fails loudly
+        /// instead of silently truncating to its low byte. The value
+        /// is what matters, not its spelling: a folded sum or a named
+        /// constant is as constant as a literal, and a unary minus
+        /// whose result fits is not too wide. Wider-than-byte element
+        /// storage needs its own slice.</summary>
+        private void RejectTooWideElementConstant(AstTree astTree, int targetIdx, int valueIdx)
         {
             if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.IndexedAccess)
                 return;
-            var valueNode = astTree[valueIdx];
-            bool negative = (PascalAstNodeKind)valueNode.Kind == PascalAstNodeKind.UnaryOp &&
-                            (char)valueNode.Payload == '-';
-            bool tooWide = (PascalAstNodeKind)valueNode.Kind == PascalAstNodeKind.LiteralInt &&
-                           uint.TryParse(_pool.Resolve(valueNode.Payload), out uint literal) &&
-                           literal > 255;
-            if (negative || tooWide)
+            if (TryEvaluateConstant(astTree, valueIdx, out long value) &&
+                (value < 0 || value > 255))
             {
                 throw new GameVmException(
                     ErrorCode.UnhandledInstruction,
-                    "A literal outside 0..255 cannot be stored in a one-byte array " +
+                    "A constant outside 0..255 cannot be stored in a one-byte array " +
                     "element; wider-than-byte element storage is not supported yet, " +
                     "and storing the low byte would silently change the value.");
             }
+        }
+
+        /// <summary>The constant value of an expression built only
+        /// from literals, named constants, and operators, evaluated
+        /// in source arithmetic — never wrapped to the target width,
+        /// so a value that would truncate stays visibly out of range.
+        /// False when any part is not constant.</summary>
+        private bool TryEvaluateConstant(AstTree astTree, int exprIdx, out long value)
+        {
+            value = 0;
+            var node = astTree[exprIdx];
+            var children = astTree.Children(exprIdx);
+            switch ((PascalAstNodeKind)node.Kind)
+            {
+                case PascalAstNodeKind.LiteralInt:
+                    return long.TryParse(_pool.Resolve(node.Payload), out value);
+                case PascalAstNodeKind.LiteralBool:
+                    value = node.Payload;
+                    return true;
+                case PascalAstNodeKind.Identifier:
+                    if (!_constantValues.TryGetValue(node.Payload, out uint named))
+                        return false;
+                    value = named;
+                    return true;
+                case PascalAstNodeKind.UnaryOp:
+                    if (children.Length < 1 ||
+                        !TryEvaluateConstant(astTree, children[0], out long operand))
+                        return false;
+                    // Logical not on a Boolean literal is the opposite
+                    // Boolean, as BuildUnaryOp folds it — not the
+                    // integer complement.
+                    if ((char)node.Payload == '!' &&
+                        (PascalAstNodeKind)astTree[children[0]].Kind == PascalAstNodeKind.LiteralBool)
+                    {
+                        value = operand == 0 ? 1 : 0;
+                        return true;
+                    }
+                    return TryApplyUnaryConstant((char)node.Payload, operand, out value);
+                case PascalAstNodeKind.BinaryOp:
+                    if (children.Length < 2 ||
+                        !TryEvaluateConstant(astTree, children[0], out long left) ||
+                        !TryEvaluateConstant(astTree, children[1], out long right))
+                        return false;
+                    char op = children.Length >= 3
+                        ? (char)astTree[children[2]].Payload
+                        : (char)node.Payload;
+                    return TryApplyBinaryConstant(op, left, right, out value);
+                default:
+                    return false;
+            }
+        }
+
+        private static bool TryApplyUnaryConstant(char op, long operand, out long value)
+        {
+            try
+            {
+                value = op switch
+                {
+                    '-' => checked(-operand),
+                    '!' => ~operand,
+                    _ => 0,
+                };
+            }
+            catch (OverflowException)
+            {
+                // Out of range by construction; wrapping it back into
+                // one byte is the silent truncation being rejected.
+                value = long.MaxValue;
+            }
+            return op is '-' or '!';
+        }
+
+        private static bool TryApplyBinaryConstant(char op, long left, long right, out long value)
+        {
+            // Division and remainder by zero have no constant value to
+            // range-check; the runtime lowering owns that failure.
+            if ((op is '/' or '%') && right == 0)
+            {
+                value = 0;
+                return false;
+            }
+            try
+            {
+                value = op switch
+                {
+                    '+' => checked(left + right),
+                    '-' => checked(left - right),
+                    '*' => checked(left * right),
+                    '/' => left / right,
+                    '%' => left % right,
+                    '&' => left & right,
+                    '|' => left | right,
+                    '<' => left < right ? 1 : 0,
+                    _ => 0,
+                };
+            }
+            catch (OverflowException)
+            {
+                value = long.MaxValue;
+            }
+            return op is '+' or '-' or '*' or '/' or '%' or '&' or '|' or '<';
         }
 
         /// <summary>A character literal assigned to a Char element
@@ -1479,7 +1578,7 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// signed or wide subrange, ShortInt, Real, String, LongInt,
         /// a named or structured type — fails loudly at the
         /// declaration instead of reserving a size that would
-        /// silently truncate or sign-flip its values. A literal that
+        /// silently truncate or sign-flip its values. A constant that
         /// provably exceeds one byte assigned to an element likewise
         /// fails loudly (see ProcessAssignment).
         /// </summary>

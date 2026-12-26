@@ -87,6 +87,49 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [TestCase("a[2] := 200 + 100;")]
+        [TestCase("a[2] := Big;")]
+        [TestCase("a[2] := Big + 0;")]
+        public void TooWideConstantElementAssignment_FailsLoudly(string assignment)
+        {
+            // The value is constant however it is spelled — a folded
+            // sum or a named constant — so storing it in a one-byte
+            // element would silently keep only its low byte.
+            var (frontend, count) = Parse($@"
+                program Test;
+                const Big = 300;
+                var a: array[1..10] of Integer;
+                begin
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
+        [TestCase("a[2] := -0;")]
+        [TestCase("a[2] := -(-5);")]
+        public void ByteFittingUnaryElementAssignment_IsAccepted(string assignment)
+        {
+            // A unary minus is not by itself too wide: the constant
+            // value it produces fits one byte in both spellings.
+            var (frontend, count) = Parse($@"
+                program Test;
+                var a: array[1..10] of Integer;
+                begin
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
         [Test]
         public void WholeArrayAssignment_FailsLoudly()
         {
