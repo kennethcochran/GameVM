@@ -498,7 +498,15 @@ public sealed class HlirTreeToMlirTransformer
             throw MalformedIndexedAccess(targetIdx, targetNode);
         uint baseOffset = tree[ChildIndex(tree, targetIdx, 0)].Payload;
         uint offsetSlot = EvaluateExpression(tree, ChildIndex(tree, targetIdx, 1), builder, out _);
-        uint capturedOffset = _pool.Intern(NewTemp());
+        // The capture slot is named, never a __tmp_ temp: a plain
+        // identifier or literal offset emits no code, so the
+        // accumulator still holds an earlier value, and an Assign to
+        // a __tmp_ target only declares that accumulator value
+        // instead of copying the offset — the write would address
+        // the element the accumulator names. The counter keeps each
+        // write's capture its own, so a nested write in the value
+        // expression cannot clobber this one.
+        uint capturedOffset = _pool.Intern($"__index_capture_{_tempCounter++}");
         Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, capturedOffset, offsetSlot);
         ReleaseCallResultSlot(offsetSlot);
         uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);

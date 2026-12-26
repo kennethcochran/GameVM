@@ -3115,6 +3115,72 @@ public class HlirTreeToMlirTransformerTests
         }
     }
 
+    [Test]
+    public void IndexedWriteCapturesPlainOffsetInItsOwnNamedSlot()
+    {
+        // A plain identifier or literal index emits no code, so the
+        // accumulator still holds whatever the previous statement
+        // computed. Capturing that offset in a __tmp_ slot makes the
+        // backend treat the capture Assign as an accumulator
+        // declaration, and the write then addresses the element the
+        // accumulator names instead of the element the index named
+        // (a[i] := 7 after x := 2 writes a[2]). Each write must
+        // capture its offset in its own named slot, outside both the
+        // __tmp_ accumulator-declaration namespace and the user's
+        // namespace, so a nested write in the value expression
+        // cannot clobber an outer write's captured offset either.
+        string source = "program Test;\n" +
+            "var a: array[0..2] of Integer;\n" +
+            "var i: Integer;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  i := 1;\n" +
+            "  x := 2;\n" +
+            "  a[i] := 7;\n" +
+            "  a[2] := 9;\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        var captures = new List<string>();
+        for (int i = 0; i < result.Count; i++)
+        {
+            if (result.GetKind(i) != (byte)MlirInstructionKind.IndexedWrite)
+                continue;
+            var ops = result.GetOperands(i);
+            Assert.That(ops.Length, Is.EqualTo(4),
+                "IndexedWrite carries base, offset, value, and element size");
+            string capture = pool.Resolve(ops[1]);
+            captures.Add(capture);
+
+            bool copiesOffset = false;
+            for (int j = 0; j < i; j++)
+            {
+                if (result.GetKind(j) != (byte)MlirInstructionKind.Assign)
+                    continue;
+                var assignOps = result.GetOperands(j);
+                if (assignOps.Length > 1 && assignOps[0] == ops[1])
+                    copiesOffset = true;
+            }
+            Assert.That(copiesOffset, Is.True,
+                $"the write offset must be copied into {capture} before the write");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(2),
+                "both indexed writes reach MLIR");
+            Assert.That(captures, Has.None.StartsWith("__tmp_"),
+                "a __tmp_ capture declares the accumulator instead of copying the offset");
+            Assert.That(captures.Distinct().Count(), Is.EqualTo(captures.Count),
+                "each write captures its offset in a slot no other write reuses");
+            Assert.That(captures, Has.None.EqualTo("i").And.None.EqualTo("x"),
+                "the capture slot never shares the user's namespace");
+        }
+    }
+
     private static int FindKindIndex(InstList mlir, byte kind) => FindKindIndex(mlir, kind, 0);
 
     private static int FindKindIndex(InstList mlir, byte kind, int startAt)
