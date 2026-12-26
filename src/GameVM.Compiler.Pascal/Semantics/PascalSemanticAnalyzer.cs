@@ -770,7 +770,8 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// itself (1/0), so it maps back to 'true'/'false' instead of resolving
         /// as a string-pool offset.</summary>
         /// <summary>Whether a declared type text is an array whose
-        /// element type is numeric (Integer, Word, Byte, ShortInt): the visitor
+        /// element type is numeric (Integer, Word, Byte, ShortInt, or an
+        /// integer subrange such as 0..255): the visitor
         /// stores an inline array type as written, lowercased, so the
         /// element type is the text after the last standalone "of",
         /// whatever whitespace surrounds it.</summary>
@@ -786,7 +787,21 @@ namespace GameVM.Compiler.Pascal.Semantics
             return string.Equals(element, INTEGER_TYPE_NAME, StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(element, "word", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(element, "byte", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(element, "shortint", StringComparison.OrdinalIgnoreCase);
+                   string.Equals(element, "shortint", StringComparison.OrdinalIgnoreCase) ||
+                   IsIntegerSubrange(element);
+        }
+
+        /// <summary>Whether an element type text is an integer subrange
+        /// (signed integer literal bounds, as in 0..255): such elements
+        /// are numeric, so a string or boolean literal assigned to one
+        /// is the same mismatch as for an Integer element. A character
+        /// subrange ('a'..'z') is not numeric and does not match.</summary>
+        private static bool IsIntegerSubrange(string element)
+        {
+            string[] bounds = element.Split(new[] { ".." }, StringSplitOptions.None);
+            return bounds.Length == 2 &&
+                   long.TryParse(bounds[0].Trim(), out _) &&
+                   long.TryParse(bounds[1].Trim(), out _);
         }
 
         /// <summary>Finds the index of the last standalone "of" word,

@@ -759,4 +759,28 @@ public class PascalSemanticAnalyzerTests
             Assert.That(wrappedPacked[0].ErrorCode, Is.EqualTo("PAS0002"));
         }
     }
+
+    [Test]
+    public void Analyze_SubrangeElementArray_StillChecksElementType()
+    {
+        // An integer subrange element (0..255) is numeric: a string or
+        // boolean literal assigned to it is the same mismatch as for an
+        // Integer element, or the literal reaches the one-byte write as
+        // its numeric text (300 truncated to 44). A character subrange
+        // element is not numeric and keeps accepting character literals.
+        // (CodeRabbit review on PR #95.)
+        var stringLiteral = Analyze("program Test;\nvar a: array[1..2] of 0..255;\nbegin\n  a[1] := '300';\nend.");
+        var booleanLiteral = Analyze("program Test;\nvar a: array[1..2] of 0..255;\nbegin\n  a[1] := true;\nend.");
+        var validValue = Analyze("program Test;\nvar a: array[1..2] of 0..255;\nbegin\n  a[1] := 200;\nend.");
+        var charSubrange = Analyze("program Test;\nvar a: array[1..2] of 'a'..'z';\nbegin\n  a[1] := 'x';\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stringLiteral, Has.Length.EqualTo(1));
+            Assert.That(stringLiteral[0].ErrorCode, Is.EqualTo("PAS0002"));
+            Assert.That(booleanLiteral, Has.Length.EqualTo(1));
+            Assert.That(booleanLiteral[0].ErrorCode, Is.EqualTo("PAS0002"));
+            Assert.That(validValue, Is.Empty);
+            Assert.That(charSubrange, Is.Empty);
+        }
+    }
 }
