@@ -35,6 +35,11 @@ namespace GameVM.Compiler.Pascal.Transformers
         private readonly HlirBuilder _builder = new();
         private readonly Dictionary<uint, uint> _constantValues = new();
 
+        // The subrange separator shared by dimension and element bound
+        // parsing; Split never mutates it, so a static readonly field
+        // avoids allocating a fresh array per call (CA1861).
+        private static readonly string[] SubrangeSeparator = { ".." };
+
         // Identifier scopes, innermost callable last: source name ->
         // storage slot pool offset. A formal parameter's slot and an
         // ordinary local's slot are mangled with the declaring
@@ -1437,7 +1442,7 @@ namespace GameVM.Compiler.Pascal.Transformers
         private (long Lower, long Upper) ParseDimensionBounds(
             string dimensionText, string varName, string wholeTypeText)
         {
-            string[] bounds = dimensionText.Split(new[] { ".." }, StringSplitOptions.None);
+            string[] bounds = dimensionText.Split(SubrangeSeparator, StringSplitOptions.None);
             if (bounds.Length != 2)
             {
                 throw UnsupportedArrayType(varName, wholeTypeText,
@@ -1491,7 +1496,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                     return 1;
             }
 
-            string[] bounds = element.Split(new[] { ".." }, StringSplitOptions.None);
+            string[] bounds = element.Split(SubrangeSeparator, StringSplitOptions.None);
             if (bounds.Length == 2 &&
                 long.TryParse(bounds[0].Trim(), out long lower) &&
                 long.TryParse(bounds[1].Trim(), out long upper))
