@@ -3348,18 +3348,21 @@ public class MidToLowLevelTransformerTests
 
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
-            Assert.That(result.Count, Is.EqualTo(2));
-            Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.StoreIndexed));
-            // Base $80, offset immediate 4, value 300 as low 44 / high 1
-            // immediates: both bytes of the element are written, so a
-            // value above 255 is not truncated to its low byte.
-            Assert.That(result.GetOperands(0).ToArray(),
-                Is.EqualTo(new uint[] { 0x80, 4, 0, 44, 0, 1, 0, 2 }));
-            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.LoadIndexed));
-            // The result temp allocates after the array extent, two
-            // slots wide for the two-byte element.
-            Assert.That(result.GetOperands(1).ToArray(),
-                Is.EqualTo(new uint[] { 0x8C, 0x80, 4, 0, 2 }));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.EqualTo(2));
+                Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.StoreIndexed));
+                // Base $80, offset immediate 4, value 300 as low 44 / high 1
+                // immediates: both bytes of the element are written, so a
+                // value above 255 is not truncated to its low byte.
+                Assert.That(result.GetOperands(0).ToArray(),
+                    Is.EqualTo(new uint[] { 0x80, 4, 0, 44, 0, 1, 0, 2 }));
+                Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.LoadIndexed));
+                // The result temp allocates after the array extent, two
+                // slots wide for the two-byte element.
+                Assert.That(result.GetOperands(1).ToArray(),
+                    Is.EqualTo(new uint[] { 0x8C, 0x80, 4, 0, 2 }));
+            }
         }
 
         [Test]

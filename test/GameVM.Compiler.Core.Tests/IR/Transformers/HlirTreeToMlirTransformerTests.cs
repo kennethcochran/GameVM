@@ -3106,10 +3106,13 @@ public class HlirTreeToMlirTransformerTests
                 pool.Resolve(ops[1]) != "a")
                 assignsX = true;
         }
-        Assert.That(computesFromIndex, Is.True,
-            "the element address must be computed arithmetically from the index i (base + (index - lower bound) * element size)");
-        Assert.That(assignsX, Is.True,
-            "x must be assigned the loaded element, not the array base a");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(computesFromIndex, Is.True,
+                "the element address must be computed arithmetically from the index i (base + (index - lower bound) * element size)");
+            Assert.That(assignsX, Is.True,
+                "x must be assigned the loaded element, not the array base a");
+        }
     }
 
     private static int FindKindIndex(InstList mlir, byte kind) => FindKindIndex(mlir, kind, 0);
