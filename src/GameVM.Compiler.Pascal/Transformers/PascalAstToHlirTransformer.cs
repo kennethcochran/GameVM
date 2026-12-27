@@ -97,6 +97,15 @@ namespace GameVM.Compiler.Pascal.Transformers
         // like callable bindings, so visibility matches the analyzer.
         private readonly List<Dictionary<string, ArrayShape?>> _arrayScopes = new();
 
+        // Declared type text by declaring scope, innermost last,
+        // parallel to _arrayScopes: source name -> type as written,
+        // or null for a name this scope declares without a known
+        // scalar type (a constant, a callable result, an array).
+        // The element-write width check reads it: a value whose
+        // declared type is wider than the one byte an element
+        // reserves must fail loudly instead of storing its low byte.
+        private readonly List<Dictionary<string, string?>> _variableTypeScopes = new();
+
         /// <summary>The layout of a declared array: each dimension's
         /// bounds in source order, the element size in bytes, and the
         /// total storage the declaration reserves.</summary>
@@ -136,6 +145,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             _callableScopes.Clear();
             _callableScopeContexts.Clear();
             _arrayScopes.Clear();
+            _variableTypeScopes.Clear();
             _currentContextId = _contextBuilder.Add(0, 0, ContextKind.Module);
 
             int programIdx = FindProgramRoot(astTree);
@@ -226,6 +236,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                     ?? ResolveIdentifierSlot(astTree[fnIdx].Payload);
             string callableIdentity = _pool.Resolve(identityOffset);
             var scope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            var parameterTypes = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             var parameterHlir = new List<int>();
             for (int i = 0; i < fnChildren.Length - 1; i++)
             {
@@ -241,6 +252,10 @@ namespace GameVM.Compiler.Pascal.Transformers
                     uint slotOffset = _pool.Intern(
                         $"__param${callableIdentity.ToLowerInvariant()}${paramName.ToLowerInvariant()}");
                     scope[paramName] = slotOffset;
+                    var paramChildren = astTree.Children(childIdx);
+                    parameterTypes[paramName] = paramChildren.Length > 0
+                        ? _pool.Resolve(astTree[paramChildren[0]].Payload)
+                        : null;
                     parameterHlir.Add(_builder.Add((byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
                 }
             }
@@ -251,9 +266,17 @@ namespace GameVM.Compiler.Pascal.Transformers
             // of the same name until its own declaration registers a
             // shape (or confirms the shadow) in walk order.
             var arrayScope = new Dictionary<string, ArrayShape?>(StringComparer.OrdinalIgnoreCase);
+            var variableTypeScope = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (string declaredName in scope.Keys)
+            {
                 arrayScope[declaredName] = null;
+                variableTypeScope[declaredName] =
+                    parameterTypes.TryGetValue(declaredName, out string? paramType)
+                        ? paramType
+                        : null;
+            }
             _arrayScopes.Add(arrayScope);
+            _variableTypeScopes.Add(variableTypeScope);
             _identifierScopes.Add(scope);
             _callableScopes.Add(callableScope);
             _callableScopeContexts.Add((isProgramEntry, callableIdentity));
@@ -265,6 +288,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             finally
             {
                 _arrayScopes.RemoveAt(_arrayScopes.Count - 1);
+                _variableTypeScopes.RemoveAt(_variableTypeScopes.Count - 1);
                 _identifierScopes.RemoveAt(_identifierScopes.Count - 1);
                 _callableScopes.RemoveAt(_callableScopes.Count - 1);
                 _callableScopeContexts.RemoveAt(_callableScopeContexts.Count - 1);
@@ -657,6 +681,9 @@ namespace GameVM.Compiler.Pascal.Transformers
             ArrayShape? shape = ParseArrayShape(typeText, varName);
             if (_arrayScopes.Count > 0)
                 _arrayScopes[_arrayScopes.Count - 1][varName] = shape;
+            if (_variableTypeScopes.Count > 0)
+                _variableTypeScopes[_variableTypeScopes.Count - 1][varName] =
+                    shape == null && typeText.Length > 0 ? typeText : null;
 
             int idHlir = _builder.Add((byte)HlirNodeKind.Identifier, 0, ResolveIdentifierSlot(nameOffset), HlirPayloadKind.PoolOffset);
             int typeHlir = _builder.Add((byte)HlirNodeKind.TypeReference, 0, typeOffset, HlirPayloadKind.PoolOffset);
@@ -749,6 +776,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             // dedicated PascalSemanticAnalyzer pass before lowering; this transformer no
             // longer performs those checks.
             RejectTooWideElementConstant(astTree, targetIdx, valueIdx);
+            RejectTooWideElementSource(astTree, targetIdx, valueIdx);
             int targetHlir = BuildExpression(astTree, targetIdx);
             int valueHlir = BuildCharElementValue(astTree, targetIdx, valueIdx)
                 ?? BuildExpression(astTree, valueIdx);
@@ -776,6 +804,87 @@ namespace GameVM.Compiler.Pascal.Transformers
                     "element; wider-than-byte element storage is not supported yet, " +
                     "and storing the low byte would silently change the value.");
             }
+        }
+
+        /// <summary>An element reserves one byte, so a value drawn
+        /// from a variable or parameter whose declared type is wider
+        /// than one byte fails loudly instead of silently storing
+        /// its low byte (<c>x := 300; a[0] := x</c> would store 44).
+        /// A byte-fitting declared type — Byte, Char, Boolean, a
+        /// subrange inside 0..255 — stores whole and is accepted, as
+        /// is an element read, whose value is already one byte. A
+        /// type this pass cannot resolve (a named alias, a call
+        /// result) is not known-wide and is left to the checks that
+        /// own it; wider-than-byte element storage needs its own
+        /// slice.</summary>
+        private void RejectTooWideElementSource(AstTree astTree, int targetIdx, int valueIdx)
+        {
+            if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.IndexedAccess)
+                return;
+            if (!ContainsKnownWideSource(astTree, valueIdx))
+                return;
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                "A value of a type wider than one byte cannot be stored in a " +
+                "one-byte array element; wider-than-byte element storage is " +
+                "not supported yet, and storing the low byte would silently " +
+                "change the value.");
+        }
+
+        private bool ContainsKnownWideSource(AstTree astTree, int exprIdx)
+        {
+            PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(exprIdx);
+            if (kind == PascalAstNodeKind.Identifier)
+            {
+                string? typeText = LookupVariableType(
+                    _pool.Resolve(astTree[exprIdx].Payload));
+                return typeText != null && IsKnownWideType(typeText);
+            }
+            // An element read is one byte whatever its index holds,
+            // and a call's arguments do not set its result width.
+            if (kind == PascalAstNodeKind.IndexedAccess ||
+                kind == PascalAstNodeKind.MethodCall)
+                return false;
+            foreach (int childIdx in astTree.Children(exprIdx))
+            {
+                if (ContainsKnownWideSource(astTree, childIdx))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>The declared type text a name resolves to: the
+        /// innermost scope declaring the name decides, exactly as
+        /// array shapes resolve. Null when that declaration carries
+        /// no known scalar type.</summary>
+        private string? LookupVariableType(string name)
+        {
+            for (int i = _variableTypeScopes.Count - 1; i >= 0; i--)
+            {
+                if (_variableTypeScopes[i].TryGetValue(name, out string? typeText))
+                    return typeText;
+            }
+            return null;
+        }
+
+        private static bool IsKnownWideType(string typeText)
+        {
+            string type = StripComments(typeText).Trim().ToLowerInvariant();
+            switch (type)
+            {
+                case "integer":
+                case "word":
+                case "longint":
+                case "shortint":
+                case "real":
+                case "string":
+                    return true;
+            }
+            string[] bounds = type.Split(SubrangeSeparator, StringSplitOptions.None);
+            return bounds.Length == 2 &&
+                   long.TryParse(bounds[0].Trim(), out long lower) &&
+                   long.TryParse(bounds[1].Trim(), out long upper) &&
+                   (lower < 0 || upper > 255);
         }
 
         // The constant operators the range check evaluates, in source
@@ -1337,7 +1446,11 @@ namespace GameVM.Compiler.Pascal.Transformers
                 return;
             string name = _pool.Resolve(astTree[children[0]].Payload);
             if (name.Length > 0)
+            {
                 _arrayScopes[_arrayScopes.Count - 1][name] = null;
+                if (_variableTypeScopes.Count > 0)
+                    _variableTypeScopes[_variableTypeScopes.Count - 1][name] = null;
+            }
         }
 
         /// <summary>The array shape a name resolves to: the innermost

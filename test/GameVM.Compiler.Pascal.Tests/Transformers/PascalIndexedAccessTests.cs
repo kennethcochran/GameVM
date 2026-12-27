@@ -240,6 +240,104 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [TestCase("x: Integer;", "a[2] := x;")]
+        [TestCase("x: Word;", "a[2] := x;")]
+        [TestCase("x: Integer;", "a[2] := x + 0;")]
+        public void WideVariableElementAssignment_FailsLoudly(
+            string declaration, string assignment)
+        {
+            // x := 300 is a legal Integer value, but the element
+            // reserves one byte: storing x would silently keep only
+            // its low byte (44). A source whose declared type is
+            // wider than one byte is rejected at lowering, exactly
+            // as a too-wide constant is.
+            var (frontend, count) = Parse($@"
+                program Test;
+                var a: array[1..10] of Integer;
+                var {declaration}
+                begin
+                    x := 300;
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
+        [Test]
+        public void WideParameterElementAssignment_FailsLoudly()
+        {
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[1..10] of Integer;
+                procedure Store(x: Integer);
+                begin
+                    a[2] := x;
+                end;
+                begin
+                    Store(300);
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
+        [TestCase("x: Byte;")]
+        [TestCase("x: 0..255;")]
+        [TestCase("x: Char;")]
+        [TestCase("x: Boolean;")]
+        public void ByteFittingVariableElementAssignment_IsAccepted(string declaration)
+        {
+            // A source whose declared type cannot leave one byte
+            // stores whole: rejecting it would refuse a write that
+            // cannot truncate.
+            var (frontend, count) = Parse($@"
+                program Test;
+                var a: array[1..10] of Integer;
+                var {declaration}
+                begin
+                    a[2] := x;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [Test]
+        public void ByteLocalShadowingWideGlobalElementAssignment_IsAccepted()
+        {
+            // The innermost declaration decides the source width: a
+            // Byte local named like a wide global cannot truncate,
+            // and the global's width must not refuse its write.
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[1..10] of Integer;
+                var x: Integer;
+                procedure Store;
+                var x: Byte;
+                begin
+                    a[2] := x;
+                end;
+                begin
+                    Store;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
         [TestCase("a[2] := -0;")]
         [TestCase("a[2] := -(-5);")]
         public void ByteFittingUnaryElementAssignment_IsAccepted(string assignment)
