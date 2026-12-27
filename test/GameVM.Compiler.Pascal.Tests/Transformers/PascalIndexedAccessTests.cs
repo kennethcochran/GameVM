@@ -52,6 +52,39 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 "the scalar declaration keeps payload 0");
         }
 
+        [Test]
+        public void ArrayBound_LocalConstantShadowsGlobalCaseVariant()
+        {
+            // Pascal names are case-insensitive, so the procedure's
+            // `n = 3` shadows the program's `N = 1`: the local array
+            // reserves three bytes, and the enclosing bound still
+            // reserves one after the procedure.
+            var frontend = new PascalFrontend();
+            var declarations = NodesOfKind(frontend, @"
+                program Test;
+                const N = 1;
+                procedure P;
+                const n = 3;
+                var a: array[1..n] of Integer;
+                begin
+                    a[3] := 7;
+                end;
+                var b: array[1..N] of Integer;
+                begin
+                    P;
+                    b[1] := 1;
+                end.", HlirNodeKind.VariableDeclaration);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+                Assert.That(declarations.Select(d => d.Payload), Does.Contain(3u),
+                    "the local n = 3 bounds the local array");
+                Assert.That(declarations.Select(d => d.Payload), Does.Contain(1u),
+                    "the global N = 1 bounds the global array");
+            }
+        }
+
         [TestCase("array[1..2] of {units} Integer")]
         [TestCase("array[1 (*first*) .. 2] of Integer")]
         [TestCase("array[1 {..99, ]} .. 2] of Integer")]

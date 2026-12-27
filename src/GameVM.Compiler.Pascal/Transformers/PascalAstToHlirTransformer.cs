@@ -715,6 +715,16 @@ namespace GameVM.Compiler.Pascal.Transformers
             if (nameNode.Kind != (byte)PascalAstNodeKind.Identifier) return;
 
             uint nameOffset = nameNode.Payload;
+
+            // The innermost declaration wins, case-insensitively:
+            // a procedure-local `n` shadows a program-level `N`,
+            // whose differently cased key would otherwise stay in
+            // the map and could be selected first by a
+            // case-insensitive lookup (an array bound reserving
+            // the outer extent). The enclosing binding returns
+            // when ProcessFunction restores its snapshot.
+            RemoveShadowedConstantByName(_pool.Resolve(nameOffset));
+
             var valueNode = astTree[valueIdx];
             if ((PascalAstNodeKind)valueNode.Kind == PascalAstNodeKind.LiteralInt)
             {
