@@ -204,14 +204,20 @@ Feature: MAME Execution Validation
       """
     When I compile the program
     And I run the program in MAME
-    # x allocates to $80 and y to $81. The array's lower bound is 5, so
-    # a[5] is the first element and a[10] the last: writing 7 to a[5]
-    # and 9 to a[10] through a variable index, then reading both back,
-    # must leave 7 in x and 9 in y — each element its own slot, addressed
-    # as base + (index - lower bound) * element size.
+    # x allocates to $80 and y to $81; i to $82; the array's lower
+    # bound is 5, so a[5] is the first element (byte offset 0) and
+    # a[10] the last (byte offset 5): writing 7 to a[5] and 9 to
+    # a[10] through a variable index, then reading both back,
+    # must leave 7 in x and 9 in y. The array's own memory must
+    # also hold 7 at its first element slot ($83) and 9 at its
+    # last ($88): if the lower bound were not subtracted, the
+    # writes would land at $88 and $8D instead and these
+    # assertions would fail.
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 07"
     And MAME execution output should contain "$81: 09"
+    And MAME execution output should contain "$83: 07"
+    And MAME execution output should contain "$88: 09"
 
   Scenario: Multi Dimensional Array Elements Are Written And Read Back
     Given the following Pascal program:

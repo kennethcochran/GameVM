@@ -153,6 +153,46 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void IndexedAccess_LowerBoundIsSubtractedFromOffset()
+        {
+            // The first element of array[5..10] sits at byte offset 0
+            // and the last at offset 5. If the lower bound were not
+            // subtracted, both accesses would address five bytes past
+            // their element — into whatever storage follows the array —
+            // while a write-then-read-back scenario would still pass,
+            // because both sides would be shifted alike.
+            var frontend = new PascalFrontend();
+            var result = frontend.ParseToHlir(@"
+                program Test;
+                var a: array[5..10] of Integer;
+                begin
+                    a[5] := 7;
+                    a[10] := 9;
+                end.");
+
+            var offsets = new List<long>();
+            for (int i = 0; i < result.Hlir.Count; i++)
+            {
+                if ((HlirNodeKind)result.Hlir[i].Kind != HlirNodeKind.IndexedAccess)
+                    continue;
+                int offsetIdx = result.Hlir.Children(i)[1];
+                Assert.That((HlirNodeKind)result.Hlir[offsetIdx].Kind,
+                    Is.EqualTo(HlirNodeKind.BinaryOp),
+                    "the offset subtracts the lower bound from the index");
+                Assert.That((char)result.Hlir[offsetIdx].Payload, Is.EqualTo('-'));
+                var terms = result.Hlir.Children(offsetIdx);
+                long index = long.Parse(frontend.StringPool!.Resolve(
+                    result.Hlir[terms[0]].Payload));
+                long lowerBound = long.Parse(frontend.StringPool.Resolve(
+                    result.Hlir[terms[1]].Payload));
+                offsets.Add(index - lowerBound);
+            }
+
+            Assert.That(offsets, Is.EqualTo(new long[] { 0, 5 }),
+                "a[5] is the first element (offset 0), a[10] the last (offset 5)");
+        }
+
+        [Test]
         public void TooWideLiteralElementAssignment_FailsLoudly()
         {
             var (frontend, count) = Parse(@"
