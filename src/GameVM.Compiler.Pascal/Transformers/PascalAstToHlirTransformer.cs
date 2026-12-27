@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using GameVM.Compiler.Core.Enums;
 using GameVM.Compiler.Core.Exceptions;
 using GameVM.Compiler.Core.IR.Buffers;
@@ -1453,11 +1454,92 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// </summary>
         private ArrayShape? ParseArrayShape(string typeText, string varName)
         {
-            string text = typeText.Trim();
+            string text = StripComments(typeText).Trim();
             string rest = StripPackedPrefix(text);
             if (!StartsWithWord(rest, "array"))
                 return null;
             return ParseArrayType(rest, varName, typeText);
+        }
+
+        /// <summary>The type text preserves the source spelling, so it
+        /// can carry comments the lexer skipped; layout parsing reads
+        /// only what the lexer kept, or a comment's brackets and
+        /// separators would be mistaken for dimension syntax. A comment
+        /// is whitespace to the lexer, so where it alone separated two
+        /// word characters ('packed{}array') a space stands in for it,
+        /// and a comment opener inside a quoted literal is literal
+        /// text, not a comment.</summary>
+        private static string StripComments(string text)
+        {
+            var kept = new StringBuilder(text.Length);
+            int i = 0;
+            while (i < text.Length)
+            {
+                if (TrySkipComment(text, i, out int afterComment))
+                {
+                    if (NeedsSeparator(kept, text, afterComment))
+                        kept.Append(' ');
+                    i = afterComment;
+                }
+                else if (text[i] == '\'')
+                {
+                    i = CopyLiteral(text, i, kept);
+                }
+                else
+                {
+                    kept.Append(text[i]);
+                    i++;
+                }
+            }
+            return kept.ToString();
+        }
+
+        private static bool TrySkipComment(string text, int start, out int afterComment)
+        {
+            string? terminator = null;
+            if (text[start] == '{')
+                terminator = "}";
+            else if (text[start] == '(' && start + 1 < text.Length && text[start + 1] == '*')
+                terminator = "*)";
+            if (terminator == null)
+            {
+                afterComment = start;
+                return false;
+            }
+            int end = text.IndexOf(terminator, start, StringComparison.Ordinal);
+            afterComment = end < 0 ? text.Length : end + terminator.Length;
+            return true;
+        }
+
+        private static bool NeedsSeparator(StringBuilder kept, string text, int next)
+        {
+            return kept.Length > 0 && next < text.Length &&
+                   IsWordChar(kept[kept.Length - 1]) && IsWordChar(text[next]);
+        }
+
+        private static bool IsWordChar(char c)
+        {
+            return char.IsLetterOrDigit(c) || c == '_';
+        }
+
+        /// <summary>Copies a quoted literal verbatim, doubled quote
+        /// included, so its braces never open a comment.</summary>
+        private static int CopyLiteral(string text, int start, StringBuilder kept)
+        {
+            int i = start + 1;
+            kept.Append(text[start]);
+            while (i < text.Length)
+            {
+                kept.Append(text[i]);
+                i++;
+                if (text[i - 1] != '\'')
+                    continue;
+                if (i >= text.Length || text[i] != '\'')
+                    break;
+                kept.Append(text[i]);
+                i++;
+            }
+            return i;
         }
 
         private ArrayShape ParseArrayType(string text, string varName, string wholeTypeText)

@@ -52,6 +52,55 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 "the scalar declaration keeps payload 0");
         }
 
+        [TestCase("array[1..2] of {units} Integer")]
+        [TestCase("array[1 (*first*) .. 2] of Integer")]
+        [TestCase("array[1 {..99, ]} .. 2] of Integer")]
+        [TestCase("packed{dense}array[1..2] of{units}Integer")]
+        [TestCase("array[+{low}1..2] of Integer")]
+        public void ArrayDeclaration_CommentsInTypeText_DoNotReachLayout(string arrayType)
+        {
+            // The lexer skips both comment spellings, so a comment
+            // anywhere in the type text — element type, bounds, even
+            // one carrying bracket and separator characters — is not
+            // layout: the declaration still reserves two bytes.
+            var frontend = new PascalFrontend();
+            var declarations = NodesOfKind(frontend, $@"
+                program Test;
+                var a: {arrayType};
+                begin
+                    a[1] := 7;
+                end.", HlirNodeKind.VariableDeclaration);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+                Assert.That(declarations.Select(d => d.Payload), Does.Contain(2u),
+                    "two Integer elements reserve 2 bytes, comment notwithstanding");
+            }
+        }
+
+        [Test]
+        public void ArrayDeclaration_CommentsInNestedArrayType_DoNotReachLayout()
+        {
+            // The nested element type is layout-parsed from the same
+            // stripped text, so a comment separating its keywords
+            // from their neighbours is not layout either.
+            var frontend = new PascalFrontend();
+            var declarations = NodesOfKind(frontend, @"
+                program Test;
+                var a: array[1..2] of{outer}array[1..1] of{inner}Integer;
+                begin
+                    a[1, 1] := 7;
+                end.", HlirNodeKind.VariableDeclaration);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+                Assert.That(declarations.Select(d => d.Payload), Does.Contain(2u),
+                    "two Integer elements reserve 2 bytes, comment notwithstanding");
+            }
+        }
+
         [Test]
         public void IndexedAccess_CarriesElementSize()
         {
