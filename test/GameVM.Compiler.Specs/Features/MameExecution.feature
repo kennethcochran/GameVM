@@ -223,6 +223,7 @@ Feature: MAME Execution Validation
       begin
           a[2, 3] := 7;
           a[3, 2] := 9;
+          a[2, 2] := 11;
           x := a[2, 3];
           y := a[3, 2];
       end.
@@ -232,7 +233,9 @@ Feature: MAME Execution Validation
     # x allocates to $80 and y to $81. a[2, 3] and a[3, 2] are different
     # elements: writing 7 to the first and 9 to the second, then reading
     # both back, must leave 7 in x and 9 in y — every index contributes
-    # to the address, in order.
+    # to the address, in order. The a[2, 2] write makes each dimension
+    # discriminate on its own: ignoring either index would let it
+    # overwrite one of the two elements read back.
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 07"
     And MAME execution output should contain "$81: 09"
