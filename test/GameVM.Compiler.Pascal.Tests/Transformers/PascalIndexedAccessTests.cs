@@ -176,10 +176,13 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 if ((HlirNodeKind)result.Hlir[i].Kind != HlirNodeKind.IndexedAccess)
                     continue;
                 int offsetIdx = result.Hlir.Children(i)[1];
-                Assert.That((HlirNodeKind)result.Hlir[offsetIdx].Kind,
-                    Is.EqualTo(HlirNodeKind.BinaryOp),
-                    "the offset subtracts the lower bound from the index");
-                Assert.That((char)result.Hlir[offsetIdx].Payload, Is.EqualTo('-'));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That((HlirNodeKind)result.Hlir[offsetIdx].Kind,
+                        Is.EqualTo(HlirNodeKind.BinaryOp),
+                        "the offset subtracts the lower bound from the index");
+                    Assert.That((char)result.Hlir[offsetIdx].Payload, Is.EqualTo('-'));
+                }
                 var terms = result.Hlir.Children(offsetIdx);
                 long index = long.Parse(frontend.StringPool!.Resolve(
                     result.Hlir[terms[0]].Payload));
