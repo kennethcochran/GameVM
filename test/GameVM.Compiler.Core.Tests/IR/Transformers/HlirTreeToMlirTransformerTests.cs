@@ -27,6 +27,8 @@ namespace GameVM.Compiler.Core.Tests.IR.Transformers;
 [TestFixture]
 public class HlirTreeToMlirTransformerTests
 {
+    private static readonly string[] PlainOffsetCopies = { "i", "2" };
+
     private StringPool _pool;
     private HlirTreeToMlirTransformer _transformer;
 
@@ -3145,24 +3147,47 @@ public class HlirTreeToMlirTransformerTests
             (byte)MlirInstructionKind.Return,
         };
         bool computesFromIndex = false;
-        bool assignsX = false;
+        int readIdx = -1;
+        uint readResult = 0;
         for (int i = 0; i < result.Count; i++)
         {
             var ops = result.GetOperands(i);
             if (!nonArithmeticKinds.Contains(result.GetKind(i)) &&
                 ops.ToArray().Any(op => pool.Resolve(op) == "i"))
                 computesFromIndex = true;
-            if (result.GetKind(i) == (byte)MlirInstructionKind.Assign &&
-                ops.Length > 1 && pool.Resolve(ops[0]) == "x" &&
-                pool.Resolve(ops[1]) != "a")
-                assignsX = true;
+            // IndexedRead operands are [result, base, offset, size]:
+            // the read must load from a itself, not merely compute
+            // an offset and hand that offset on as the element.
+            if (result.GetKind(i) == (byte)MlirInstructionKind.IndexedRead &&
+                ops.Length == 4 && pool.Resolve(ops[1]) == "a")
+            {
+                readIdx = i;
+                readResult = ops[0];
+            }
+        }
+        // The loaded element must reach x: an Assign after the read
+        // copying the read's result slot into x. The clearing
+        // declaration Assign(x, 0) before the read does not count.
+        bool assignsLoadedElement = false;
+        if (readIdx >= 0)
+        {
+            for (int i = readIdx + 1; i < result.Count; i++)
+            {
+                var ops = result.GetOperands(i);
+                if (result.GetKind(i) == (byte)MlirInstructionKind.Assign &&
+                    ops.Length > 1 && pool.Resolve(ops[0]) == "x" &&
+                    ops[1] == readResult)
+                    assignsLoadedElement = true;
+            }
         }
         using (Assert.EnterMultipleScope())
         {
             Assert.That(computesFromIndex, Is.True,
                 "the element address must be computed arithmetically from the index i (base + (index - lower bound) * element size)");
-            Assert.That(assignsX, Is.True,
-                "x must be assigned the loaded element, not the array base a");
+            Assert.That(readIdx, Is.GreaterThanOrEqualTo(0),
+                "a[i] must emit an IndexedRead from base a");
+            Assert.That(assignsLoadedElement, Is.True,
+                "x must be assigned the IndexedRead result, not the offset or the array base a");
         }
     }
 
@@ -3281,7 +3306,7 @@ public class HlirTreeToMlirTransformerTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(copiedOffsets, Is.EqualTo(new[] { "i", "2" }),
+            Assert.That(copiedOffsets, Is.EqualTo(PlainOffsetCopies),
                 "each capture copies the plain offset itself, not the accumulator");
             Assert.That(captures, Has.Count.EqualTo(2),
                 "both indexed writes reach MLIR");
