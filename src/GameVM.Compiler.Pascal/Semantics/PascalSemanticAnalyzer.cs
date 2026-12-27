@@ -774,10 +774,13 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// integer subrange such as 0..255): the visitor
         /// stores an inline array type as written, lowercased, so the
         /// element type is the text after the last standalone "of",
-        /// whatever whitespace surrounds it.</summary>
+        /// whatever whitespace surrounds it. Comments are stripped
+        /// first, exactly as layout parsing strips them: a comment in
+        /// the declaration is not part of the type, so it cannot hide
+        /// the element type from this check.</summary>
         private static bool IsNumericElementArrayType(string typeText)
         {
-            string trimmed = typeText.Trim();
+            string trimmed = PascalTypeText.StripComments(typeText).Trim();
             if (!StartsWithArrayType(trimmed))
                 return false;
             int ofIndex = FindLastOfKeywordIndex(trimmed);

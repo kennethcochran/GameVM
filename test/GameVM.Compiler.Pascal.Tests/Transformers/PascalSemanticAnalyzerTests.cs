@@ -783,4 +783,27 @@ public class PascalSemanticAnalyzerTests
             Assert.That(charSubrange, Is.Empty);
         }
     }
+
+    [Test]
+    public void Analyze_CommentedArrayDeclaration_StillChecksElementType()
+    {
+        // The lexer skips comments, so a comment in the declared type
+        // text is not part of the type: 'array[1..2] of {units} Integer'
+        // is an Integer-element array and the element type check
+        // applies exactly as without the comment — otherwise a string
+        // literal assigned to an Integer element is silently accepted
+        // by adding a comment. A valid assignment to the commented
+        // declaration stays accepted. (CodeRabbit review on PR #95.)
+        var commented = Analyze("program Test;\nvar a: array[1..2] of {units} Integer;\nbegin\n  a[1] := 'AB';\nend.");
+        var packedCommented = Analyze("program Test;\nvar a: packed{dense}array[1..2] of{units}Integer;\nbegin\n  a[1] := 'AB';\nend.");
+        var validValue = Analyze("program Test;\nvar a: array[1..2] of {units} Integer;\nbegin\n  a[1] := 7;\nend.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(commented, Has.Length.EqualTo(1));
+            Assert.That(commented[0].ErrorCode, Is.EqualTo("PAS0002"));
+            Assert.That(packedCommented, Has.Length.EqualTo(1));
+            Assert.That(packedCommented[0].ErrorCode, Is.EqualTo("PAS0002"));
+            Assert.That(validValue, Is.Empty);
+        }
+    }
 }
