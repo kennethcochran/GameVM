@@ -45,6 +45,14 @@ public sealed class HlirTreeToMlirTransformer
     // capture from overwriting a caller's live one.
     private int _indexCaptureDepth;
 
+    // Binary-operand captures currently live in the body being
+    // lowered, named and reused like the index captures above: a
+    // capture is consumed by its operator, so sequential operators
+    // reuse the slot at their depth, while a capture nested inside
+    // the right operand's evaluation takes the next depth and a
+    // callee's capture takes its own body's name.
+    private int _operandCaptureDepth;
+
     // Call-result capture slots are reused once the value they hold
     // is no longer live: a sequential run of `x := F(1)` assigns
     // reuses a single slot instead of minting one per call and
@@ -127,6 +135,7 @@ public sealed class HlirTreeToMlirTransformer
         _freeCallResultSlots.Clear();
         _functionDepth = 0;
         _indexCaptureDepth = 0;
+        _operandCaptureDepth = 0;
         _enclosingCallables.Clear();
         Array.Clear(_biasScratchOffsets);
         CollectSignatures(tree);
@@ -771,45 +780,88 @@ public sealed class HlirTreeToMlirTransformer
         int leftIdx = ChildIndex(tree, idx, 0);
         int rightIdx = ChildIndex(tree, idx, 1);
         uint leftSlot = EvaluateExpression(tree, leftIdx, builder, out _);
-        uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
+        // A bare identifier left operand is only a slot reference:
+        // nothing has read its value yet. If the right operand
+        // calls a function, that call may write the variable, and
+        // the operator would then read the later value instead of
+        // the one source order evaluated first — in an array
+        // offset, `a[i, Bump(0)]` would address the element Bump
+        // left `i` naming. Capture the value into its own named
+        // slot before the right operand evaluates, the way call
+        // arguments are captured. Every other left shape already
+        // materializes into a temp or capture of its own.
+        bool captured = (HlirNodeKind)tree[leftIdx].Kind == HlirNodeKind.Identifier
+            && ContainsCall(tree, rightIdx);
+        if (captured)
+        {
+            uint captureSlot = _pool.Intern(
+                $"__operand_capture_{CurrentBodyName()}_{_operandCaptureDepth}");
+            _operandCaptureDepth++;
+            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, captureSlot, leftSlot);
+            leftSlot = captureSlot;
+        }
+        try
+        {
+            uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
 
-        string temp = NewTemp();
-        uint tempOffset = _pool.Intern(temp);
-        byte kind = ArithToMlirKind(op);
-        if (kind != (byte)MlirInstructionKind.Nop)
-        {
-            Emit(builder, kind, InstructionFlag.None, leftSlot, rightSlot);
-            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
-        }
-        else if (IsComparisonOp(op))
-        {
-            // A comparison in value position materializes
-            // its 0/1 result (see EmitComparisonValue). The
-            // old path emitted Cmp and then Assign(temp, 1):
-            // the constant 1 whatever the outcome — and the
-            // temp Assign was a no-op declaration, so the
-            // consumer stored the accumulator, which still
-            // held the left operand.
-            EmitComparisonValue(leftSlot, rightSlot, op, tempOffset, builder);
-        }
-        else
-        {
-            // No other operator has a value lowering:
-            // fail loudly rather than silently evaluating
-            // as a different operation.
-            throw new GameVmException(
-                ErrorCode.UnhandledInstruction,
-                $"HlirTreeToMlirTransformer has no MLIR lowering for operator '{op}' in a value position " +
-                $"at tree index {idx}: it would silently evaluate as a different operation " +
-                $"and the consumer would store the wrong value.",
-                ErrorSeverity.Error,
-                ConditionOperatorContext(idx, op));
-        }
-        ReleaseCallResultSlot(leftSlot);
-        ReleaseCallResultSlot(rightSlot);
+            string temp = NewTemp();
+            uint tempOffset = _pool.Intern(temp);
+            byte kind = ArithToMlirKind(op);
+            if (kind != (byte)MlirInstructionKind.Nop)
+            {
+                Emit(builder, kind, InstructionFlag.None, leftSlot, rightSlot);
+                Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+            }
+            else if (IsComparisonOp(op))
+            {
+                // A comparison in value position materializes
+                // its 0/1 result (see EmitComparisonValue). The
+                // old path emitted Cmp and then Assign(temp, 1):
+                // the constant 1 whatever the outcome — and the
+                // temp Assign was a no-op declaration, so the
+                // consumer stored the accumulator, which still
+                // held the left operand.
+                EmitComparisonValue(leftSlot, rightSlot, op, tempOffset, builder);
+            }
+            else
+            {
+                // No other operator has a value lowering:
+                // fail loudly rather than silently evaluating
+                // as a different operation.
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"HlirTreeToMlirTransformer has no MLIR lowering for operator '{op}' in a value position " +
+                    $"at tree index {idx}: it would silently evaluate as a different operation " +
+                    $"and the consumer would store the wrong value.",
+                    ErrorSeverity.Error,
+                    ConditionOperatorContext(idx, op));
+            }
+            ReleaseCallResultSlot(leftSlot);
+            ReleaseCallResultSlot(rightSlot);
 
-        isImmediate = false;
-        return tempOffset;
+            isImmediate = false;
+            return tempOffset;
+        }
+        finally
+        {
+            if (captured)
+                _operandCaptureDepth--;
+        }
+    }
+
+    // Whether evaluating the subtree can call a function, and so
+    // can write a variable an earlier operand named.
+    private static bool ContainsCall(HlirTree tree, int idx)
+    {
+        if ((HlirNodeKind)tree[idx].Kind == HlirNodeKind.Call)
+            return true;
+        var children = tree.Children(idx);
+        for (int i = 0; i < children.Length; i++)
+        {
+            if (ContainsCall(tree, children[i]))
+                return true;
+        }
+        return false;
     }
 
 

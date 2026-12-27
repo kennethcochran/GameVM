@@ -1899,6 +1899,68 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void EarlierSubscriptValueIsCapturedBeforeLaterSubscriptCall()
+    {
+        // `a[i, Bump(0)]` must address the element `i` named when
+        // the first subscript was evaluated, even though evaluating
+        // the later subscript writes `i`. The first dimension is
+        // zero-based and the trailing dimension has one element, so
+        // the first subscript needs neither normalization nor
+        // scaling and used to reach the offset addition as `i`'s
+        // slot, read only after Bump ran — selecting the element
+        // Bump left `i` naming, for both the write and the read.
+        // The first subscript's value is captured into its own slot
+        // before the Bump call, and the offset addition reads the
+        // capture.
+        string program =
+            "program Test;\n" +
+            "var a: array[0..3, 0..0] of Byte;\n" +
+            "var i, x: Integer;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  i := 3;\n  Bump := 0\nend;\n" +
+            "begin\n  i := 1;\n  a[i, Bump(0)] := 7;\n" +
+            "  i := 1;\n  x := a[i, Bump(0)];\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        var captures = new System.Collections.Generic.List<(int Index, string Slot)>();
+        var calls = new System.Collections.Generic.List<int>();
+        var adds = new System.Collections.Generic.List<(int Index, string Left)>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            byte kind = mlir.GetKind(i);
+            var ops = mlir.GetOperands(i);
+            if (kind == (byte)MlirInstructionKind.Assign &&
+                pool.Resolve(ops[1]) == "i" && pool.Resolve(ops[0]) != "i")
+                captures.Add((i, pool.Resolve(ops[0])));
+            else if (kind == (byte)MlirInstructionKind.Call)
+                calls.Add(i);
+            else if (kind == (byte)MlirInstructionKind.Add)
+                adds.Add((i, pool.Resolve(ops[0])));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(2),
+                "the write and the read each capture the first subscript's value");
+            Assert.That(calls, Has.Count.EqualTo(2),
+                "each access evaluates the later subscript's call");
+            Assert.That(adds, Has.Count.EqualTo(2),
+                "each access adds the two subscript terms into the offset");
+            if (captures.Count == 2 && calls.Count == 2 && adds.Count == 2)
+            {
+                for (int access = 0; access < 2; access++)
+                {
+                    Assert.That(calls[access], Is.GreaterThan(captures[access].Index),
+                        "the capture precedes the later subscript's call, which writes i");
+                    Assert.That(adds[access].Index, Is.GreaterThan(calls[access]),
+                        "the offset addition follows the later subscript's call");
+                    Assert.That(adds[access].Left, Is.EqualTo(captures[access].Slot),
+                        "the offset addition reads the captured first subscript, not i");
+                }
+            }
+        }
+    }
+
+    [Test]
     public void SequentialCallsReuseArgumentCaptureSlots()
     {
         // A capture slot is consumed by the parameter assignment
