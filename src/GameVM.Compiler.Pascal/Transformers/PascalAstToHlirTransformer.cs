@@ -237,6 +237,42 @@ namespace GameVM.Compiler.Pascal.Transformers
             var scope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             var parameterTypes = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             var parameterHlir = new List<int>();
+            CollectHeaderDeclarations(
+                astTree, fnChildren, callableIdentity, scope, parameterTypes, parameterHlir);
+            AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, callableIdentity, scope);
+            CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
+            int bodyHlir = BuildCallableBody(
+                astTree, bodyIdx, isProgramEntry, callableIdentity, scope, parameterTypes);
+
+            uint nameOffset = astTree[fnIdx].Payload;
+
+            // Register the function symbol under its source name. The
+            // scoped identity is the name lowering uses below.
+            SymbolId fnSymbolId = _symbolBuilder.Add(
+                nameOffset, SymbolKind.Function, 0, (uint)_currentContextId,
+                0, 0, 0, StorageClass.Global);
+            int fnContextId = _contextBuilder.Add((uint)_currentContextId, (uint)fnSymbolId.Value, ContextKind.Function);
+
+            RegisterHeaderSymbols(astTree, fnChildren, (uint)fnContextId);
+
+            // HLIR FunctionDeclaration children: the formal parameters as
+            // Identifiers, then the body last — the shape the MLIR
+            // transformer reads to assign argument values to parameter
+            // slots at each call site.
+            parameterHlir.Add(bodyHlir);
+            int functionHlir = _builder.Add((byte)HlirNodeKind.FunctionDeclaration, 0, identityOffset, HlirPayloadKind.PoolOffset, parameterHlir.ToArray());
+
+            RestoreConstants(savedConstants);
+
+            return functionHlir;
+        }
+
+        private void CollectHeaderDeclarations(
+            AstTree astTree, ReadOnlySpan<int> fnChildren, string callableIdentity,
+            Dictionary<string, uint> scope,
+            Dictionary<string, string?> parameterTypes,
+            List<int> parameterHlir)
+        {
             for (int i = 0; i < fnChildren.Length - 1; i++)
             {
                 int childIdx = fnChildren[i];
@@ -244,22 +280,34 @@ namespace GameVM.Compiler.Pascal.Transformers
                 if (kind == PascalAstNodeKind.ConstantDefinition)
                     RegisterConstant(astTree, childIdx);
                 else if (kind == PascalAstNodeKind.FunctionParameter)
-                {
-                    uint paramOffset = astTree[childIdx].Payload;
-                    string paramName = _pool.Resolve(paramOffset);
-                    RemoveShadowedConstantByName(paramName);
-                    uint slotOffset = _pool.Intern(
-                        $"__param${callableIdentity.ToLowerInvariant()}${paramName.ToLowerInvariant()}");
-                    scope[paramName] = slotOffset;
-                    var paramChildren = astTree.Children(childIdx);
-                    parameterTypes[paramName] = paramChildren.Length > 0
-                        ? _pool.Resolve(astTree[paramChildren[0]].Payload)
-                        : null;
-                    parameterHlir.Add(_builder.Add((byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
-                }
+                    CollectParameter(
+                        astTree, childIdx, callableIdentity, scope, parameterTypes, parameterHlir);
             }
-            AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, callableIdentity, scope);
-            CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
+        }
+
+        private void CollectParameter(
+            AstTree astTree, int childIdx, string callableIdentity,
+            Dictionary<string, uint> scope,
+            Dictionary<string, string?> parameterTypes,
+            List<int> parameterHlir)
+        {
+            string paramName = _pool.Resolve(astTree[childIdx].Payload);
+            RemoveShadowedConstantByName(paramName);
+            uint slotOffset = _pool.Intern(
+                $"__param${callableIdentity.ToLowerInvariant()}${paramName.ToLowerInvariant()}");
+            scope[paramName] = slotOffset;
+            var paramChildren = astTree.Children(childIdx);
+            parameterTypes[paramName] = paramChildren.Length > 0
+                ? _pool.Resolve(astTree[paramChildren[0]].Payload)
+                : null;
+            parameterHlir.Add(_builder.Add(
+                (byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
+        }
+
+        private int BuildCallableBody(
+            AstTree astTree, int bodyIdx, bool isProgramEntry, string callableIdentity,
+            Dictionary<string, uint> scope, Dictionary<string, string?> parameterTypes)
+        {
             var callableScope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             // Every name this callable declares shadows an outer array
             // of the same name until its own declaration registers a
@@ -293,29 +341,22 @@ namespace GameVM.Compiler.Pascal.Transformers
                 _callableScopeContexts.RemoveAt(_callableScopeContexts.Count - 1);
             }
 
-            if (!isProgramEntry)
-            {
-                // Pascal procedures return by reaching the end of their block.
-                // Append the implicit Return the HLIR contract expects at the
-                // end of a callable body: HlirTreeToMlirTransformer flags a
-                // Return inside a nested function CalleeReturn, so the backend
-                // emits a real RTS for the JSR caller. The program entry must
-                // NOT get one — its return is the halt loop, not an RTS.
-                int returnHlir = _builder.Add((byte)HlirNodeKind.Return, 0, 0, HlirPayloadKind.None);
-                bodyHlir = _builder.Add((byte)HlirNodeKind.Block, 0, 0, HlirPayloadKind.None, bodyHlir, returnHlir);
-            }
+            if (isProgramEntry)
+                return bodyHlir;
 
-            uint nameOffset = astTree[fnIdx].Payload;
+            // Pascal procedures return by reaching the end of their block.
+            // Append the implicit Return the HLIR contract expects at the
+            // end of a callable body: HlirTreeToMlirTransformer flags a
+            // Return inside a nested function CalleeReturn, so the backend
+            // emits a real RTS for the JSR caller. The program entry must
+            // NOT get one — its return is the halt loop, not an RTS.
+            int returnHlir = _builder.Add((byte)HlirNodeKind.Return, 0, 0, HlirPayloadKind.None);
+            return _builder.Add(
+                (byte)HlirNodeKind.Block, 0, 0, HlirPayloadKind.None, bodyHlir, returnHlir);
+        }
 
-            // Register the function symbol under its source name. The
-            // scoped identity is the name lowering uses below.
-            SymbolId fnSymbolId = _symbolBuilder.Add(
-                nameOffset, SymbolKind.Function, 0, (uint)_currentContextId,
-                0, 0, 0, StorageClass.Global);
-            int fnContextId = _contextBuilder.Add((uint)_currentContextId, (uint)fnSymbolId.Value, ContextKind.Function);
-
-            // Register symbols for declarations in this function's header
-            uint parentCtx = (uint)fnContextId;
+        private void RegisterHeaderSymbols(AstTree astTree, ReadOnlySpan<int> fnChildren, uint parentCtx)
+        {
             for (int i = 0; i < fnChildren.Length - 1; i++)
             {
                 int childIdx = fnChildren[i];
@@ -327,19 +368,13 @@ namespace GameVM.Compiler.Pascal.Transformers
                 else if (kind == PascalAstNodeKind.ConstantDefinition)
                     RegisterConstantSymbol(astTree, childIdx, parentCtx);
             }
+        }
 
-            // HLIR FunctionDeclaration children: the formal parameters as
-            // Identifiers, then the body last — the shape the MLIR
-            // transformer reads to assign argument values to parameter
-            // slots at each call site.
-            parameterHlir.Add(bodyHlir);
-            int functionHlir = _builder.Add((byte)HlirNodeKind.FunctionDeclaration, 0, identityOffset, HlirPayloadKind.PoolOffset, parameterHlir.ToArray());
-
+        private void RestoreConstants(Dictionary<uint, uint> savedConstants)
+        {
             _constantValues.Clear();
             foreach (var pair in savedConstants)
                 _constantValues[pair.Key] = pair.Value;
-
-            return functionHlir;
         }
 
         private void AddResultVariableShadow(
