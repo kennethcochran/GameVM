@@ -3201,10 +3201,11 @@ public class HlirTreeToMlirTransformerTests
         // declaration, and the write then addresses the element the
         // accumulator names instead of the element the index named
         // (a[i] := 7 after x := 2 writes a[2]). Each write must
-        // capture its offset in its own named slot, outside both the
+        // capture its offset in a named slot outside both the
         // __tmp_ accumulator-declaration namespace and the user's
-        // namespace, so a nested write in the value expression
-        // cannot clobber an outer write's captured offset either.
+        // namespace; sequential writes reuse that slot once the
+        // previous write has consumed its capture, while a nested
+        // write in a value expression takes a different one.
         string source = "program Test;\n" +
             "var a: array[0..2] of Integer;\n" +
             "var i: Integer;\n" +
@@ -3250,8 +3251,8 @@ public class HlirTreeToMlirTransformerTests
                 "both indexed writes reach MLIR");
             Assert.That(captures, Has.None.StartsWith("__tmp_"),
                 "a __tmp_ capture declares the accumulator instead of copying the offset");
-            Assert.That(captures.Distinct().Count(), Is.EqualTo(captures.Count),
-                "each write captures its offset in a slot no other write reuses");
+            Assert.That(captures.Distinct().Count(), Is.EqualTo(1),
+                "sequential writes reuse the capture slot the previous write released");
             Assert.That(captures, Has.None.EqualTo("i").And.None.EqualTo("x"),
                 "the capture slot never shares the user's namespace");
         }
@@ -3294,14 +3295,20 @@ public class HlirTreeToMlirTransformerTests
                 continue;
             var ops = result.GetOperands(idx);
             captures.Add(pool.Resolve(ops[1]));
+            // The copy that feeds this write is the latest Assign
+            // into the (reused) capture slot before it; earlier
+            // writes' copies into the same slot are already consumed.
+            string? copiedOffset = null;
             for (int j = 0; j < idx; j++)
             {
                 if (result.GetKind(j) != (byte)MlirInstructionKind.Assign)
                     continue;
                 var assignOps = result.GetOperands(j);
                 if (assignOps.Length > 1 && assignOps[0] == ops[1])
-                    copiedOffsets.Add(pool.Resolve(assignOps[1]));
+                    copiedOffset = pool.Resolve(assignOps[1]);
             }
+            if (copiedOffset != null)
+                copiedOffsets.Add(copiedOffset);
         }
 
         using (Assert.EnterMultipleScope())
@@ -3312,9 +3319,96 @@ public class HlirTreeToMlirTransformerTests
                 "both indexed writes reach MLIR");
             Assert.That(captures, Has.None.StartsWith("__tmp_"),
                 "a __tmp_ capture declares the accumulator instead of copying the offset");
-            Assert.That(captures.Distinct().Count(), Is.EqualTo(captures.Count),
-                "each write captures its offset in a slot no other write reuses");
+            Assert.That(captures.Distinct().Count(), Is.EqualTo(1),
+                "sequential writes reuse the capture slot the previous write released");
         }
+    }
+
+    [Test]
+    public void SequentialIndexedWritesReuseOneCaptureSlot()
+    {
+        // The backend permanently allocates storage per distinct
+        // capture name, so a fresh capture per write makes
+        // initializing a 65-element Byte array cost 65 array bytes
+        // plus 65 capture bytes and exhaust 128-byte RAM, although
+        // only one capture is live at a time: each write consumes
+        // its captured offset before the next statement begins.
+        // Sequential writes in one body must therefore reuse a
+        // single capture slot.
+        string writes = string.Join("\n",
+            Enumerable.Range(0, 65).Select(i => $"  a[{i}] := {i};"));
+        string source = "program Test;\n" +
+            "var a: array[0..64] of Byte;\n" +
+            "begin\n" + writes + "\nend.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        var captures = IndexedWriteCaptures(result, pool);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(65),
+                "every indexed write reaches MLIR");
+            Assert.That(captures.Distinct().Count(), Is.EqualTo(1),
+                "sequential writes reuse one capture slot instead of allocating one per write");
+            Assert.That(captures, Has.None.StartsWith("__tmp_"),
+                "a __tmp_ capture declares the accumulator instead of copying the offset");
+        }
+    }
+
+    [Test]
+    public void NestedIndexedWritesAcrossCallablesKeepSeparateCaptureSlots()
+    {
+        // Reuse must respect live ranges: the main body's write
+        // captures its offset, then evaluates F(0), whose write
+        // captures its offset, then evaluates G(0), whose write
+        // captures its own. All three captures are live at once, so
+        // no two may share a slot — a callee writing the caller's
+        // capture would silently redirect the caller's write. Once
+        // the outer write completes, a later sequential write in
+        // the main body reuses the main body's slot again.
+        string source = "program Test;\n" +
+            "var a: array[0..9] of Integer;\n" +
+            "function G(v: Integer): Integer;\n" +
+            "begin\n  a[3] := 30;\n  G := v + 7\nend;\n" +
+            "function F(v: Integer): Integer;\n" +
+            "begin\n  a[2] := G(v);\n  F := v + 8\nend;\n" +
+            "begin\n  a[1] := F(0);\n  a[4] := 9;\nend.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        // Bodies lower in declaration order (G, F), then the main
+        // body's two writes.
+        var captures = IndexedWriteCaptures(result, pool);
+        Assert.That(captures, Has.Count.EqualTo(4),
+            "all four indexed writes reach MLIR");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures.Take(3).Distinct().Count(), Is.EqualTo(3),
+                "captures live across a nested call never share a slot");
+            Assert.That(captures[3], Is.EqualTo(captures[2]),
+                "a sequential write after the outer write completes reuses its body's slot");
+            Assert.That(captures, Has.None.StartsWith("__tmp_"),
+                "a __tmp_ capture declares the accumulator instead of copying the offset");
+        }
+    }
+
+    private static List<string> IndexedWriteCaptures(InstList result, StringPool pool)
+    {
+        var captures = new List<string>();
+        for (int i = 0; i < result.Count; i++)
+        {
+            if (result.GetKind(i) != (byte)MlirInstructionKind.IndexedWrite)
+                continue;
+            var ops = result.GetOperands(i);
+            Assert.That(ops.Length, Is.EqualTo(4),
+                "IndexedWrite carries base, offset, value, and element size");
+            captures.Add(pool.Resolve(ops[1]));
+        }
+        return captures;
     }
 
     private static int FindKindIndex(InstList mlir, byte kind) => FindKindIndex(mlir, kind, 0);

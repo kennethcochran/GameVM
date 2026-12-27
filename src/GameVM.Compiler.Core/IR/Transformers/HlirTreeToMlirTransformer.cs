@@ -33,6 +33,18 @@ public sealed class HlirTreeToMlirTransformer
     private int _nextCallResultSlot;
     private int _functionDepth;
 
+    // Indexed-write offset captures currently live in the body being
+    // lowered: a capture is consumed by its write, so sequential
+    // writes reuse the slot at their depth instead of minting a
+    // fresh name per write — the backend allocates storage per
+    // distinct name, and one capture per write exhausts RAM on a
+    // long run of literal indexed assignments. The depth keeps a
+    // capture live across its value evaluation distinct from any
+    // capture nested inside that evaluation, and the body segment
+    // in the name (see AcquireIndexCaptureSlot) keeps a callee's
+    // capture from overwriting a caller's live one.
+    private int _indexCaptureDepth;
+
     // Call-result capture slots are reused once the value they hold
     // is no longer live: a sequential run of `x := F(1)` assigns
     // reuses a single slot instead of minting one per call and
@@ -114,6 +126,7 @@ public sealed class HlirTreeToMlirTransformer
         _callResultSlotBodies.Clear();
         _freeCallResultSlots.Clear();
         _functionDepth = 0;
+        _indexCaptureDepth = 0;
         _enclosingCallables.Clear();
         Array.Clear(_biasScratchOffsets);
         CollectSignatures(tree);
@@ -503,16 +516,42 @@ public sealed class HlirTreeToMlirTransformer
         // accumulator still holds an earlier value, and an Assign to
         // a __tmp_ target only declares that accumulator value
         // instead of copying the offset — the write would address
-        // the element the accumulator names. The counter keeps each
-        // write's capture its own, so a nested write in the value
-        // expression cannot clobber this one.
-        uint capturedOffset = _pool.Intern($"__index_capture_{_tempCounter++}");
-        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, capturedOffset, offsetSlot);
-        ReleaseCallResultSlot(offsetSlot);
-        uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);
-        EmitIndexedWrite(builder, baseOffset, capturedOffset, valueSlot, targetNode.Payload);
-        ReleaseCallResultSlot(valueSlot);
+        // the element the accumulator names. The slot is released
+        // once the write completes, so the next sequential write
+        // reuses it; while the value evaluates it stays live, so a
+        // nested write in the value expression takes a different
+        // slot and cannot clobber this one.
+        uint capturedOffset = AcquireIndexCaptureSlot();
+        try
+        {
+            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, capturedOffset, offsetSlot);
+            ReleaseCallResultSlot(offsetSlot);
+            uint valueSlot = EvaluateExpression(tree, valueIdx, builder, out _);
+            EmitIndexedWrite(builder, baseOffset, capturedOffset, valueSlot, targetNode.Payload);
+            ReleaseCallResultSlot(valueSlot);
+        }
+        finally
+        {
+            _indexCaptureDepth--;
+        }
     }
+
+    private uint AcquireIndexCaptureSlot()
+    {
+        uint slot = _pool.Intern($"__index_capture_{CurrentBodyName()}_{_indexCaptureDepth}");
+        _indexCaptureDepth++;
+        return slot;
+    }
+
+    // The namespace segment capture slots take from the body being
+    // lowered. The outermost declaration is the program entry, not a
+    // callable, so its captures take the '$main' namespace: the '$'
+    // no source identifier can contain keeps it apart from every
+    // callable body, including one sharing the program's name.
+    private string CurrentBodyName() =>
+        _functionDepth > 1 && _enclosingCallables.Count > 0
+            ? _pool.Resolve(_enclosingCallables[^1])
+            : "$main";
 
     private void EmitIndexedWrite(
         InstListBuilder builder, uint baseOffset, uint offsetSlot, uint valueSlot, uint elementSize)
@@ -541,14 +580,7 @@ public sealed class HlirTreeToMlirTransformer
 
     private uint AcquireCallResultSlot()
     {
-        // The outermost declaration is the program entry, not a
-        // callable, so its captures take the '$main' namespace: the
-        // '$' no source identifier can contain keeps it apart from
-        // every callable body, including one sharing the program's
-        // name.
-        string body = _functionDepth > 1 && _enclosingCallables.Count > 0
-            ? _pool.Resolve(_enclosingCallables[^1])
-            : "$main";
+        string body = CurrentBodyName();
         if (_freeCallResultSlotsByBody.TryGetValue(body, out var free) && free.Count > 0)
         {
             uint reused = free.Pop();
