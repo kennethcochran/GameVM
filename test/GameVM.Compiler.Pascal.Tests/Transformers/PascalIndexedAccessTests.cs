@@ -399,6 +399,30 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         }
 
         [Test]
+        public void EscapedApostropheCharElementAssignment_StoresQuoteCode()
+        {
+            // '''' is Pascal's spelling of the apostrophe character:
+            // the doubled quote decodes to one character, code 39,
+            // rather than reading as a two-character literal.
+            var frontend = new PascalFrontend();
+            var literals = NodesOfKind(frontend, @"
+                program Test;
+                var a: array[1..2] of Char;
+                begin
+                    a[1] := '''';
+                end.", HlirNodeKind.LiteralInt);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+                Assert.That(
+                    literals.Select(n => frontend.StringPool!.Resolve(n.Payload)),
+                    Does.Contain("39"),
+                    "the escaped apostrophe stores character code 39");
+            }
+        }
+
+        [Test]
         public void WholeArrayAssignment_FailsLoudly()
         {
             var (frontend, count) = Parse(@"

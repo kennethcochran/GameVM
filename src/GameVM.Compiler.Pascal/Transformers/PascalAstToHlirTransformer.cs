@@ -1021,7 +1021,10 @@ namespace GameVM.Compiler.Pascal.Transformers
             string baseName = _pool.Resolve(astTree[targetChildren[0]].Payload);
             if (LookupArrayShape(baseName)?.ElementType != "char")
                 return null;
-            string text = _pool.Resolve(astTree[valueIdx].Payload);
+            // The literal text still carries Pascal's doubled-quote
+            // escape: '''' arrives as two quotes for one apostrophe.
+            string text = _pool.Resolve(astTree[valueIdx].Payload)
+                .Replace("''", "'");
             if (text.Length != 1 || text[0] > 255)
             {
                 // Falling through to ordinary expression lowering
