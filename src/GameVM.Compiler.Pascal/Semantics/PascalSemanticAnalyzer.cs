@@ -111,6 +111,7 @@ namespace GameVM.Compiler.Pascal.Semantics
         private const string ERROR_CODE_UNDEFINED_TYPE = "PAS0004";
         private const string ERROR_CODE_RECURSIVE_CALL = "PAS0005";
         private const string INTEGER_TYPE_NAME = "integer";
+        private static readonly string[] SubrangeSeparator = { ".." };
 
         /// <summary>Type names the language predeclares: the grammar's
         /// type keywords plus the standard integer-family aliases. A
@@ -801,7 +802,7 @@ namespace GameVM.Compiler.Pascal.Semantics
         /// subrange ('a'..'z') is not numeric and does not match.</summary>
         private static bool IsIntegerSubrange(string element)
         {
-            string[] bounds = element.Split(new[] { ".." }, StringSplitOptions.None);
+            string[] bounds = element.Split(SubrangeSeparator, StringSplitOptions.None);
             return bounds.Length == 2 &&
                    long.TryParse(bounds[0].Trim(), out _) &&
                    long.TryParse(bounds[1].Trim(), out _);
