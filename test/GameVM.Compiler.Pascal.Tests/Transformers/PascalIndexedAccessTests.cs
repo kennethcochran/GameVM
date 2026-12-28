@@ -438,6 +438,108 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [Test]
+        public void WideFunctionResultElementAssignment_FailsLoudly()
+        {
+            // A call result carries its declared result type's
+            // width: F returns 300 through an Integer result, so
+            // storing it in a one-byte element would silently keep
+            // only its low byte (44) — the call's arguments do not
+            // set that width, the declaration does.
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[0..0] of Byte;
+                function F(n: Integer): Integer;
+                begin
+                    F := 300;
+                end;
+                begin
+                    a[0] := F(0);
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
+        [Test]
+        public void ByteFunctionResultElementAssignment_IsAccepted()
+        {
+            // A Byte-declared result stores whole: checking the
+            // declared result width must not refuse a write that
+            // cannot truncate.
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[0..0] of Byte;
+                function F(n: Integer): Byte;
+                begin
+                    F := 200;
+                end;
+                begin
+                    a[0] := F(0);
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [Test]
+        public void BareWideFunctionNameElementAssignment_FailsLoudly()
+        {
+            // Inside its own body a function's bare name reads its
+            // result slot, which is as wide as the declared result
+            // type: `a[0] := F` with F declared Integer truncates
+            // exactly as a call result does. (Bare in the enclosing
+            // body is already an undefined-variable error.)
+            var (frontend, count) = Parse(@"
+                program Test;
+                var a: array[0..0] of Byte;
+                function F: Integer;
+                begin
+                    F := 300;
+                    a[0] := F;
+                end;
+                begin
+                    a[0] := 1;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
+        [Test]
+        public void WideAliasFunctionResultElementAssignment_FailsLoudly()
+        {
+            // The declared result type resolves through type
+            // aliases, as a variable's declared type does: a result
+            // declared through an Integer alias is Integer-wide.
+            var (frontend, count) = Parse(@"
+                program Test;
+                type Num = Integer;
+                var a: array[0..0] of Byte;
+                function F(n: Integer): Num;
+                begin
+                    F := 300;
+                end;
+                begin
+                    a[0] := F(0);
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
         [TestCase("type Num = Integer;", "x: Num;")]
         [TestCase("type Num = Integer; type Count = Num;", "x: Count;")]
         public void WideAliasVariableElementAssignment_FailsLoudly(

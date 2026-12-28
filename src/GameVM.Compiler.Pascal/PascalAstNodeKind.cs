@@ -76,5 +76,13 @@ namespace GameVM.Compiler.Pascal
         /// the name as a variable (the return target) only for functions; the
         /// transformer lowers both through the same path.</summary>
         Function = 1,
+
+        /// <summary>On a <see cref="PascalAstNodeKind.TypeDefinition"/>
+        /// child of a function MethodDeclaration: the leaf names the
+        /// function's declared result type, not a type definition.
+        /// The element-write width check reads it — a call result is
+        /// as wide as its declared result type — and no pass
+        /// registers it as a type alias.</summary>
+        FunctionResult = 2,
     }
 }

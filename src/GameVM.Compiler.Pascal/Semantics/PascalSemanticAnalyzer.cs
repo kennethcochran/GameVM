@@ -281,8 +281,8 @@ namespace GameVM.Compiler.Pascal.Semantics
                 string callableName = _pool.Resolve(callableOffset);
                 if (!string.IsNullOrEmpty(callableName))
                     _declaredVariableByName[callableName] = callableOffset;
-                // The result variable carries no type: the visitor does not
-                // record the function's return type, so an enclosing
+                // The result variable carries no type here: this pass does
+                // not register the declared result type for it, so an enclosing
                 // variable of the same (lowercased) name must not lend the
                 // result its type — otherwise assigning a value of the
                 // function's own return type reports a mismatch that is
@@ -414,7 +414,11 @@ namespace GameVM.Compiler.Pascal.Semantics
                 return RegisterParameter(astTree, childIdx);
             else if (childKind == PascalAstNodeKind.ConstantDefinition)
                 RegisterConstant(astTree, childIdx);
-            else if (childKind == PascalAstNodeKind.TypeDefinition)
+            else if (childKind == PascalAstNodeKind.TypeDefinition &&
+                     (astTree[childIdx].Flags &
+                      (ushort)PascalAstNodeMarkers.FunctionResult) == 0)
+                // A marked leaf names the function's result type; it
+                // defines no alias and must not register as one.
                 RegisterTypeDefinition(astTree, childIdx);
             return null;
         }

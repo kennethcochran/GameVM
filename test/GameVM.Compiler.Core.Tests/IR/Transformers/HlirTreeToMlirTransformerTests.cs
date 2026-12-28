@@ -3531,9 +3531,9 @@ public class HlirTreeToMlirTransformerTests
         // the main body reuses the main body's slot again.
         string source = "program Test;\n" +
             "var a: array[0..9] of Integer;\n" +
-            "function G(v: Integer): Integer;\n" +
+            "function G(v: Integer): Byte;\n" +
             "begin\n  a[3] := 30;\n  G := v + 7\nend;\n" +
-            "function F(v: Integer): Integer;\n" +
+            "function F(v: Integer): Byte;\n" +
             "begin\n  a[2] := G(v);\n  F := v + 8\nend;\n" +
             "begin\n  a[1] := F(0);\n  a[4] := 9;\nend.";
         var frontend = new PascalFrontend();

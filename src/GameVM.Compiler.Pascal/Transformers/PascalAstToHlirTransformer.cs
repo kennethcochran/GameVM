@@ -21,7 +21,9 @@ namespace GameVM.Compiler.Pascal.Transformers
     ///    declaration (Identifier name + underlying type); it lowers to a Nop.
     ///  - The transformer finds the Program root, lowers its MethodDeclaration body
     ///    recursively (blocks nested in blocks included), and processes function
-    ///    MethodDeclaration nodes (payload = name pool offset, child = body Block).
+    ///    MethodDeclaration nodes (payload = name pool offset, child = body Block;
+    ///    a function also carries a marked TypeDefinition leaf naming its declared
+    ///    result type, which the element-write width check reads).
     ///  - A nested MethodDeclaration (a user procedure declaration, emitted by
     ///    the visitor as a child of the enclosing Block) lowers through the same
     ///    ProcessFunction path with an implicit Return appended to its body:
@@ -86,6 +88,14 @@ namespace GameVM.Compiler.Pascal.Transformers
         // to _callableScopes: a declaration's identity is computed
         // from its enclosing callable when the declaration is reached.
         private readonly List<(bool IsProgramEntry, string CallableIdentity)> _callableScopeContexts = new();
+
+        // Declared result type by declaring scope, innermost last,
+        // parallel to _callableScopes: callable name -> resolved
+        // result type, or null for a procedure. A call result is as
+        // wide as its declared result type, so the element-write
+        // width check reads it exactly as it reads a variable's
+        // declared type; the arguments never set that width.
+        private readonly List<Dictionary<string, string?>> _callableResultTypeScopes = new();
 
         // Array shapes by declaring scope, innermost last, parallel to
         // _identifierScopes: source name -> shape, or null for a name
@@ -155,6 +165,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             _identifierScopes.Clear();
             _callableScopes.Clear();
             _callableScopeContexts.Clear();
+            _callableResultTypeScopes.Clear();
             _arrayScopes.Clear();
             _variableTypeScopes.Clear();
             _typeAliasScopes.Clear();
@@ -343,6 +354,8 @@ namespace GameVM.Compiler.Pascal.Transformers
             _identifierScopes.Add(scope);
             _callableScopes.Add(callableScope);
             _callableScopeContexts.Add((isProgramEntry, callableIdentity));
+            _callableResultTypeScopes.Add(
+                new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase));
             int bodyHlir;
             try
             {
@@ -356,6 +369,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                 _identifierScopes.RemoveAt(_identifierScopes.Count - 1);
                 _callableScopes.RemoveAt(_callableScopes.Count - 1);
                 _callableScopeContexts.RemoveAt(_callableScopeContexts.Count - 1);
+                _callableResultTypeScopes.RemoveAt(_callableResultTypeScopes.Count - 1);
             }
 
             if (isProgramEntry)
@@ -476,7 +490,11 @@ namespace GameVM.Compiler.Pascal.Transformers
                 astTree, declIdx, context.IsProgramEntry, context.CallableIdentity);
             var callableScope = _callableScopes[_callableScopes.Count - 1];
             if (!callableScope.ContainsKey(name))
+            {
                 callableScope[name] = identityOffset;
+                _callableResultTypeScopes[_callableResultTypeScopes.Count - 1][name] =
+                    DeclaredResultType(astTree, declIdx);
+            }
             var identifierScope = _identifierScopes[_identifierScopes.Count - 1];
             if (!identifierScope.ContainsKey(name))
                 identifierScope[name] = identityOffset;
@@ -569,6 +587,40 @@ namespace GameVM.Compiler.Pascal.Transformers
                     return slotOffset;
             }
             return nameOffset;
+        }
+
+        /// <summary>The declared result type a function declaration carries
+        /// as its marked TypeDefinition leaf, resolved through the
+        /// type aliases visible at the declaration. Null for a
+        /// procedure, which has no result to store.</summary>
+        private string? DeclaredResultType(AstTree astTree, int declIdx)
+        {
+            foreach (int childIdx in astTree.Children(declIdx))
+            {
+                if ((PascalAstNodeKind)astTree.GetKind(childIdx) ==
+                        PascalAstNodeKind.TypeDefinition &&
+                    (astTree[childIdx].Flags &
+                     (ushort)PascalAstNodeMarkers.FunctionResult) != 0)
+                {
+                    return ResolveDeclaredTypeText(
+                        _pool.Resolve(astTree[childIdx].Payload));
+                }
+            }
+            return null;
+        }
+
+        /// <summary>The declared result type of the innermost visible
+        /// callable of the name, mirroring how a call resolves to
+        /// its declaration. Null when no visible callable is a
+        /// function of that name.</summary>
+        private string? LookupCallableResultType(string name)
+        {
+            for (int i = _callableResultTypeScopes.Count - 1; i >= 0; i--)
+            {
+                if (_callableResultTypeScopes[i].TryGetValue(name, out string? typeText))
+                    return typeText;
+            }
+            return null;
         }
 
         /// <summary>Resolves a call target (or a nested declaration's
@@ -876,10 +928,9 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// (<c>a[0] := a[1] + a[2]</c> with 200 and 100 stored)
         /// fails the same way, while a result that provably stays
         /// inside — a halved element, a remainder, a masked byte —
-        /// stores whole. A type this pass cannot resolve (a call
-        /// result) is not known-wide and is left to the checks that
-        /// own it; wider-than-byte element storage needs its own
-        /// slice.</summary>
+        /// stores whole. A call result carries its declared result
+        /// type's width the same way; wider-than-byte element
+        /// storage needs its own slice.</summary>
         private void RejectTooWideElementSource(AstTree astTree, int targetIdx, int valueIdx)
         {
             if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.IndexedAccess)
@@ -916,9 +967,9 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         /// <summary>The range an expression's value provably stays
         /// inside, from declared types, element reads, comparison
-        /// results, and constants. False when any part is unknown
-        /// (a call result, an unresolvable name): an unknown range
-        /// proves nothing either way.</summary>
+        /// results, constants, and a call's declared result type.
+        /// False when any part is unknown (an unresolvable name):
+        /// an unknown range proves nothing either way.</summary>
         private bool TryProvableRange(
             AstTree astTree, int exprIdx, out long lower, out long upper)
         {
@@ -944,7 +995,14 @@ namespace GameVM.Compiler.Pascal.Transformers
             return kind switch
             {
                 PascalAstNodeKind.Identifier =>
-                    TryDeclaredRange(astTree, exprIdx, out lower, out upper),
+                    TryDeclaredRange(
+                        LookupVariableType(_pool.Resolve(astTree[exprIdx].Payload)) ??
+                        LookupCallableResultType(_pool.Resolve(astTree[exprIdx].Payload)),
+                        out lower, out upper),
+                PascalAstNodeKind.MethodCall =>
+                    TryDeclaredRange(
+                        LookupCallableResultType(_pool.Resolve(astTree[exprIdx].Payload)),
+                        out lower, out upper),
                 PascalAstNodeKind.UnaryOp =>
                     TryUnaryRange(astTree, exprIdx, out lower, out upper),
                 PascalAstNodeKind.BinaryOp =>
@@ -953,13 +1011,11 @@ namespace GameVM.Compiler.Pascal.Transformers
             };
         }
 
-        private bool TryDeclaredRange(
-            AstTree astTree, int exprIdx, out long lower, out long upper)
+        private static bool TryDeclaredRange(
+            string? typeText, out long lower, out long upper)
         {
             lower = 0;
             upper = 255;
-            string? typeText = LookupVariableType(
-                _pool.Resolve(astTree[exprIdx].Payload));
             if (typeText == null)
                 return false;
             string type = PascalTypeText.StripComments(typeText)
@@ -1114,19 +1170,29 @@ namespace GameVM.Compiler.Pascal.Transformers
             PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(exprIdx);
             if (kind == PascalAstNodeKind.Identifier)
             {
-                string? typeText = LookupVariableType(
+                string name = _pool.Resolve(astTree[exprIdx].Payload);
+                // A bare function name reads its result slot, as
+                // wide as the declared result type; a variable of
+                // the name shadows that reading.
+                string? typeText = LookupVariableType(name) ??
+                    LookupCallableResultType(name);
+                return typeText != null && IsKnownWideType(typeText);
+            }
+            if (kind == PascalAstNodeKind.MethodCall)
+            {
+                // The declared result type sets a call result's
+                // width, never its arguments.
+                string? typeText = LookupCallableResultType(
                     _pool.Resolve(astTree[exprIdx].Payload));
                 return typeText != null && IsKnownWideType(typeText);
             }
             // An element read is one byte whatever its index holds,
-            // a call's arguments do not set its result width, and a
-            // comparison's result is 0 or 1 however wide its
-            // operands are — none of them passes a wide source
-            // through to the element. Every other operator does:
-            // a sum containing a comparison and a wide operand is
-            // still as wide as that operand.
+            // and a comparison's result is 0 or 1 however wide its
+            // operands are — neither passes a wide source through
+            // to the element. Every other operator does: a sum
+            // containing a comparison and a wide operand is still
+            // as wide as that operand.
             if (kind == PascalAstNodeKind.IndexedAccess ||
-                kind == PascalAstNodeKind.MethodCall ||
                 IsComparison(astTree, exprIdx))
                 return false;
             foreach (int childIdx in astTree.Children(exprIdx))

@@ -200,13 +200,21 @@ namespace GameVM.Compiler.Pascal.Transformers
             // procedure — payload = name pool offset, children =
             // FunctionParameters then the declaration's Block — so the HLIR
             // transformer lowers it through the same ProcessFunction path
-            // with an implicit Return. The return type is not carried: the
-            // return value lives in the function's own result slot,
-            // which the caller reads after the call. The node carries the Function
+            // with an implicit Return. The declared result type rides as a
+            // marked TypeDefinition leaf before the Block: the return
+            // value lives in the function's own result slot, which the
+            // caller reads after the call, and that slot is as wide as
+            // the declared type — dropping the type let an Integer
+            // result store its low byte into a one-byte array element
+            // with no diagnostic. The node carries the Function
             // flag so the analyzer can tell it from a procedure: only a
             // function name is assignable inside its own body.
             uint nameOffset = InternIdentifier(context.identifier().GetText());
             var children = FormalParameters(context.formalParameterList(), context.identifier().GetText());
+            string resultType = context.resultType().typeIdentifier().GetText().ToLowerInvariant();
+            children.Add(Add((byte)PascalAstNodeKind.TypeDefinition,
+                (ushort)PascalAstNodeMarkers.FunctionResult,
+                _strings.Intern(resultType), context.resultType().Start));
             var blockResult = VisitBlock(context.block());
             int blockIdx = blockResult is int b ? b : Add((byte)PascalAstNodeKind.Nop, 0, 0, context.block()?.Start ?? context.Start);
             children.Add(blockIdx);
