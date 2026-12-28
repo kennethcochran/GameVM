@@ -333,6 +333,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         [TestCase("a[0] := b * 2;")]
         [TestCase("a[0] := a[1] + 1;")]
         [TestCase("a[0] := -b;")]
+        [TestCase("a[0] := (b*b*b*b*b*b*b*b) or 0;")]
         public void ArithmeticResultElementAssignment_FailsLoudly(string assignment)
         {
             // Each operand fits one byte, but the computed result

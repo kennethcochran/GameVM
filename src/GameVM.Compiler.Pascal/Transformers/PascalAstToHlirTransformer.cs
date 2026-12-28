@@ -1083,6 +1083,12 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         private static long BitMaskBound(long value)
         {
+            // At or above 2^62 the mask bound is every bit set.
+            // Doubling past there saturates at the maximum long,
+            // and a saturated value would keep the loop below
+            // running forever, so saturation is handled here.
+            if (value >= 1L << 62)
+                return long.MaxValue;
             long bound = 1;
             while (bound <= value)
                 bound = SaturatingAdd(bound, bound);
