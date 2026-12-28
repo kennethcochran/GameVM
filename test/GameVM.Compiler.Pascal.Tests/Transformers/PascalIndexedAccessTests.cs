@@ -270,6 +270,63 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [TestCase("flags[0] := x = 0;")]
+        [TestCase("flags[0] := x <> y;")]
+        [TestCase("flags[0] := x < y;")]
+        [TestCase("flags[0] := x <= 300;")]
+        [TestCase("flags[0] := x > y;")]
+        [TestCase("flags[0] := x >= y;")]
+        [TestCase("flags[0] := (x = 0) and (y = 0);")]
+        public void WideComparisonElementAssignment_IsAccepted(string assignment)
+        {
+            // A comparison's result is 0 or 1 however wide its
+            // operands are: the operands' width does not reach the
+            // element, so rejecting the write would refuse a value
+            // that cannot truncate.
+            var (frontend, count) = Parse($@"
+                program Test;
+                var flags: array[0..1] of Boolean;
+                var x: Integer;
+                var y: Integer;
+                begin
+                    x := 300;
+                    y := 400;
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [TestCase("a[2] := (x = 0) + y;")]
+        [TestCase("a[2] := y + (x = 0);")]
+        public void ComparisonPlusWideElementAssignment_FailsLoudly(string assignment)
+        {
+            // The comparison contributes only 0 or 1, but the sum
+            // still carries y whole: y := 400 makes the result 400
+            // or 401, and the one-byte element would silently keep
+            // only its low byte.
+            var (frontend, count) = Parse($@"
+                program Test;
+                var a: array[1..10] of Integer;
+                var x: Integer;
+                var y: Integer;
+                begin
+                    x := 300;
+                    y := 400;
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
         [Test]
         public void WideParameterElementAssignment_FailsLoudly()
         {

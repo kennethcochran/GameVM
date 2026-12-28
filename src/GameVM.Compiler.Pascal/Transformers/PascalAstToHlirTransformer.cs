@@ -869,10 +869,11 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// A byte-fitting declared type — Byte, Char, Boolean, a
         /// subrange inside 0..255, an alias resolving to one of
         /// those — stores whole and is accepted, as is an element
-        /// read, whose value is already one byte. A type this pass
-        /// cannot resolve (a call result) is not known-wide and is
-        /// left to the checks that own it; wider-than-byte element
-        /// storage needs its own slice.</summary>
+        /// read, whose value is already one byte, and a comparison
+        /// result, which is 0 or 1 however wide its operands are.
+        /// A type this pass cannot resolve (a call result) is not
+        /// known-wide and is left to the checks that own it;
+        /// wider-than-byte element storage needs its own slice.</summary>
         private void RejectTooWideElementSource(AstTree astTree, int targetIdx, int valueIdx)
         {
             if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.IndexedAccess)
@@ -897,9 +898,15 @@ namespace GameVM.Compiler.Pascal.Transformers
                 return typeText != null && IsKnownWideType(typeText);
             }
             // An element read is one byte whatever its index holds,
-            // and a call's arguments do not set its result width.
+            // a call's arguments do not set its result width, and a
+            // comparison's result is 0 or 1 however wide its
+            // operands are — none of them passes a wide source
+            // through to the element. Every other operator does:
+            // a sum containing a comparison and a wide operand is
+            // still as wide as that operand.
             if (kind == PascalAstNodeKind.IndexedAccess ||
-                kind == PascalAstNodeKind.MethodCall)
+                kind == PascalAstNodeKind.MethodCall ||
+                IsComparison(astTree, exprIdx))
                 return false;
             foreach (int childIdx in astTree.Children(exprIdx))
             {
@@ -907,6 +914,20 @@ namespace GameVM.Compiler.Pascal.Transformers
                     return true;
             }
             return false;
+        }
+
+        private static bool IsComparison(AstTree astTree, int exprIdx)
+        {
+            if ((PascalAstNodeKind)astTree.GetKind(exprIdx) != PascalAstNodeKind.BinaryOp)
+                return false;
+            var children = astTree.Children(exprIdx);
+            // A relational expression carries its operator in a
+            // third child; every other binary op carries it in the
+            // payload. '<=' and '>=' arrive encoded as 'L' and 'G',
+            // '<>' as '!'.
+            return children.Length >= 3 &&
+                (char)astTree[children[2]].Payload is
+                    '=' or '!' or '<' or '>' or 'L' or 'G';
         }
 
         /// <summary>The declared type text a name resolves to: the
