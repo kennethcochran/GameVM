@@ -3366,6 +3366,69 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
+        public void Transform_NarrowTempIntoTwoSlotTarget_StoresAccumulatorAndZeroExtends()
+        {
+            // Regression (PR #95, 0ecafff): x := a < b materializes
+            // the comparison result in the accumulator behind a temp,
+            // and a later wide assignment makes x two slots. Widening
+            // the temp to match x made the store load the temp's
+            // never-stored memory slot instead of the accumulator, so
+            // the materialized 1 became 0. The narrow temp must store
+            // the accumulator and zero-extend into x's high byte.
+            uint x = _stringPool.Intern("x");
+            uint tmp = _stringPool.Intern("__tmp_0");
+            uint zero = _stringPool.Intern("0");
+            uint threeHundred = _stringPool.Intern("300");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { tmp, zero }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, tmp }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, threeHundred }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Store),
+                "the accumulator result stores directly, not via a temp slot load");
+            Assert.That(result.GetOperands(0).ToArray(), Is.EqualTo(new uint[] { 0x80 }));
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Load));
+            Assert.That(result.GetOperands(1).ToArray(), Is.EqualTo(new uint[] { 0 }),
+                "the high byte zero-extends");
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
+            Assert.That(result.GetOperands(2).ToArray(), Is.EqualTo(new uint[] { 0x81 }));
+        }
+
+        [Test]
+        public void Transform_NarrowVariableIntoTwoSlotTarget_ZeroExtends()
+        {
+            // Same widening defect on the named-copy path: b holds a
+            // one-slot value, x is two slots from a later wide
+            // assignment. Widening b's allocation made the copy read
+            // b's never-stored high byte instead of zero-extending.
+            uint b = _stringPool.Intern("b");
+            uint x = _stringPool.Intern("x");
+            uint five = _stringPool.Intern("5");
+            uint threeHundred = _stringPool.Intern("300");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { b, five }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, b }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, threeHundred }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            // Assign(b, 5) folds to one Assign; the copy follows.
+            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Load));
+            Assert.That(result.GetOperands(1).ToArray(), Is.EqualTo(new uint[] { 0x80, 0 }),
+                "load b's low byte");
+            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
+            Assert.That(result.GetOperands(2).ToArray(), Is.EqualTo(new uint[] { 0x81 }),
+                "store into x's low byte (x allocates two slots after b)");
+            Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Load));
+            Assert.That(result.GetOperands(3).ToArray(), Is.EqualTo(new uint[] { 0 }),
+                "the high byte zero-extends, never loads b's unwritten second slot");
+            Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Store));
+            Assert.That(result.GetOperands(4).ToArray(), Is.EqualTo(new uint[] { 0x82 }));
+        }
+
+        [Test]
         public void Transform_CheckedConvert_CarriesBothValueBytesAndInterval()
         {
             // The check decides on the whole value, so LLIR must

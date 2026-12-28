@@ -1626,24 +1626,28 @@ namespace GameVM.Compiler.Backend.Atari2600
             string valueStr = stringPool.Resolve(operands[1]);
             if (valueStr.StartsWith(TempPrefix, StringComparison.Ordinal))
             {
-                bool changed = RecordWidth(targetName, _variableWidths.TryGetValue(valueStr, out int tempWidth) ? tempWidth : 1);
-                // A two-slot target copies both bytes, so its source
-                // must materialize both: widening only the target
-                // would copy a high byte that was never stored.
-                changed |= RecordWidth(valueStr, WidthOf(targetName));
-                return changed;
+                // The target takes the temp's width, but a two-slot
+                // target never widens the temp: widening the temp's
+                // allocation does not materialize a high byte — a
+                // narrow result (a materialized comparison) lives in
+                // the accumulator, and StoreAccumulatorValue
+                // zero-extends it into the target's high byte.
+                // Recording the temp as two slots made that store
+                // load a never-stored memory slot instead.
+                return RecordWidth(targetName, _variableWidths.TryGetValue(valueStr, out int tempWidth) ? tempWidth : 1);
             }
             else if (valueStr.Length > 0
                 && !valueStr.StartsWith(InvalidPoolOffsetPrefix, StringComparison.Ordinal)
                 && !IsNumeric(valueStr))
             {
                 // Copy source: the target takes the source's width (1
-                // when nothing recorded one for the source), and a
-                // two-slot target widens its source the same way.
+                // when nothing recorded one for the source). The
+                // source is not widened to a two-slot target for the
+                // same reason as the temp path: CopyVariable
+                // zero-extends a one-slot source, where a widened
+                // allocation would copy a high byte never stored.
                 int sourceWidth = _variableWidths.TryGetValue(valueStr, out int recorded) ? recorded : 1;
-                bool changed = RecordWidth(targetName, sourceWidth);
-                changed |= RecordWidth(valueStr, WidthOf(targetName));
-                return changed;
+                return RecordWidth(targetName, sourceWidth);
             }
             else if (TryParseNumeric(valueStr, out uint numeric))
             {
