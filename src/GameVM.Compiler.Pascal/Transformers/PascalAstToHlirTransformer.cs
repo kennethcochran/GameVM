@@ -97,13 +97,25 @@ namespace GameVM.Compiler.Pascal.Transformers
         private readonly List<Dictionary<string, ArrayShape?>> _arrayScopes = new();
 
         // Declared type text by declaring scope, innermost last,
-        // parallel to _arrayScopes: source name -> type as written,
+        // parallel to _arrayScopes: source name -> resolved type,
         // or null for a name this scope declares without a known
         // scalar type (a constant, a callable result, an array).
         // The element-write width check reads it: a value whose
         // declared type is wider than the one byte an element
         // reserves must fail loudly instead of storing its low byte.
         private readonly List<Dictionary<string, string?>> _variableTypeScopes = new();
+
+        // Type aliases by declaring scope, innermost last, parallel
+        // to _variableTypeScopes: alias name -> the underlying type
+        // text it resolved to at its definition, or null for a
+        // definition with no scalar underlying type (an enumerated
+        // or structured type). An alias captures its target's
+        // binding where it is defined, as the semantic analyzer
+        // resolves it, so a later local type shadowing the target
+        // name cannot retroactively change what the alias means —
+        // and a variable or parameter declared through the alias
+        // records the underlying width, never the alias name.
+        private readonly List<Dictionary<string, string?>> _typeAliasScopes = new();
 
         /// <summary>The layout of a declared array: each dimension's
         /// bounds in source order, the element size in bytes, and the
@@ -145,6 +157,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             _callableScopeContexts.Clear();
             _arrayScopes.Clear();
             _variableTypeScopes.Clear();
+            _typeAliasScopes.Clear();
             _currentContextId = _contextBuilder.Add(0, 0, ContextKind.Module);
 
             int programIdx = FindProgramRoot(astTree);
@@ -298,7 +311,8 @@ namespace GameVM.Compiler.Pascal.Transformers
             scope[paramName] = slotOffset;
             var paramChildren = astTree.Children(childIdx);
             parameterTypes[paramName] = paramChildren.Length > 0
-                ? _pool.Resolve(astTree[paramChildren[0]].Payload)
+                ? ResolveDeclaredTypeText(
+                    _pool.Resolve(astTree[paramChildren[0]].Payload))
                 : null;
             parameterHlir.Add(_builder.Add(
                 (byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
@@ -324,6 +338,8 @@ namespace GameVM.Compiler.Pascal.Transformers
             }
             _arrayScopes.Add(arrayScope);
             _variableTypeScopes.Add(variableTypeScope);
+            _typeAliasScopes.Add(
+                new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase));
             _identifierScopes.Add(scope);
             _callableScopes.Add(callableScope);
             _callableScopeContexts.Add((isProgramEntry, callableIdentity));
@@ -336,6 +352,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             {
                 _arrayScopes.RemoveAt(_arrayScopes.Count - 1);
                 _variableTypeScopes.RemoveAt(_variableTypeScopes.Count - 1);
+                _typeAliasScopes.RemoveAt(_typeAliasScopes.Count - 1);
                 _identifierScopes.RemoveAt(_identifierScopes.Count - 1);
                 _callableScopes.RemoveAt(_callableScopes.Count - 1);
                 _callableScopeContexts.RemoveAt(_callableScopeContexts.Count - 1);
@@ -647,12 +664,15 @@ namespace GameVM.Compiler.Pascal.Transformers
                     RegisterConstantSymbol(astTree, stmtIdx, (uint)_currentContextId);
                     return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
                 case PascalAstNodeKind.TypeDefinition:
-                    // A type definition is a declaration only: the semantic
-                    // analyzer has already resolved the name to its
-                    // underlying type, and no code is emitted for it. It
-                    // must not fall through to the expression-statement
-                    // path, which would lower the declared name's
-                    // Identifier child as a variable read.
+                    // A type definition is a declaration only and no
+                    // code is emitted for it, but its alias binding
+                    // registers here, in walk order: a variable or
+                    // parameter declared through the alias records
+                    // the underlying type's width. It must not fall
+                    // through to the expression-statement path, which
+                    // would lower the declared name's Identifier
+                    // child as a variable read.
+                    RegisterTypeAlias(astTree, stmtIdx);
                     return _builder.Add((byte)HlirNodeKind.Nop, 0, 0, HlirPayloadKind.None);
                 case PascalAstNodeKind.Assignment:
                     return ProcessAssignment(astTree, stmtIdx);
@@ -717,7 +737,9 @@ namespace GameVM.Compiler.Pascal.Transformers
                 _arrayScopes[_arrayScopes.Count - 1][varName] = shape;
             if (_variableTypeScopes.Count > 0)
                 _variableTypeScopes[_variableTypeScopes.Count - 1][varName] =
-                    shape == null && typeText.Length > 0 ? typeText : null;
+                    shape == null && typeText.Length > 0
+                        ? ResolveDeclaredTypeText(typeText)
+                        : null;
 
             int idHlir = _builder.Add((byte)HlirNodeKind.Identifier, 0, ResolveIdentifierSlot(nameOffset), HlirPayloadKind.PoolOffset);
             int typeHlir = _builder.Add((byte)HlirNodeKind.TypeReference, 0, typeOffset, HlirPayloadKind.PoolOffset);
@@ -845,12 +867,12 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// than one byte fails loudly instead of silently storing
         /// its low byte (<c>x := 300; a[0] := x</c> would store 44).
         /// A byte-fitting declared type — Byte, Char, Boolean, a
-        /// subrange inside 0..255 — stores whole and is accepted, as
-        /// is an element read, whose value is already one byte. A
-        /// type this pass cannot resolve (a named alias, a call
-        /// result) is not known-wide and is left to the checks that
-        /// own it; wider-than-byte element storage needs its own
-        /// slice.</summary>
+        /// subrange inside 0..255, an alias resolving to one of
+        /// those — stores whole and is accepted, as is an element
+        /// read, whose value is already one byte. A type this pass
+        /// cannot resolve (a call result) is not known-wide and is
+        /// left to the checks that own it; wider-than-byte element
+        /// storage needs its own slice.</summary>
         private void RejectTooWideElementSource(AstTree astTree, int targetIdx, int valueIdx)
         {
             if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.IndexedAccess)
@@ -899,6 +921,130 @@ namespace GameVM.Compiler.Pascal.Transformers
                     return typeText;
             }
             return null;
+        }
+
+        /// <summary>Registers a type definition's alias binding in
+        /// the innermost scope: the first child is the declared
+        /// name, the rest carry the underlying type in the shape
+        /// the visitor emits — a bare TypeDefinition leaf naming
+        /// the underlying type for an alias, two bound constants
+        /// for a subrange, member identifiers for an enumerated
+        /// type, nothing for a structured type. An alias resolves
+        /// through the bindings visible here, at its definition,
+        /// so an alias of an alias records the terminal type and
+        /// a subrange records its bounds; anything else records
+        /// no scalar type, so it is never known-wide.</summary>
+        private void RegisterTypeAlias(AstTree astTree, int defIdx)
+        {
+            var children = astTree.Children(defIdx);
+            if (children.Length < 1 || _typeAliasScopes.Count == 0)
+                return;
+            string name = _pool.Resolve(astTree[children[0]].Payload);
+            if (name.Length == 0)
+                return;
+            _typeAliasScopes[_typeAliasScopes.Count - 1][name] =
+                UnderlyingTypeText(astTree, children);
+        }
+
+        private string? UnderlyingTypeText(
+            AstTree astTree, ReadOnlySpan<int> children)
+        {
+            for (int i = 1; i < children.Length; i++)
+            {
+                if ((PascalAstNodeKind)astTree.GetKind(children[i]) ==
+                    PascalAstNodeKind.TypeDefinition)
+                {
+                    return ResolveDeclaredTypeText(
+                        _pool.Resolve(astTree[children[i]].Payload));
+                }
+            }
+            if (children.Length == 3 &&
+                TrySubrangeBoundValue(astTree, children[1], out long lower) &&
+                TrySubrangeBoundValue(astTree, children[2], out long upper))
+            {
+                return $"{lower}..{upper}";
+            }
+            return null;
+        }
+
+        /// <summary>The value of a subrange bound as the visitor
+        /// emits it: an integer bound carries its value as the
+        /// LiteralInt payload itself (not a pool offset), a signed
+        /// bound wraps it in a UnaryOp, and a named bound is an
+        /// Identifier naming a constant. False for anything else —
+        /// an enumerated member, a character bound — which carries
+        /// no integer width.</summary>
+        private bool TrySubrangeBoundValue(
+            AstTree astTree, int boundIdx, out long value)
+        {
+            var node = astTree[boundIdx];
+            value = node.Payload;
+            switch ((PascalAstNodeKind)node.Kind)
+            {
+                case PascalAstNodeKind.LiteralInt:
+                    return true;
+                case PascalAstNodeKind.Identifier:
+                    return TryNamedConstantValue(
+                        _pool.Resolve(node.Payload), out value);
+                case PascalAstNodeKind.UnaryOp:
+                    return TrySignedBoundValue(astTree, boundIdx, out value);
+                default:
+                    return false;
+            }
+        }
+
+        private bool TrySignedBoundValue(
+            AstTree astTree, int boundIdx, out long value)
+        {
+            value = 0;
+            var children = astTree.Children(boundIdx);
+            if (children.Length < 1 ||
+                !TrySubrangeBoundValue(astTree, children[0], out long operand))
+                return false;
+            char op = (char)astTree[boundIdx].Payload;
+            if (op == '-')
+                value = -operand;
+            else if (op == '+')
+                value = operand;
+            else
+                return false;
+            return true;
+        }
+
+        private bool TryNamedConstantValue(string name, out long value)
+        {
+            uint? found = _constantValues
+                .Where(pair => string.Equals(
+                    _pool.Resolve(pair.Key), name,
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(pair => (uint?)pair.Value)
+                .FirstOrDefault();
+            value = found ?? 0;
+            return found.HasValue;
+        }
+
+        /// <summary>The type text a declaration records: a plain
+        /// name that a visible type definition binds resolves to
+        /// that definition's underlying type; anything else — a
+        /// built-in name, an inline type form — records as
+        /// written.</summary>
+        private string? ResolveDeclaredTypeText(string typeText)
+        {
+            string name = PascalTypeText.StripComments(typeText).Trim();
+            if (!IsTypeNameReference(name))
+                return typeText;
+            for (int i = _typeAliasScopes.Count - 1; i >= 0; i--)
+            {
+                if (_typeAliasScopes[i].TryGetValue(name, out string? underlying))
+                    return underlying;
+            }
+            return typeText;
+        }
+
+        private static bool IsTypeNameReference(string typeText)
+        {
+            return typeText.Length > 0 && !char.IsDigit(typeText[0]) &&
+                   typeText.All(c => char.IsLetterOrDigit(c) || c == '_');
         }
 
         private static bool IsKnownWideType(string typeText)

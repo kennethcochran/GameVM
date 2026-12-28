@@ -291,6 +291,106 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [TestCase("type Num = Integer;", "x: Num;")]
+        [TestCase("type Num = Integer; type Count = Num;", "x: Count;")]
+        public void WideAliasVariableElementAssignment_FailsLoudly(
+            string typeDeclarations, string declaration)
+        {
+            // An alias carries its underlying type's width: x := 300
+            // is legal through Num exactly as through Integer, so
+            // storing x in a one-byte element would silently keep
+            // only its low byte unless the alias resolves first.
+            var (frontend, count) = Parse($@"
+                program Test;
+                {typeDeclarations}
+                var a: array[1..10] of Integer;
+                var {declaration}
+                begin
+                    x := 300;
+                    a[2] := x;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
+        [Test]
+        public void WideAliasParameterElementAssignment_FailsLoudly()
+        {
+            // A parameter declared through an alias carries the
+            // underlying width into the body, exactly as a variable
+            // declared through the same alias does.
+            var (frontend, count) = Parse(@"
+                program Test;
+                type Num = Integer;
+                var a: array[1..10] of Integer;
+                procedure Store(x: Num);
+                begin
+                    a[2] := x;
+                end;
+                begin
+                    Store(300);
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
+        [Test]
+        public void ByteAliasVariableElementAssignment_IsAccepted()
+        {
+            // Resolving the alias must not refuse a write that
+            // cannot truncate: a Byte alias stores whole.
+            var (frontend, count) = Parse(@"
+                program Test;
+                type Small = Byte;
+                var a: array[1..10] of Integer;
+                var x: Small;
+                begin
+                    a[2] := x;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [TestCase("type Wide = 0..300;", false)]
+        [TestCase("type Small = 0..255;", true)]
+        public void SubrangeAliasVariableElementAssignment_RespectsDeclaredWidth(
+            string typeDeclaration, bool accepted)
+        {
+            // A subrange alias carries its bounds' width: 0..300
+            // can hold a value the one-byte element would truncate,
+            // and 0..255 cannot.
+            string declaration = accepted ? "x: Small;" : "x: Wide;";
+            var (frontend, count) = Parse($@"
+                program Test;
+                {typeDeclaration}
+                var a: array[1..10] of Integer;
+                var {declaration}
+                begin
+                    a[2] := x;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, accepted ? Is.Not.Zero : Is.Zero);
+                if (accepted)
+                    Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+                else
+                    Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
         [TestCase("x: Byte;")]
         [TestCase("x: 0..255;")]
         [TestCase("x: Char;")]
