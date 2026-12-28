@@ -993,9 +993,23 @@ namespace GameVM.Compiler.Pascal.Transformers
                 upper = SaturatingNegate(lo);
                 return true;
             }
-            if (op == '!' && lo >= 0 && hi <= 1)
+            if (op == '!')
             {
-                upper = 1;
+                // `not` complements in value position: the result
+                // is the 16-bit complement of the operand, not a
+                // logical negation confined to the operand's
+                // range — `not (x = 0)` is 65534 or 65535, not
+                // 0 or 1. An operand range outside the 16-bit
+                // value space complements to somewhere in it.
+                if (lo >= 0 && hi <= 65535)
+                {
+                    lower = 65535 - hi;
+                    upper = 65535 - lo;
+                }
+                else
+                {
+                    upper = 65535;
+                }
                 return true;
             }
             return false;
