@@ -119,6 +119,15 @@ namespace GameVM.Compiler.Core.IR
         /// [base pool offset, byte-offset slot, value slot, element size
         /// in bytes]. The offset already accounts for lower bounds,
         /// strides, and element size.</summary>
-        IndexedWrite = 30
+        IndexedWrite = 30,
+
+        /// <summary>CheckedConvert: converts a value into a destination
+        /// interval; operands are [result slot, value slot, lower bound,
+        /// upper bound] with bounds as signed bit patterns.
+        /// The result is the value when it lies in the closed interval;
+        /// outside it the program fails loudly at runtime and no
+        /// truncated value is stored. Language-agnostic: the frontend
+        /// decides which destinations require a checked conversion.</summary>
+        CheckedConvert = 31
     }
 }

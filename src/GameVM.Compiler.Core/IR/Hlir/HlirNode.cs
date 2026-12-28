@@ -111,6 +111,18 @@ public enum HlirNodeKind : byte
     /// as an assignment target it writes it.
     /// </summary>
     IndexedAccess = 25,
+
+    /// <summary>
+    /// Checked conversion: children [value, lower-bound literal,
+    /// upper-bound literal]. The result is the value when it lies in
+    /// the closed interval [lower, upper]; outside the interval the
+    /// program fails loudly at runtime instead of storing a truncated
+    /// value. A frontend emits this when its language defines the
+    /// destination interval (Pascal assignment-compatibility); other
+    /// conversion semantics (wrapping, Boolean) are distinct kinds a
+    /// frontend chooses explicitly, never inferred from width.
+    /// </summary>
+    CheckedConvert = 26,
 }
 
 /// <summary>

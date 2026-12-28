@@ -3420,6 +3420,51 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void CheckedConversionReachesMlirBeforeIndexedWrite()
+    {
+        // A wide source stored into a one-byte element must carry
+        // its interval through MLIR as explicit data: a
+        // CheckedConvert over the value slot, bounds 0 and 255,
+        // emitted before the IndexedWrite that consumes the slot.
+        // Without it the backend would store the low byte of 300
+        // (44) with nothing recording that a check was owed.
+        string source = "program Test;\n" +
+            "var a: array[0..0] of Byte;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  x := 300;\n" +
+            "  a[0] := x;\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        int convertIdx = FindKindIndex(result, (byte)MlirInstructionKind.CheckedConvert);
+        int writeIdx = FindKindIndex(result, (byte)MlirInstructionKind.IndexedWrite);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(convertIdx, Is.GreaterThanOrEqualTo(0),
+                "the checked conversion reaches MLIR");
+            Assert.That(writeIdx, Is.GreaterThan(convertIdx),
+                "the check runs before the element write");
+        }
+        var convertOps = result.GetOperands(convertIdx);
+        var writeOps = result.GetOperands(writeIdx);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(convertOps.Length, Is.EqualTo(4),
+                "CheckedConvert carries result, value, and both bounds");
+            Assert.That(pool.Resolve(convertOps[1]), Is.EqualTo("x"),
+                "the conversion checks the wide source slot");
+            Assert.That(convertOps[2], Is.EqualTo(0u), "lower bound is 0");
+            Assert.That(convertOps[3], Is.EqualTo(255u), "upper bound is 255");
+            Assert.That(writeOps[2], Is.EqualTo(convertOps[0]),
+                "the write stores the checked slot, not the unchecked source");
+        }
+    }
+
+    [Test]
     public void IndexedWriteCopiesPlainIdentifierAndLiteralOffsetsIntoNamedSlots()
     {
         // The Integer-element test above never exercises a plain

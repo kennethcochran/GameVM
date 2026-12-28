@@ -114,6 +114,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                     LlirInstructionKind.BitwiseNot => EmitBitwiseNot(rom, ref currentAddress),
                     LlirInstructionKind.LoadIndexed => EmitLoadIndexed(rom, ref currentAddress, operands),
                     LlirInstructionKind.StoreIndexed => EmitStoreIndexed(rom, ref currentAddress, operands),
+                    LlirInstructionKind.CheckedConvert => EmitCheckedConvert(rom, ref currentAddress, operands, returnPatchPositions),
                     LlirInstructionKind.Cmp => EmitCmp(rom, ref currentAddress, operands, branchMarkers),
                     LlirInstructionKind.Assign => EmitAssign(rom, ref currentAddress, operands),
                     LlirInstructionKind.Label => EmitLabel(),
@@ -659,6 +660,76 @@ namespace GameVM.Compiler.Backend.Atari2600
             return size;
         }
 
+        /// <summary>
+        /// Emits a checked conversion. The high byte decides
+        /// values above 255 and every negative value, whose signed
+        /// high byte is nonzero. A value outside the interval
+        /// stops the program at the halt loop, the loudest runtime
+        /// failure this target has, instead of storing its
+        /// truncated low byte. The fail jump is patched to the
+        /// halt loop exactly as an entry Return is.
+        /// </summary>
+        private static int EmitCheckedConvert(
+            byte[] rom, ref int currentAddress, ReadOnlySpan<uint> operands,
+            List<int> returnPatchPositions)
+        {
+            int lower = operands.Length >= 7 ? unchecked((int)operands[5]) : 0;
+            int upper = operands.Length >= 7 ? unchecked((int)operands[6]) : -1;
+            if (operands.Length < 7 || lower < 0 || upper > 255 || lower > upper)
+                throw MalformedIndexed(nameof(LlirInstructionKind.CheckedConvert), operands.Length,
+                    "seven operands (destination, low value, low-is-address, " +
+                    "high value, high-is-address, lower bound, upper bound) " +
+                    "with an interval inside 0..255");
+            int size = CheckedConvertSize(operands);
+            if (currentAddress + size > RomSize)
+                return 0;
+            int start = currentAddress;
+            int failOffset = size - 3;
+            EmitLoadByteSource(rom, ref currentAddress, operands[3], operands[4]);
+            EmitBranchToFail(rom, ref currentAddress, 0xD0, start, failOffset); // BNE fail
+            EmitLoadByteSource(rom, ref currentAddress, operands[1], operands[2]);
+            if (lower > 0)
+            {
+                rom[currentAddress++] = 0xC9; // CMP #lower
+                rom[currentAddress++] = (byte)lower;
+                EmitBranchToFail(rom, ref currentAddress, 0x90, start, failOffset); // BCC fail
+            }
+            if (upper < 255)
+            {
+                rom[currentAddress++] = 0xC9; // CMP #(upper + 1)
+                rom[currentAddress++] = (byte)(upper + 1);
+                EmitBranchToFail(rom, ref currentAddress, 0xB0, start, failOffset); // BCS fail
+            }
+            rom[currentAddress++] = 0x85; // STA dest
+            rom[currentAddress++] = (byte)operands[0];
+            int doneAddr = 0xF000 + start + size;
+            rom[currentAddress++] = 0x4C; // JMP done
+            rom[currentAddress++] = (byte)(doneAddr & 0xFF);
+            rom[currentAddress++] = (byte)((doneAddr >> 8) & 0xFF);
+            returnPatchPositions.Add(currentAddress);
+            rom[currentAddress++] = 0x4C; // JMP halt-loop (patched)
+            rom[currentAddress++] = 0;
+            rom[currentAddress++] = 0;
+            return size;
+        }
+
+        private static void EmitBranchToFail(
+            byte[] rom, ref int currentAddress, byte opcode, int start, int failOffset)
+        {
+            int displacement = start + failOffset - currentAddress - 2;
+            rom[currentAddress++] = opcode;
+            rom[currentAddress++] = (byte)displacement;
+        }
+
+        private static int CheckedConvertSize(ReadOnlySpan<uint> op)
+        {
+            // The fixed sequence plus a compare and branch for
+            // each bound that narrows the full byte interval.
+            int lower = op.Length >= 7 ? unchecked((int)op[5]) : 0;
+            int upper = op.Length >= 7 ? unchecked((int)op[6]) : 255;
+            return 14 + (lower > 0 ? 4 : 0) + (upper < 255 ? 4 : 0);
+        }
+
         private static GameVmException MalformedIndexed(string kindName, int operandCount, string expectation)
         {
             return new GameVmException(
@@ -974,6 +1045,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                     => ArithmeticSize(kind, op, flags),
                 LlirInstructionKind.LoadIndexed or LlirInstructionKind.StoreIndexed
                     => IndexedAccessSize(kind, op),
+                LlirInstructionKind.CheckedConvert => CheckedConvertSize(op),
                 LlirInstructionKind.Cmp => op.Length >= 1 ? 2 : 1,
                 LlirInstructionKind.Assign => op.Length >= 1 ? 4 : 0,
                 LlirInstructionKind.Branch or LlirInstructionKind.Jump

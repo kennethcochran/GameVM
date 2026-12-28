@@ -23,7 +23,7 @@ namespace GameVM.Compiler.Pascal.Transformers
     ///    recursively (blocks nested in blocks included), and processes function
     ///    MethodDeclaration nodes (payload = name pool offset, child = body Block;
     ///    a function also carries a marked TypeDefinition leaf naming its declared
-    ///    result type, which the element-write width check reads).
+    ///    result type, which the element-write range proof reads).
     ///  - A nested MethodDeclaration (a user procedure declaration, emitted by
     ///    the visitor as a child of the enclosing Block) lowers through the same
     ///    ProcessFunction path with an implicit Return appended to its body:
@@ -93,7 +93,7 @@ namespace GameVM.Compiler.Pascal.Transformers
         // parallel to _callableScopes: callable name -> resolved
         // result type, or null for a procedure. A call result is as
         // wide as its declared result type, so the element-write
-        // width check reads it exactly as it reads a variable's
+        // range proof reads it exactly as it reads a variable's
         // declared type; the arguments never set that width.
         private readonly List<Dictionary<string, string?>> _callableResultTypeScopes = new();
 
@@ -110,9 +110,9 @@ namespace GameVM.Compiler.Pascal.Transformers
         // parallel to _arrayScopes: source name -> resolved type,
         // or null for a name this scope declares without a known
         // scalar type (a constant, a callable result, an array).
-        // The element-write width check reads it: a value whose
-        // declared type is wider than the one byte an element
-        // reserves must fail loudly instead of storing its low byte.
+        // The element-write range proof reads it: a value whose
+        // declared type may leave the one byte an element reserves
+        // stores through a checked conversion, never its low byte.
         private readonly List<Dictionary<string, string?>> _variableTypeScopes = new();
 
         // Type aliases by declaring scope, innermost last, parallel
@@ -884,11 +884,15 @@ namespace GameVM.Compiler.Pascal.Transformers
             // dedicated PascalSemanticAnalyzer pass before lowering; this transformer no
             // longer performs those checks.
             RejectTooWideElementConstant(astTree, targetIdx, valueIdx);
-            RejectTooWideElementSource(astTree, targetIdx, valueIdx);
             int targetHlir = BuildExpression(astTree, targetIdx);
-            int valueHlir = BuildCharElementValue(astTree, targetIdx, valueIdx)
-                ?? BuildExpression(astTree, valueIdx);
+            int? charValueHlir = BuildCharElementValue(astTree, targetIdx, valueIdx);
+            int valueHlir = charValueHlir ?? BuildExpression(astTree, valueIdx);
             if (targetHlir < 0 || valueHlir < 0) return -1;
+            if (charValueHlir == null &&
+                NeedsCheckedElementConversion(astTree, targetIdx, valueIdx))
+            {
+                valueHlir = WrapCheckedConversion(valueHlir, 0, 255);
+            }
             return _builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, targetHlir, valueHlir);
         }
 
@@ -914,55 +918,48 @@ namespace GameVM.Compiler.Pascal.Transformers
             }
         }
 
-        /// <summary>An element reserves one byte, so a value drawn
-        /// from a variable or parameter whose declared type is wider
-        /// than one byte fails loudly instead of silently storing
-        /// its low byte (<c>x := 300; a[0] := x</c> would store 44).
-        /// A byte-fitting declared type — Byte, Char, Boolean, a
-        /// subrange inside 0..255, an alias resolving to one of
-        /// those — stores whole and is accepted, as is an element
-        /// read, whose value is already one byte, and a comparison
-        /// result, which is 0 or 1 however wide its operands are.
-        /// Byte-fitting operands do not make a byte-fitting result:
-        /// a computed value whose provable range can leave 0..255
-        /// (<c>a[0] := a[1] + a[2]</c> with 200 and 100 stored)
-        /// fails the same way, while a result that provably stays
-        /// inside — a halved element, a remainder, a masked byte —
-        /// stores whole. A call result carries its declared result
-        /// type's width the same way; wider-than-byte element
+        /// <summary>An element reserves one byte, so a value that
+        /// may leave 0..255 — drawn from a variable, parameter, or
+        /// function result whose declared type (resolved through
+        /// any type alias) is wider than one byte, or computed by
+        /// arithmetic whose provable range can leave the interval
+        /// (<c>a[0] := a[1] + a[2]</c> with 200 and 100 stored) —
+        /// is stored through a checked conversion: it stores whole
+        /// when the runtime value fits and fails loudly when it
+        /// does not, instead of silently keeping its low byte or
+        /// being rejected for a value it may never hold. A value
+        /// provably inside the interval — a Byte, Char, or Boolean
+        /// source, a 0..255 subrange, an element read, a comparison
+        /// result, a masked or halved computed result — needs no
+        /// check: proof eliminates it. An unknown range proves
+        /// nothing, so it is checked. Wider-than-byte element
         /// storage needs its own slice.</summary>
-        private void RejectTooWideElementSource(AstTree astTree, int targetIdx, int valueIdx)
+        private bool NeedsCheckedElementConversion(
+            AstTree astTree, int targetIdx, int valueIdx)
         {
             if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.IndexedAccess)
-                return;
-            if (ContainsKnownWideSource(astTree, valueIdx))
-            {
-                throw new GameVmException(
-                    ErrorCode.UnhandledInstruction,
-                    "A value of a type wider than one byte cannot be stored in a " +
-                    "one-byte array element; wider-than-byte element storage is " +
-                    "not supported yet, and storing the low byte would silently " +
-                    "change the value.");
-            }
-            if (IsComputed(astTree, valueIdx) &&
-                TryProvableRange(astTree, valueIdx, out long lower, out long upper) &&
-                (lower < 0 || upper > 255))
-            {
-                throw new GameVmException(
-                    ErrorCode.UnhandledInstruction,
-                    "A computed value that can leave 0..255 cannot be stored in a " +
-                    "one-byte array element; wider-than-byte element storage is " +
-                    "not supported yet, and storing the low byte would silently " +
-                    "change the value.");
-            }
+                return false;
+            return !TryProvableRange(astTree, valueIdx, out long lower, out long upper)
+                || lower < 0 || upper > 255;
         }
 
-        private static bool IsComputed(AstTree astTree, int exprIdx)
+        /// <summary>Wraps a value in an HLIR checked conversion to
+        /// the destination interval [lower, upper]: the IR carries
+        /// the conversion as language-agnostic data (value plus
+        /// interval), and lowering implements the runtime check.
+        /// The bounds travel as literal children so the interval is
+        /// explicit data, never a width a backend guesses.</summary>
+        private int WrapCheckedConversion(int valueHlir, long lower, long upper)
         {
-            PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(exprIdx);
-            return kind == PascalAstNodeKind.UnaryOp ||
-                   (kind == PascalAstNodeKind.BinaryOp &&
-                    !IsComparison(astTree, exprIdx));
+            int lowerHlir = _builder.Add(
+                (byte)HlirNodeKind.LiteralInt, 0,
+                _pool.Intern(lower.ToString()), HlirPayloadKind.Immediate);
+            int upperHlir = _builder.Add(
+                (byte)HlirNodeKind.LiteralInt, 0,
+                _pool.Intern(upper.ToString()), HlirPayloadKind.Immediate);
+            return _builder.Add(
+                (byte)HlirNodeKind.CheckedConvert, 0, 0, HlirPayloadKind.None,
+                valueHlir, lowerHlir, upperHlir);
         }
 
         /// <summary>The range an expression's value provably stays
@@ -987,7 +984,8 @@ namespace GameVM.Compiler.Pascal.Transformers
                 upper = 255;
                 return true;
             }
-            if (IsComparison(astTree, exprIdx))
+            if (IsComparison(astTree, exprIdx) ||
+                kind == PascalAstNodeKind.LiteralBool)
             {
                 upper = 1;
                 return true;
@@ -1122,8 +1120,8 @@ namespace GameVM.Compiler.Pascal.Transformers
         }
 
         // Range arithmetic saturates instead of wrapping: a wrapped
-        // bound could claim a wide result fits one byte, which is
-        // the silent truncation being rejected.
+        // bound could claim a wide result fits one byte and skip
+        // the checked conversion that guards the store.
         private static long SaturatingNegate(long value) =>
             value == long.MinValue ? long.MaxValue : -value;
 
@@ -1163,44 +1161,6 @@ namespace GameVM.Compiler.Pascal.Transformers
             while (bound <= value)
                 bound = SaturatingAdd(bound, bound);
             return bound - 1;
-        }
-
-        private bool ContainsKnownWideSource(AstTree astTree, int exprIdx)
-        {
-            PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(exprIdx);
-            if (kind == PascalAstNodeKind.Identifier)
-            {
-                string name = _pool.Resolve(astTree[exprIdx].Payload);
-                // A bare function name reads its result slot, as
-                // wide as the declared result type; a variable of
-                // the name shadows that reading.
-                string? typeText = LookupVariableType(name) ??
-                    LookupCallableResultType(name);
-                return typeText != null && IsKnownWideType(typeText);
-            }
-            if (kind == PascalAstNodeKind.MethodCall)
-            {
-                // The declared result type sets a call result's
-                // width, never its arguments.
-                string? typeText = LookupCallableResultType(
-                    _pool.Resolve(astTree[exprIdx].Payload));
-                return typeText != null && IsKnownWideType(typeText);
-            }
-            // An element read is one byte whatever its index holds,
-            // and a comparison's result is 0 or 1 however wide its
-            // operands are — neither passes a wide source through
-            // to the element. Every other operator does: a sum
-            // containing a comparison and a wide operand is still
-            // as wide as that operand.
-            if (kind == PascalAstNodeKind.IndexedAccess ||
-                IsComparison(astTree, exprIdx))
-                return false;
-            foreach (int childIdx in astTree.Children(exprIdx))
-            {
-                if (ContainsKnownWideSource(astTree, childIdx))
-                    return true;
-            }
-            return false;
         }
 
         private static bool IsComparison(AstTree astTree, int exprIdx)
@@ -1355,26 +1315,6 @@ namespace GameVM.Compiler.Pascal.Transformers
                    typeText.All(c => char.IsLetterOrDigit(c) || c == '_');
         }
 
-        private static bool IsKnownWideType(string typeText)
-        {
-            string type = PascalTypeText.StripComments(typeText).Trim().ToLowerInvariant();
-            switch (type)
-            {
-                case "integer":
-                case "word":
-                case "longint":
-                case "shortint":
-                case "real":
-                case "string":
-                    return true;
-            }
-            string[] bounds = type.Split(SubrangeSeparator, StringSplitOptions.None);
-            return bounds.Length == 2 &&
-                   long.TryParse(bounds[0].Trim(), out long lower) &&
-                   long.TryParse(bounds[1].Trim(), out long upper) &&
-                   (lower < 0 || upper > 255);
-        }
-
         // The constant operators the range check evaluates, in source
         // arithmetic — never wrapped to the target width, so a value
         // that would truncate stays visibly out of range. The same
@@ -1489,7 +1429,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             catch (OverflowException)
             {
                 // Out of range by construction; wrapping it back into
-                // one byte is the silent truncation being rejected.
+                // one byte would hide the value the check must catch.
                 return long.MaxValue;
             }
         }

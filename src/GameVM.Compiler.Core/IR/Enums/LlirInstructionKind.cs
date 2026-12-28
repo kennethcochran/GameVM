@@ -140,4 +140,15 @@ public enum LlirInstructionKind : byte
     /// low byte first.
     /// </summary>
     StoreIndexed = 215,
+
+    /// <summary>
+    /// CheckedConvert: checks a 16-bit value against a destination
+    /// interval and stores its low byte. Operands are [destination
+    /// address, low-byte value, low-byte-is-address, high-byte value,
+    /// high-byte-is-address, lower bound, upper bound] with bounds as
+    /// signed bit patterns. A value outside the interval
+    /// branches to the halt loop — the program stops loudly instead
+    /// of storing a truncated low byte.
+    /// </summary>
+    CheckedConvert = 216,
 }

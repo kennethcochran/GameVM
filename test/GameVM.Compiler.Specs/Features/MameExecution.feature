@@ -219,6 +219,56 @@ Feature: MAME Execution Validation
     And MAME execution output should contain "$83: 07"
     And MAME execution output should contain "$88: 09"
 
+  Scenario: Wide Value In Range Stores Whole Through Checked Conversion
+    Given the following Pascal program:
+      """
+      program CheckedStore;
+      var a: array[0..0] of Byte;
+      var x: integer;
+      var y: integer;
+      begin
+          x := 200;
+          a[0] := x;
+          y := a[0];
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # x is Integer-wide, so the element write is a checked
+    # conversion: 200 lies in 0..255 and must store whole. The
+    # array element allocates to $80 and y to $83 (x takes two
+    # slots between them), so both must read back 200 ($C8). A
+    # compile-time rejection would refuse this program outright,
+    # and an unchecked store is indistinguishable here — the next
+    # scenario separates those.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: C8"
+    And MAME execution output should contain "$83: C8"
+
+  Scenario: Wide Value Out Of Range Stops Instead Of Truncating
+    Given the following Pascal program:
+      """
+      program CheckedStoreFail;
+      var a: array[0..0] of Byte;
+      var x: integer;
+      var y: integer;
+      begin
+          x := 300;
+          a[0] := x;
+          y := 7;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # 300 lies outside the element interval 0..255, so the
+    # checked conversion stops the program at the halt loop
+    # before the store: the element ($80) must still hold 0, not
+    # the truncated low byte 44 ($2C), and y ($83) must still
+    # hold 0 because the statement after the write never ran.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 00"
+    And MAME execution output should contain "$83: 00"
+
   Scenario: Multi Dimensional Array Elements Are Written And Read Back
     Given the following Pascal program:
       """

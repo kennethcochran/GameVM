@@ -204,6 +204,10 @@ namespace GameVM.Compiler.Backend.Atari2600
                         ProcessIndexedWrite(i, operands, builder, stringPool);
                         break;
 
+                    case MlirInstructionKind.CheckedConvert:
+                        ProcessCheckedConvert(i, operands, builder, stringPool);
+                        break;
+
                     case MlirInstructionKind.Output:
                         // write/writeln have no lowering on this target: the
                         // 2600 has no console. Fail loudly instead of silently
@@ -330,6 +334,38 @@ namespace GameVM.Compiler.Backend.Atari2600
                 {
                     baseAddr, offset, offsetIsAddress, low, lowIsAddress,
                     high, highIsAddress, operands[3],
+                });
+        }
+
+        /// <summary>Lowers a checked conversion to LLIR
+        /// CheckedConvert: the value's two bytes and the interval
+        /// travel as operands, and the code generator emits the
+        /// runtime check that stops the program instead of storing
+        /// a truncated low byte. This backend's conversion result
+        /// is one byte, so an interval reaching outside 0..255 has
+        /// no lowering here and fails loudly at compile time rather
+        /// than checking against a narrower interval than the IR
+        /// states.</summary>
+        private void ProcessCheckedConvert(
+            int instIdx, ReadOnlySpan<uint> operands, InstListBuilder builder, StringPool stringPool)
+        {
+            int lower = operands.Length >= 4 ? unchecked((int)operands[2]) : 0;
+            int upper = operands.Length >= 4 ? unchecked((int)operands[3]) : -1;
+            if (operands.Length < 4 || lower < 0 || upper > 255 || lower > upper)
+                throw MalformedIndexed(instIdx, "CheckedConvert", operands.Length,
+                    "a result slot, a value slot, and an interval inside 0..255");
+            string destName = stringPool.Resolve(operands[0]);
+            if (!IsName(destName))
+                throw MalformedIndexed(instIdx, "CheckedConvert", operands.Length,
+                    "a result slot naming storage for the converted byte");
+            ushort destAddr = GetAddressForVariable(destName);
+            (uint low, uint lowIsAddress) = SourceByte(stringPool, operands[1], high: false);
+            (uint high, uint highIsAddress) = SourceByte(stringPool, operands[1], high: true);
+            builder.Add((byte)LlirInstructionKind.CheckedConvert, InstructionFlag.None, 0,
+                new uint[]
+                {
+                    destAddr, low, lowIsAddress, high, highIsAddress,
+                    operands[2], operands[3],
                 });
         }
 
@@ -1341,6 +1377,7 @@ namespace GameVM.Compiler.Backend.Atari2600
             || kind == (byte)MlirInstructionKind.Compare
             || kind == (byte)MlirInstructionKind.IndexedRead
             || kind == (byte)MlirInstructionKind.IndexedWrite
+            || kind == (byte)MlirInstructionKind.CheckedConvert
             || kind == (byte)MlirInstructionKind.Call;
 
         private void ProcessBranch(InstList inputSlab, int instIdx, InstListBuilder builder)
@@ -1533,6 +1570,8 @@ namespace GameVM.Compiler.Backend.Atari2600
                     return InferArithmeticWidth(inputSlab, instIdx, operands, stringPool);
                 case (byte)MlirInstructionKind.IndexedRead:
                     return InferIndexedReadWidth(operands, stringPool);
+                case (byte)MlirInstructionKind.CheckedConvert:
+                    return InferCheckedConvertWidth(operands, stringPool);
                 case (byte)MlirInstructionKind.Multiply:
                 case (byte)MlirInstructionKind.BitwiseAnd:
                 case (byte)MlirInstructionKind.BitwiseOr:
@@ -1554,6 +1593,27 @@ namespace GameVM.Compiler.Backend.Atari2600
             return destName.Length > 0 && RecordWidth(destName, (int)operands[3]);
         }
 
+        // A checked conversion reads the value's whole width: its
+        // source takes two slots so the producing operation
+        // materializes the high byte the check decides on —
+        // checking a one-slot source would read a high byte that
+        // was never stored and pass a value that should fail. The
+        // result is the converted byte, one slot unless it is the
+        // source slot itself, whose width the source rule sets.
+        private bool InferCheckedConvertWidth(ReadOnlySpan<uint> operands, StringPool stringPool)
+        {
+            if (operands.Length < 2)
+                return false;
+            bool changed = false;
+            string valueName = stringPool.Resolve(operands[1]);
+            if (IsName(valueName))
+                changed |= RecordWidth(valueName, 2);
+            string destName = stringPool.Resolve(operands[0]);
+            if (IsName(destName) && destName != valueName)
+                changed |= RecordWidth(destName, 1);
+            return changed;
+        }
+
         private bool InferAssignWidth(ReadOnlySpan<uint> operands, StringPool stringPool)
         {
             if (operands.Length < 2)
@@ -1566,16 +1626,24 @@ namespace GameVM.Compiler.Backend.Atari2600
             string valueStr = stringPool.Resolve(operands[1]);
             if (valueStr.StartsWith(TempPrefix, StringComparison.Ordinal))
             {
-                return RecordWidth(targetName, _variableWidths.TryGetValue(valueStr, out int tempWidth) ? tempWidth : 1);
+                bool changed = RecordWidth(targetName, _variableWidths.TryGetValue(valueStr, out int tempWidth) ? tempWidth : 1);
+                // A two-slot target copies both bytes, so its source
+                // must materialize both: widening only the target
+                // would copy a high byte that was never stored.
+                changed |= RecordWidth(valueStr, WidthOf(targetName));
+                return changed;
             }
             else if (valueStr.Length > 0
                 && !valueStr.StartsWith(InvalidPoolOffsetPrefix, StringComparison.Ordinal)
                 && !IsNumeric(valueStr))
             {
                 // Copy source: the target takes the source's width (1
-                // when nothing recorded one for the source).
+                // when nothing recorded one for the source), and a
+                // two-slot target widens its source the same way.
                 int sourceWidth = _variableWidths.TryGetValue(valueStr, out int recorded) ? recorded : 1;
-                return RecordWidth(targetName, sourceWidth);
+                bool changed = RecordWidth(targetName, sourceWidth);
+                changed |= RecordWidth(valueStr, WidthOf(targetName));
+                return changed;
             }
             else if (TryParseNumeric(valueStr, out uint numeric))
             {

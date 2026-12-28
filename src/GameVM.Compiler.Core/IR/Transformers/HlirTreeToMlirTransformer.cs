@@ -438,7 +438,7 @@ public sealed class HlirTreeToMlirTransformer
     private static bool IsExpressionKind(HlirNodeKind kind) => kind switch
     {
         HlirNodeKind.BinaryOp or HlirNodeKind.UnaryOp or HlirNodeKind.Identifier
-            or HlirNodeKind.IndexedAccess
+            or HlirNodeKind.IndexedAccess or HlirNodeKind.CheckedConvert
             or HlirNodeKind.LiteralInt or HlirNodeKind.LiteralBool or HlirNodeKind.LiteralString => true,
         _ => false,
     };
@@ -573,6 +573,25 @@ public sealed class HlirTreeToMlirTransformer
         Emit(builder, (byte)MlirInstructionKind.IndexedWrite, InstructionFlag.None, ops);
     }
 
+    // A checked conversion's bound is a literal child whose payload
+    // names its text in the pool, signed so an interval may start
+    // below zero.
+    private bool TryParseBound(HlirNode boundNode, out int bound) =>
+        int.TryParse(_pool.Resolve(boundNode.Payload), out bound);
+
+    private static GameVmException MalformedCheckedConvert(int idx, HlirNode node) =>
+        new(
+            ErrorCode.UnhandledInstruction,
+            $"HlirTreeToMlirTransformer found a malformed CheckedConvert at tree " +
+            $"index {idx}: it needs a value child and lower/upper bound literal " +
+            "children, and without the interval the check cannot be known.",
+            ErrorSeverity.Error,
+            new Dictionary<string, object?>
+            {
+                [TreeIndexKey] = idx,
+                [HlirKindKey] = ((HlirNodeKind)node.Kind).ToString(),
+            });
+
     private static GameVmException MalformedIndexedAccess(int idx, HlirNode node) =>
         new(
             ErrorCode.UnhandledInstruction,
@@ -682,6 +701,31 @@ public sealed class HlirTreeToMlirTransformer
                     ReleaseCallResultSlot(offsetSlot);
                     isImmediate = false;
                     return tempOffset;
+                }
+
+            case HlirNodeKind.CheckedConvert:
+                {
+                    // Checking in place needs no extra slot, so a
+                    // loop of checked writes allocates nothing per
+                    // write. The result is the value slot itself,
+                    // whose low byte the check leaves whole when the
+                    // value lies in the interval. No consumer reads
+                    // it when the value lies outside, because the
+                    // program stops there.
+                    var children = tree.Children(idx);
+                    if (children.Length < 3 ||
+                        !TryParseBound(tree[children[1]], out int lower) ||
+                        !TryParseBound(tree[children[2]], out int upper))
+                        throw MalformedCheckedConvert(idx, node);
+                    uint valueSlot = EvaluateExpression(tree, children[0], builder, out _);
+                    Span<uint> ops = stackalloc uint[4];
+                    ops[0] = valueSlot;
+                    ops[1] = valueSlot;
+                    ops[2] = unchecked((uint)lower);
+                    ops[3] = unchecked((uint)upper);
+                    Emit(builder, (byte)MlirInstructionKind.CheckedConvert, InstructionFlag.None, ops);
+                    isImmediate = false;
+                    return valueSlot;
                 }
 
             case HlirNodeKind.BinaryOp:
@@ -1602,6 +1646,7 @@ public sealed class HlirTreeToMlirTransformer
             case HlirNodeKind.UnaryOp:
             case HlirNodeKind.Call:
             case HlirNodeKind.IndexedAccess:
+            case HlirNodeKind.CheckedConvert:
                 {
                     // A value condition (and/or, arithmetic, a call, an
                     // indexed element, or a nested expression): evaluate

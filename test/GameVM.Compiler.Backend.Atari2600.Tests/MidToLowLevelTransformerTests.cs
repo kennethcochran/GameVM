@@ -3366,6 +3366,49 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
+        public void Transform_CheckedConvert_CarriesBothValueBytesAndInterval()
+        {
+            // The check decides on the whole value, so LLIR must
+            // carry both bytes of x and the interval: a lowering
+            // that passed only the low byte would check 44, pass,
+            // and store the truncation of 300 it exists to catch.
+            uint x = _stringPool.Intern("x");
+            uint threeHundred = _stringPool.Intern("300");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { x, threeHundred }),
+                ((byte)MlirInstructionKind.CheckedConvert, new[] { x, x, 0u, 255u }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            int convertIdx = -1;
+            for (int i = 0; i < result.Count; i++)
+            {
+                if (result.GetKind(i) == (byte)LlirInstructionKind.CheckedConvert)
+                    convertIdx = i;
+            }
+            Assert.That(convertIdx, Is.GreaterThanOrEqualTo(0),
+                "the checked conversion reaches LLIR");
+            Assert.That(result.GetOperands(convertIdx).ToArray(),
+                Is.EqualTo(new uint[] { 0x80, 0x80, 1, 0x81, 1, 0, 255 }),
+                "destination, low byte address, high byte address, interval 0..255");
+        }
+
+        [Test]
+        public void Transform_CheckedConvertIntervalOutsideByte_Throws()
+        {
+            // This backend's conversion result is one byte. An
+            // interval reaching past 255 has no lowering here and
+            // must fail loudly instead of checking a narrower
+            // interval than the IR states.
+            uint x = _stringPool.Intern("x");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.CheckedConvert, new[] { x, x, 0u, 300u }));
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+        }
+
+        [Test]
         public void Transform_IndexedAccessWithoutReservation_Throws()
         {
             uint a = _stringPool.Intern("a");

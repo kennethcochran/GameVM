@@ -18,6 +18,24 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             return (frontend, result.Hlir.Count);
         }
 
+        private static (PascalFrontend Frontend, HlirTree Tree) ParseTree(string source)
+        {
+            var frontend = new PascalFrontend();
+            var result = frontend.ParseToHlir(source);
+            return (frontend, result.Hlir);
+        }
+
+        private static int CountOfKind(HlirTree tree, HlirNodeKind kind)
+        {
+            int count = 0;
+            for (int i = 0; i < tree.Count; i++)
+            {
+                if ((HlirNodeKind)tree[i].Kind == kind)
+                    count++;
+            }
+            return count;
+        }
+
         private static List<HlirNode> NodesOfKind(PascalFrontend frontend, string source, HlirNodeKind kind)
         {
             var result = frontend.ParseToHlir(source);
@@ -246,15 +264,16 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         [TestCase("x: Integer;", "a[2] := x;")]
         [TestCase("x: Word;", "a[2] := x;")]
         [TestCase("x: Integer;", "a[2] := x + 0;")]
-        public void WideVariableElementAssignment_FailsLoudly(
+        public void WideVariableElementAssignment_CompilesWithCheckedConversion(
             string declaration, string assignment)
         {
             // x := 300 is a legal Integer value, but the element
-            // reserves one byte: storing x would silently keep only
-            // its low byte (44). A source whose declared type is
-            // wider than one byte is rejected at lowering, exactly
-            // as a too-wide constant is.
-            var (frontend, count) = Parse($@"
+            // reserves one byte: storing x unchecked would silently
+            // keep only its low byte (44). A source whose declared
+            // type is wider than one byte compiles through a
+            // checked conversion instead of being rejected for a
+            // value it may never hold.
+            var (frontend, tree) = ParseTree($@"
                 program Test;
                 var a: array[1..10] of Integer;
                 var {declaration}
@@ -265,8 +284,10 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
@@ -283,7 +304,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             // operands are: the operands' width does not reach the
             // element, so rejecting the write would refuse a value
             // that cannot truncate.
-            var (frontend, count) = Parse($@"
+            var (frontend, tree) = ParseTree($@"
                 program Test;
                 var flags: array[0..1] of Boolean;
                 var x: Integer;
@@ -296,20 +317,22 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Not.Zero);
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.Zero,
+                    "a provably byte-fitting value needs no runtime check");
                 Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
         [TestCase("a[2] := (x = 0) + y;")]
         [TestCase("a[2] := y + (x = 0);")]
-        public void ComparisonPlusWideElementAssignment_FailsLoudly(string assignment)
+        public void ComparisonPlusWideElementAssignment_CompilesWithCheckedConversion(string assignment)
         {
             // The comparison contributes only 0 or 1, but the sum
             // still carries y whole: y := 400 makes the result 400
             // or 401, and the one-byte element would silently keep
             // only its low byte.
-            var (frontend, count) = Parse($@"
+            var (frontend, tree) = ParseTree($@"
                 program Test;
                 var a: array[1..10] of Integer;
                 var x: Integer;
@@ -322,20 +345,22 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
         [Test]
-        public void NotComparisonElementAssignment_FailsLoudly()
+        public void NotComparisonElementAssignment_CompilesWithCheckedConversion()
         {
             // `not (x = 0)` complements in value position (BitwiseNot,
             // a 16-bit complement), so the result can leave 0..255
             // even though the comparison inside is 0 or 1; storing it
             // in a one-byte element would silently keep only its low
             // byte.
-            var (frontend, count) = Parse(@"
+            var (frontend, tree) = ParseTree(@"
                 program Test;
                 var a: array[0..0] of Byte;
                 var x: Integer;
@@ -346,8 +371,10 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
@@ -358,14 +385,14 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         [TestCase("a[0] := a[1] + 1;")]
         [TestCase("a[0] := -b;")]
         [TestCase("a[0] := (b*b*b*b*b*b*b*b) or 0;")]
-        public void ArithmeticResultElementAssignment_FailsLoudly(string assignment)
+        public void ArithmeticResultElementAssignment_CompilesWithCheckedConversion(string assignment)
         {
             // Each operand fits one byte, but the computed result
             // need not: 200 + 100 is 300, and the one-byte element
             // would silently keep only its low byte (44). A result
-            // whose range can leave 0..255 is rejected exactly as a
-            // known-wide source is.
-            var (frontend, count) = Parse($@"
+            // whose range can leave 0..255 stores through a checked
+            // conversion exactly as a known-wide source does.
+            var (frontend, tree) = ParseTree($@"
                 program Test;
                 var a: array[0..2] of Byte;
                 var b: Byte;
@@ -378,8 +405,10 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
@@ -399,7 +428,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             // and the 16-bit complement of a value in the top byte
             // of the value space cannot truncate, so rejecting
             // them would refuse writes that are safe.
-            var (frontend, count) = Parse($@"
+            var (frontend, tree) = ParseTree($@"
                 program Test;
                 var a: array[0..2] of Byte;
                 var b: Byte;
@@ -412,15 +441,17 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Not.Zero);
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.Zero,
+                    "a provably byte-fitting value needs no runtime check");
                 Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
         [Test]
-        public void WideParameterElementAssignment_FailsLoudly()
+        public void WideParameterElementAssignment_CompilesWithCheckedConversion()
         {
-            var (frontend, count) = Parse(@"
+            var (frontend, tree) = ParseTree(@"
                 program Test;
                 var a: array[1..10] of Integer;
                 procedure Store(x: Integer);
@@ -433,20 +464,22 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
         [Test]
-        public void WideFunctionResultElementAssignment_FailsLoudly()
+        public void WideFunctionResultElementAssignment_CompilesWithCheckedConversion()
         {
             // A call result carries its declared result type's
             // width: F returns 300 through an Integer result, so
             // storing it in a one-byte element would silently keep
             // only its low byte (44) — the call's arguments do not
             // set that width, the declaration does.
-            var (frontend, count) = Parse(@"
+            var (frontend, tree) = ParseTree(@"
                 program Test;
                 var a: array[0..0] of Byte;
                 function F(n: Integer): Integer;
@@ -459,8 +492,10 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
@@ -470,7 +505,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             // A Byte-declared result stores whole: checking the
             // declared result width must not refuse a write that
             // cannot truncate.
-            var (frontend, count) = Parse(@"
+            var (frontend, tree) = ParseTree(@"
                 program Test;
                 var a: array[0..0] of Byte;
                 function F(n: Integer): Byte;
@@ -483,20 +518,22 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Not.Zero);
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.Zero,
+                    "a provably byte-fitting value needs no runtime check");
                 Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
         [Test]
-        public void BareWideFunctionNameElementAssignment_FailsLoudly()
+        public void BareWideFunctionNameElementAssignment_CompilesWithCheckedConversion()
         {
             // Inside its own body a function's bare name reads its
             // result slot, which is as wide as the declared result
             // type: `a[0] := F` with F declared Integer truncates
             // exactly as a call result does. (Bare in the enclosing
             // body is already an undefined-variable error.)
-            var (frontend, count) = Parse(@"
+            var (frontend, tree) = ParseTree(@"
                 program Test;
                 var a: array[0..0] of Byte;
                 function F: Integer;
@@ -510,18 +547,20 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
         [Test]
-        public void WideAliasFunctionResultElementAssignment_FailsLoudly()
+        public void WideAliasFunctionResultElementAssignment_CompilesWithCheckedConversion()
         {
             // The declared result type resolves through type
             // aliases, as a variable's declared type does: a result
             // declared through an Integer alias is Integer-wide.
-            var (frontend, count) = Parse(@"
+            var (frontend, tree) = ParseTree(@"
                 program Test;
                 type Num = Integer;
                 var a: array[0..0] of Byte;
@@ -535,21 +574,23 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
         [TestCase("type Num = Integer;", "x: Num;")]
         [TestCase("type Num = Integer; type Count = Num;", "x: Count;")]
-        public void WideAliasVariableElementAssignment_FailsLoudly(
+        public void WideAliasVariableElementAssignment_CompilesWithCheckedConversion(
             string typeDeclarations, string declaration)
         {
             // An alias carries its underlying type's width: x := 300
             // is legal through Num exactly as through Integer, so
             // storing x in a one-byte element would silently keep
             // only its low byte unless the alias resolves first.
-            var (frontend, count) = Parse($@"
+            var (frontend, tree) = ParseTree($@"
                 program Test;
                 {typeDeclarations}
                 var a: array[1..10] of Integer;
@@ -561,18 +602,20 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
         [Test]
-        public void WideAliasParameterElementAssignment_FailsLoudly()
+        public void WideAliasParameterElementAssignment_CompilesWithCheckedConversion()
         {
             // A parameter declared through an alias carries the
             // underlying width into the body, exactly as a variable
             // declared through the same alias does.
-            var (frontend, count) = Parse(@"
+            var (frontend, tree) = ParseTree(@"
                 program Test;
                 type Num = Integer;
                 var a: array[1..10] of Integer;
@@ -586,8 +629,10 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Zero);
-                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a may-fit value stores through one checked conversion, never a truncated low byte");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
@@ -596,7 +641,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         {
             // Resolving the alias must not refuse a write that
             // cannot truncate: a Byte alias stores whole.
-            var (frontend, count) = Parse(@"
+            var (frontend, tree) = ParseTree(@"
                 program Test;
                 type Small = Byte;
                 var a: array[1..10] of Integer;
@@ -607,21 +652,24 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Not.Zero);
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.Zero,
+                    "a provably byte-fitting value needs no runtime check");
                 Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
-        [TestCase("type Wide = 0..300;", false)]
-        [TestCase("type Small = 0..255;", true)]
+        [TestCase("type Wide = 0..300;", 1)]
+        [TestCase("type Small = 0..255;", 0)]
         public void SubrangeAliasVariableElementAssignment_RespectsDeclaredWidth(
-            string typeDeclaration, bool accepted)
+            string typeDeclaration, int expectedChecks)
         {
-            // A subrange alias carries its bounds' width: 0..300
-            // can hold a value the one-byte element would truncate,
-            // and 0..255 cannot.
-            string declaration = accepted ? "x: Small;" : "x: Wide;";
-            var (frontend, count) = Parse($@"
+            // A subrange alias carries its bounds: 0..300 can hold
+            // a value the one-byte element would truncate, so its
+            // write is checked at runtime. 0..255 cannot leave the
+            // interval, so proof eliminates the check. Both compile.
+            string declaration = expectedChecks == 0 ? "x: Small;" : "x: Wide;";
+            var (frontend, tree) = ParseTree($@"
                 program Test;
                 {typeDeclaration}
                 var a: array[1..10] of Integer;
@@ -632,11 +680,10 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, accepted ? Is.Not.Zero : Is.Zero);
-                if (accepted)
-                    Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
-                else
-                    Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert),
+                    Is.EqualTo(expectedChecks));
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
 
@@ -649,7 +696,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             // A source whose declared type cannot leave one byte
             // stores whole: rejecting it would refuse a write that
             // cannot truncate.
-            var (frontend, count) = Parse($@"
+            var (frontend, tree) = ParseTree($@"
                 program Test;
                 var a: array[1..10] of Integer;
                 var {declaration}
@@ -659,7 +706,9 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Not.Zero);
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.Zero,
+                    "a provably byte-fitting value needs no runtime check");
                 Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
@@ -670,7 +719,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             // The innermost declaration decides the source width: a
             // Byte local named like a wide global cannot truncate,
             // and the global's width must not refuse its write.
-            var (frontend, count) = Parse(@"
+            var (frontend, tree) = ParseTree(@"
                 program Test;
                 var a: array[1..10] of Integer;
                 var x: Integer;
@@ -685,7 +734,9 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Not.Zero);
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.Zero,
+                    "a provably byte-fitting value needs no runtime check");
                 Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
@@ -696,7 +747,7 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         {
             // A unary minus is not by itself too wide: the constant
             // value it produces fits one byte in both spellings.
-            var (frontend, count) = Parse($@"
+            var (frontend, tree) = ParseTree($@"
                 program Test;
                 var a: array[1..10] of Integer;
                 begin
@@ -705,7 +756,9 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(count, Is.Not.Zero);
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.Zero,
+                    "a provably byte-fitting value needs no runtime check");
                 Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }

@@ -131,6 +131,37 @@ public class Atari2600CodeGeneratorTests
     }
 
     [Test]
+    public void GenerateFromSlab_WithCheckedConvert_BranchesToHaltOnHighByte()
+    {
+        // Byte pin guarding the silent miscompile the checked
+        // conversion exists to catch: a value above 255 (or below
+        // zero) has a nonzero high byte, and the check must branch
+        // to the halt loop before any store, never fall through to
+        // storing the truncated low byte (300 storing 44).
+        var builder = new InstListBuilder();
+        builder.Add((byte)LlirInstructionKind.CheckedConvert, InstructionFlag.None, 0,
+            new uint[] { 0x80, 0x80, 1, 0x81, 1, 0, 255 });
+        var slab = builder.Build();
+
+        var rom = _codeGenerator.GenerateFromSlab(slab, new StringPool(), new CodeGenOptions());
+
+        int doneAddr = 0xF000 + PrologueSize + 14;
+        var expected = new byte[]
+        {
+            0xA5, 0x81,     // LDA $81 (high byte)
+            0xD0, 7,        // BNE fail
+            0xA5, 0x80,     // LDA $80 (low byte)
+            0x85, 0x80,     // STA $80 (destination)
+            0x4C, (byte)(doneAddr & 0xFF), (byte)(doneAddr >> 8), // JMP done
+            0x4C, (byte)(doneAddr & 0xFF), (byte)(doneAddr >> 8), // fail: JMP halt-loop
+        };
+        for (int i = 0; i < expected.Length; i++)
+            Assert.That(rom[PrologueSize + i], Is.EqualTo(expected[i]), $"CheckedConvert byte {i}");
+        // The halt loop itself sits at the done address.
+        Assert.That(rom[PrologueSize + 14], Is.EqualTo(0x4C), "halt loop JMP follows");
+    }
+
+    [Test]
     public void GenerateFromSlab_EmitsResetPrologue()
     {
         // Every ROM starts with the reset prologue at $F000:
