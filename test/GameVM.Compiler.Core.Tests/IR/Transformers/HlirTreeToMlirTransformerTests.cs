@@ -1827,17 +1827,31 @@ public class HlirTreeToMlirTransformerTests
                 "the element value must be compared against zero");
             Assert.That(FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
                 "a negated indexed condition flips branch polarity, never complements the element");
-            if (cmpIdx >= 0 && branchOnZero && cmpIdx + 2 < mlir.Count)
-                Assert.That(KindSlice(mlir, cmpIdx, 3), Is.EqualTo(new byte[]
+            // The branch-shape assertions must run unconditionally: a
+            // stream truncated at the Compare has no branch at all,
+            // and bounds guards around the assertions would let that
+            // pass unchecked. Require the instructions to exist, then
+            // compare the slice (empty when truncated, so it fails
+            // against the expected kinds instead of being skipped).
+            int branchKindCount = branchOnZero ? 3 : 2;
+            Assert.That(cmpIdx + branchKindCount, Is.LessThanOrEqualTo(mlir.Count),
+                "the branch instructions must follow the Compare, not be missing");
+            byte[] branchKinds = cmpIdx >= 0 && cmpIdx + branchKindCount <= mlir.Count
+                ? KindSlice(mlir, cmpIdx, branchKindCount)
+                : Array.Empty<byte>();
+            if (branchOnZero)
+                Assert.That(branchKinds, Is.EqualTo(new byte[]
                 {
                     (byte)MlirInstructionKind.Compare,
                     (byte)MlirInstructionKind.BranchOnEqual,
                     (byte)MlirInstructionKind.Branch,
                 }), "direct indexed condition branches exactly when the element is zero (BEQ)");
-            if (cmpIdx >= 0 && !branchOnZero && cmpIdx + 1 < mlir.Count)
-                Assert.That(mlir.GetKind(cmpIdx + 1),
-                    Is.EqualTo((byte)MlirInstructionKind.Branch),
-                    "negated indexed condition branches exactly when the element is nonzero (BNE, no marker)");
+            else
+                Assert.That(branchKinds, Is.EqualTo(new byte[]
+                {
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.Branch,
+                }), "negated indexed condition branches exactly when the element is nonzero (BNE, no marker)");
         }
     }
 
