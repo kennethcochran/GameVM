@@ -790,16 +790,8 @@ public sealed class HlirTreeToMlirTransformer
         // slot before the right operand evaluates, the way call
         // arguments are captured. Every other left shape already
         // materializes into a temp or capture of its own.
-        bool captured = (HlirNodeKind)tree[leftIdx].Kind == HlirNodeKind.Identifier
-            && ContainsCall(tree, rightIdx);
-        if (captured)
-        {
-            uint captureSlot = _pool.Intern(
-                $"__operand_capture_{CurrentBodyName()}_{_operandCaptureDepth}");
-            _operandCaptureDepth++;
-            Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, captureSlot, leftSlot);
-            leftSlot = captureSlot;
-        }
+        bool captured = TryCaptureLeftIdentifier(
+            tree, leftIdx, rightIdx, leftSlot, builder, out leftSlot);
         try
         {
             uint rightSlot = EvaluateExpression(tree, rightIdx, builder, out _);
@@ -847,6 +839,28 @@ public sealed class HlirTreeToMlirTransformer
             if (captured)
                 _operandCaptureDepth--;
         }
+    }
+
+    // Captures a bare-identifier left operand's value into its own
+    // body-scoped slot when evaluating the right operand can call a
+    // function that writes that identifier; the caller releases the
+    // capture by decrementing _operandCaptureDepth once the
+    // consuming operation has been emitted, so a nested capture
+    // cannot overwrite a live one. Every other left shape already
+    // materializes into a temp or capture of its own.
+    private bool TryCaptureLeftIdentifier(
+        HlirTree tree, int leftIdx, int rightIdx, uint leftSlot,
+        InstListBuilder builder, out uint capturedSlot)
+    {
+        capturedSlot = leftSlot;
+        if ((HlirNodeKind)tree[leftIdx].Kind != HlirNodeKind.Identifier
+            || !ContainsCall(tree, rightIdx))
+            return false;
+        capturedSlot = _pool.Intern(
+            $"__operand_capture_{CurrentBodyName()}_{_operandCaptureDepth}");
+        _operandCaptureDepth++;
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, capturedSlot, leftSlot);
+        return true;
     }
 
     // Whether evaluating the subtree can call a function, and so
@@ -1651,8 +1665,32 @@ public sealed class HlirTreeToMlirTransformer
             return;
 
         char op = (char)tree[condIdx].Payload;
-        uint leftOperand = EvaluateExpression(tree, ChildIndex(tree, condIdx, 0), builder, out _);
-        uint rightOperand = EvaluateExpression(tree, ChildIndex(tree, condIdx, 1), builder, out _);
+        int leftIdx = ChildIndex(tree, condIdx, 0);
+        int rightIdx = ChildIndex(tree, condIdx, 1);
+        uint leftOperand = EvaluateExpression(tree, leftIdx, builder, out _);
+        // A bare identifier on the left is only a slot reference:
+        // capture its value before the right operand evaluates, or
+        // a call there that writes the identifier would change
+        // what the compare reads (see EvaluateBinaryOp).
+        bool captured = TryCaptureLeftIdentifier(
+            tree, leftIdx, rightIdx, leftOperand, builder, out leftOperand);
+        try
+        {
+            EmitComparisonBranchAfterLeft(
+                tree, rightIdx, builder, labelOffset, branchWhenTrue, op, leftOperand);
+        }
+        finally
+        {
+            if (captured)
+                _operandCaptureDepth--;
+        }
+    }
+
+    private void EmitComparisonBranchAfterLeft(
+        HlirTree tree, int rightIdx, InstListBuilder builder,
+        uint labelOffset, bool branchWhenTrue, char op, uint leftOperand)
+    {
+        uint rightOperand = EvaluateExpression(tree, rightIdx, builder, out _);
         uint leftSlot = leftOperand;
         uint rightSlot = rightOperand;
         if (op is '<' or '>' or 'L' or 'G')

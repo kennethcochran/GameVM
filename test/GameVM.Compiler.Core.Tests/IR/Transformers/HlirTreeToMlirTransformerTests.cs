@@ -1961,6 +1961,69 @@ public class HlirTreeToMlirTransformerTests
     }
 
     [Test]
+    public void ComparisonConditionCapturesLeftIdentifierBeforeRightCall()
+    {
+        // A root comparison in a condition must compare the value
+        // its left identifier held when it was evaluated, even when
+        // evaluating the right operand calls a function that writes
+        // that identifier — directly (`i = Bump(0)`) or through an
+        // indexed read (`i = a[Bump(0)]`). The identifier used to
+        // reach the compare as its slot, read only after Bump ran,
+        // so the branch tested Bump's later value: a silent
+        // miscompile. The left value is captured into its own slot
+        // before the right operand evaluates, and the compare reads
+        // the capture.
+        string program =
+            "program Test;\n" +
+            "var a: array[0..3] of Byte;\n" +
+            "var i, x: Integer;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  i := 3;\n  Bump := 0\nend;\n" +
+            "begin\n  i := 1;\n  a[0] := 1;\n" +
+            "  if i = a[Bump(0)] then x := 1;\n" +
+            "  i := 1;\n  if i = Bump(0) then x := 2;\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        var captures = new System.Collections.Generic.List<(int Index, string Slot)>();
+        var calls = new System.Collections.Generic.List<int>();
+        var compares = new System.Collections.Generic.List<(int Index, string Left)>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            byte kind = mlir.GetKind(i);
+            var ops = mlir.GetOperands(i);
+            if (kind == (byte)MlirInstructionKind.Assign &&
+                pool.Resolve(ops[0]).StartsWith("__operand_capture_", System.StringComparison.Ordinal) &&
+                pool.Resolve(ops[1]) == "i")
+                captures.Add((i, pool.Resolve(ops[0])));
+            else if (kind == (byte)MlirInstructionKind.Call)
+                calls.Add(i);
+            else if (kind == (byte)MlirInstructionKind.Compare)
+                compares.Add((i, pool.Resolve(ops[0])));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(2),
+                "each condition captures its left identifier's value");
+            Assert.That(calls, Has.Count.EqualTo(2),
+                "each condition evaluates the right operand's call");
+            Assert.That(compares, Has.Count.EqualTo(2),
+                "each condition compares once");
+            if (captures.Count == 2 && calls.Count == 2 && compares.Count == 2)
+            {
+                for (int condition = 0; condition < 2; condition++)
+                {
+                    Assert.That(calls[condition], Is.GreaterThan(captures[condition].Index),
+                        "the capture precedes the right operand's call, which writes i");
+                    Assert.That(compares[condition].Index, Is.GreaterThan(calls[condition]),
+                        "the compare follows the right operand's call");
+                    Assert.That(compares[condition].Left, Is.EqualTo(captures[condition].Slot),
+                        "the compare reads the captured left value, not i");
+                }
+            }
+        }
+    }
+
+    [Test]
     public void SequentialCallsReuseArgumentCaptureSlots()
     {
         // A capture slot is consumed by the parameter assignment
