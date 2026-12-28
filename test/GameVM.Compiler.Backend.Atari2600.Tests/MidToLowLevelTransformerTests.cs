@@ -3386,14 +3386,17 @@ public class MidToLowLevelTransformerTests
 
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
-            Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Store),
-                "the accumulator result stores directly, not via a temp slot load");
-            Assert.That(result.GetOperands(0).ToArray(), Is.EqualTo(new uint[] { 0x80 }));
-            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Load));
-            Assert.That(result.GetOperands(1).ToArray(), Is.EqualTo(new uint[] { 0 }),
-                "the high byte zero-extends");
-            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
-            Assert.That(result.GetOperands(2).ToArray(), Is.EqualTo(new uint[] { 0x81 }));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Store),
+                    "the accumulator result stores directly, not via a temp slot load");
+                Assert.That(result.GetOperands(0).ToArray(), Is.EqualTo(new uint[] { 0x80 }));
+                Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(1).ToArray(), Is.EqualTo(new uint[] { 0 }),
+                    "the high byte zero-extends");
+                Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(2).ToArray(), Is.EqualTo(new uint[] { 0x81 }));
+            }
         }
 
         [Test]
@@ -3415,17 +3418,20 @@ public class MidToLowLevelTransformerTests
             var result = _transformer.TransformSlab(mlir, _stringPool);
 
             // Assign(b, 5) folds to one Assign; the copy follows.
-            Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Load));
-            Assert.That(result.GetOperands(1).ToArray(), Is.EqualTo(new uint[] { 0x80, 0 }),
-                "load b's low byte");
-            Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
-            Assert.That(result.GetOperands(2).ToArray(), Is.EqualTo(new uint[] { 0x81 }),
-                "store into x's low byte (x allocates two slots after b)");
-            Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Load));
-            Assert.That(result.GetOperands(3).ToArray(), Is.EqualTo(new uint[] { 0 }),
-                "the high byte zero-extends, never loads b's unwritten second slot");
-            Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Store));
-            Assert.That(result.GetOperands(4).ToArray(), Is.EqualTo(new uint[] { 0x82 }));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(1).ToArray(), Is.EqualTo(new uint[] { 0x80, 0 }),
+                    "load b's low byte");
+                Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(2).ToArray(), Is.EqualTo(new uint[] { 0x81 }),
+                    "store into x's low byte (x allocates two slots after b)");
+                Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(3).ToArray(), Is.EqualTo(new uint[] { 0 }),
+                    "the high byte zero-extends, never loads b's unwritten second slot");
+                Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(4).ToArray(), Is.EqualTo(new uint[] { 0x82 }));
+            }
         }
 
         [Test]
@@ -3449,11 +3455,14 @@ public class MidToLowLevelTransformerTests
                 if (result.GetKind(i) == (byte)LlirInstructionKind.CheckedConvert)
                     convertIdx = i;
             }
-            Assert.That(convertIdx, Is.GreaterThanOrEqualTo(0),
-                "the checked conversion reaches LLIR");
-            Assert.That(result.GetOperands(convertIdx).ToArray(),
-                Is.EqualTo(new uint[] { 0x80, 0x80, 1, 0x81, 1, 0, 255 }),
-                "destination, low byte address, high byte address, interval 0..255");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(convertIdx, Is.GreaterThanOrEqualTo(0),
+                    "the checked conversion reaches LLIR");
+                Assert.That(result.GetOperands(convertIdx).ToArray(),
+                    Is.EqualTo(new uint[] { 0x80, 0x80, 1, 0x81, 1, 0, 255 }),
+                    "destination, low byte address, high byte address, interval 0..255");
+            }
         }
 
         [Test]
