@@ -732,62 +732,65 @@ public sealed class HlirTreeToMlirTransformer
                 return EvaluateBinaryOp(tree, idx, (char)node.Payload, builder, out isImmediate);
 
             case HlirNodeKind.UnaryOp:
-                {
-                    // Unary minus: -x == 0 - x. Reuses the existing Sub lowering so
-                    // the operand flows through the normal Load/Sub path.
-                    // `not` x complements the operand: BitwiseNot over the
-                    // operand slot, the same temp sequence as the other
-                    // compute ops. Any other unary op is unsupported: fail
-                    // loudly rather than silently evaluating to 0.
-                    var children = tree.Children(idx);
-                    if (children.Length < 1 || ((char)node.Payload != '-' && (char)node.Payload != '!'))
-                    {
-                        throw new GameVmException(
-                            ErrorCode.UnhandledInstruction,
-                            $"HlirTreeToMlirTransformer has no MLIR lowering for unary operator " +
-                            $"'{(char)node.Payload}' at tree index {idx}; only unary minus and `not` are supported.",
-                            ErrorSeverity.Error,
-                            new Dictionary<string, object?>
-                            {
-                                [TreeIndexKey] = idx,
-                                [HlirKindKey] = nameof(HlirNodeKind.UnaryOp),
-                                ["Operator"] = ((char)node.Payload).ToString(),
-                            });
-                    }
-
-                    uint operandSlot = EvaluateExpression(tree, children[0], builder, out _);
-
-                    string temp = NewTemp();
-                    uint tempOffset = _pool.Intern(temp);
-                    if ((char)node.Payload == '!')
-                    {
-                        Emit(builder, (byte)MlirInstructionKind.BitwiseNot, InstructionFlag.None, operandSlot);
-                    }
-                    else
-                    {
-                        // The Subtract carries WideResult: negation is a 16-bit
-                        // operation, so its result temp is two slots wide
-                        // regardless of the operand's width (matching the
-                        // constant fold, where -5 is 65531). Without the
-                        // flag the width inference would see Subtract(0, y)
-                        // with two narrow operands and lower a single-byte
-                        // Subtract, producing 251 for y = 5. A source-written
-                        // binary Subtract never carries the flag.
-                        uint zeroSlot = _pool.Intern("0");
-                        Emit(builder, (byte)MlirInstructionKind.Subtract, InstructionFlag.WideResult, zeroSlot, operandSlot);
-                    }
-                    Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
-                    ReleaseCallResultSlot(operandSlot);
-
-                    isImmediate = false;
-                    return tempOffset;
-                }
+                return EvaluateUnaryOp(tree, idx, (char)node.Payload, builder, out isImmediate);
 
             default:
                 isImmediate = true;
                 return 0;
         }
     }
+
+    // A unary operator in value position: `not` complements the
+    // operand (BitwiseNot over the operand slot, the same temp
+    // sequence as the other compute ops), and unary minus reuses
+    // the existing Sub lowering as 0 - x, so the operand flows
+    // through the normal Load/Sub path. Any other unary op is
+    // unsupported: fail loudly rather than silently evaluating to 0.
+    private uint EvaluateUnaryOp(HlirTree tree, int idx, char op, InstListBuilder builder, out bool isImmediate)
+    {
+        var children = tree.Children(idx);
+        if (children.Length < 1 || (op != '-' && op != '!'))
+        {
+            throw new GameVmException(
+                ErrorCode.UnhandledInstruction,
+                $"HlirTreeToMlirTransformer has no MLIR lowering for unary operator " +
+                $"'{op}' at tree index {idx}; only unary minus and `not` are supported.",
+                ErrorSeverity.Error,
+                new Dictionary<string, object?>
+                {
+                    [TreeIndexKey] = idx,
+                    [HlirKindKey] = nameof(HlirNodeKind.UnaryOp),
+                    ["Operator"] = op.ToString(),
+                });
+        }
+
+        uint operandSlot = EvaluateExpression(tree, children[0], builder, out _);
+
+        uint tempOffset = _pool.Intern(NewTemp());
+        if (op == '!')
+        {
+            Emit(builder, (byte)MlirInstructionKind.BitwiseNot, InstructionFlag.None, operandSlot);
+        }
+        else
+        {
+            // The Subtract carries WideResult: negation is a 16-bit
+            // operation, so its result temp is two slots wide
+            // regardless of the operand's width (matching the
+            // constant fold, where -5 is 65531). Without the
+            // flag the width inference would see Subtract(0, y)
+            // with two narrow operands and lower a single-byte
+            // Subtract, producing 251 for y = 5. A source-written
+            // binary Subtract never carries the flag.
+            uint zeroSlot = _pool.Intern("0");
+            Emit(builder, (byte)MlirInstructionKind.Subtract, InstructionFlag.WideResult, zeroSlot, operandSlot);
+        }
+        Emit(builder, (byte)MlirInstructionKind.Assign, InstructionFlag.None, tempOffset, 0);
+        ReleaseCallResultSlot(operandSlot);
+
+        isImmediate = false;
+        return tempOffset;
+    }
+
     // A binary operator in value position: arithmetic lowers through
     // its MLIR kind into a fresh temp, a comparison materializes its
     // 0/1 result, and div/mod or any other operator fails loudly
