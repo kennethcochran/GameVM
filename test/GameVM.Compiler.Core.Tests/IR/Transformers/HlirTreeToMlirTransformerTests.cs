@@ -3288,12 +3288,31 @@ public class HlirTreeToMlirTransformerTests
         bool computesFromIndex = false;
         int readIdx = -1;
         uint readResult = 0;
+        bool readOffsetFromIndex = false;
+        // Slots holding a value computed arithmetically from i: an
+        // arithmetic instruction taking i (or an already-derived
+        // slot) as an operand, whose result the following
+        // Assign(slot, 0) declaration names. The read's offset
+        // operand must be one of these slots — computing an offset
+        // from i and then reading at a literal offset would
+        // otherwise pass every assertion while loading the wrong
+        // element.
+        var offsetSlots = new HashSet<uint>();
         for (int i = 0; i < result.Count; i++)
         {
             var ops = result.GetOperands(i);
             if (!nonArithmeticKinds.Contains(result.GetKind(i)) &&
                 ops.ToArray().Any(op => pool.Resolve(op) == "i"))
                 computesFromIndex = true;
+            if (!nonArithmeticKinds.Contains(result.GetKind(i)) &&
+                ops.ToArray().Any(op => pool.Resolve(op) == "i" || offsetSlots.Contains(op)) &&
+                i + 1 < result.Count &&
+                result.GetKind(i + 1) == (byte)MlirInstructionKind.Assign)
+            {
+                var declaration = result.GetOperands(i + 1);
+                if (declaration.Length > 1 && declaration[1] == 0)
+                    offsetSlots.Add(declaration[0]);
+            }
             // IndexedRead operands are [result, base, offset, size]:
             // the read must load from a itself, not merely compute
             // an offset and hand that offset on as the element.
@@ -3302,6 +3321,7 @@ public class HlirTreeToMlirTransformerTests
             {
                 readIdx = i;
                 readResult = ops[0];
+                readOffsetFromIndex = offsetSlots.Contains(ops[2]);
             }
         }
         // The loaded element must reach x: an Assign after the read
@@ -3325,6 +3345,8 @@ public class HlirTreeToMlirTransformerTests
                 "the element address must be computed arithmetically from the index i (base + (index - lower bound) * element size)");
             Assert.That(readIdx, Is.GreaterThanOrEqualTo(0),
                 "a[i] must emit an IndexedRead from base a");
+            Assert.That(readOffsetFromIndex, Is.True,
+                "the IndexedRead offset operand must be the slot the offset computation from i produced, not a literal or unrelated slot");
             Assert.That(assignsLoadedElement, Is.True,
                 "x must be assigned the IndexedRead result, not the offset or the array base a");
         }
