@@ -871,21 +871,222 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// those — stores whole and is accepted, as is an element
         /// read, whose value is already one byte, and a comparison
         /// result, which is 0 or 1 however wide its operands are.
-        /// A type this pass cannot resolve (a call result) is not
-        /// known-wide and is left to the checks that own it;
-        /// wider-than-byte element storage needs its own slice.</summary>
+        /// Byte-fitting operands do not make a byte-fitting result:
+        /// a computed value whose provable range can leave 0..255
+        /// (<c>a[0] := a[1] + a[2]</c> with 200 and 100 stored)
+        /// fails the same way, while a result that provably stays
+        /// inside — a halved element, a remainder, a masked byte —
+        /// stores whole. A type this pass cannot resolve (a call
+        /// result) is not known-wide and is left to the checks that
+        /// own it; wider-than-byte element storage needs its own
+        /// slice.</summary>
         private void RejectTooWideElementSource(AstTree astTree, int targetIdx, int valueIdx)
         {
             if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.IndexedAccess)
                 return;
-            if (!ContainsKnownWideSource(astTree, valueIdx))
-                return;
-            throw new GameVmException(
-                ErrorCode.UnhandledInstruction,
-                "A value of a type wider than one byte cannot be stored in a " +
-                "one-byte array element; wider-than-byte element storage is " +
-                "not supported yet, and storing the low byte would silently " +
-                "change the value.");
+            if (ContainsKnownWideSource(astTree, valueIdx))
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    "A value of a type wider than one byte cannot be stored in a " +
+                    "one-byte array element; wider-than-byte element storage is " +
+                    "not supported yet, and storing the low byte would silently " +
+                    "change the value.");
+            }
+            if (IsComputed(astTree, valueIdx) &&
+                TryProvableRange(astTree, valueIdx, out long lower, out long upper) &&
+                (lower < 0 || upper > 255))
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    "A computed value that can leave 0..255 cannot be stored in a " +
+                    "one-byte array element; wider-than-byte element storage is " +
+                    "not supported yet, and storing the low byte would silently " +
+                    "change the value.");
+            }
+        }
+
+        private static bool IsComputed(AstTree astTree, int exprIdx)
+        {
+            PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(exprIdx);
+            return kind == PascalAstNodeKind.UnaryOp ||
+                   (kind == PascalAstNodeKind.BinaryOp &&
+                    !IsComparison(astTree, exprIdx));
+        }
+
+        /// <summary>The range an expression's value provably stays
+        /// inside, from declared types, element reads, comparison
+        /// results, and constants. False when any part is unknown
+        /// (a call result, an unresolvable name): an unknown range
+        /// proves nothing either way.</summary>
+        private bool TryProvableRange(
+            AstTree astTree, int exprIdx, out long lower, out long upper)
+        {
+            lower = 0;
+            upper = 0;
+            if (TryEvaluateConstant(astTree, exprIdx, out long constant))
+            {
+                lower = constant;
+                upper = constant;
+                return true;
+            }
+            PascalAstNodeKind kind = (PascalAstNodeKind)astTree.GetKind(exprIdx);
+            if (kind == PascalAstNodeKind.IndexedAccess)
+            {
+                upper = 255;
+                return true;
+            }
+            if (IsComparison(astTree, exprIdx))
+            {
+                upper = 1;
+                return true;
+            }
+            return kind switch
+            {
+                PascalAstNodeKind.Identifier =>
+                    TryDeclaredRange(astTree, exprIdx, out lower, out upper),
+                PascalAstNodeKind.UnaryOp =>
+                    TryUnaryRange(astTree, exprIdx, out lower, out upper),
+                PascalAstNodeKind.BinaryOp =>
+                    TryBinaryRange(astTree, exprIdx, out lower, out upper),
+                _ => false,
+            };
+        }
+
+        private bool TryDeclaredRange(
+            AstTree astTree, int exprIdx, out long lower, out long upper)
+        {
+            lower = 0;
+            upper = 255;
+            string? typeText = LookupVariableType(
+                _pool.Resolve(astTree[exprIdx].Payload));
+            if (typeText == null)
+                return false;
+            string type = PascalTypeText.StripComments(typeText)
+                .Trim().ToLowerInvariant();
+            if (type is "byte" or "char")
+                return true;
+            if (type == "boolean")
+            {
+                upper = 1;
+                return true;
+            }
+            string[] bounds = type.Split(SubrangeSeparator, StringSplitOptions.None);
+            return bounds.Length == 2 &&
+                   long.TryParse(bounds[0].Trim(), out lower) &&
+                   long.TryParse(bounds[1].Trim(), out upper);
+        }
+
+        private bool TryUnaryRange(
+            AstTree astTree, int exprIdx, out long lower, out long upper)
+        {
+            lower = 0;
+            upper = 0;
+            var children = astTree.Children(exprIdx);
+            if (children.Length < 1 ||
+                !TryProvableRange(astTree, children[0], out long lo, out long hi))
+                return false;
+            char op = (char)astTree[exprIdx].Payload;
+            if (op == '-')
+            {
+                lower = SaturatingNegate(hi);
+                upper = SaturatingNegate(lo);
+                return true;
+            }
+            if (op == '!' && lo >= 0 && hi <= 1)
+            {
+                upper = 1;
+                return true;
+            }
+            return false;
+        }
+
+        private bool TryBinaryRange(
+            AstTree astTree, int exprIdx, out long lower, out long upper)
+        {
+            lower = 0;
+            upper = 0;
+            var children = astTree.Children(exprIdx);
+            if (children.Length < 2 ||
+                !TryProvableRange(astTree, children[0], out long loL, out long hiL) ||
+                !TryProvableRange(astTree, children[1], out long loR, out long hiR))
+                return false;
+            char op = children.Length >= 3
+                ? (char)astTree[children[2]].Payload
+                : (char)astTree[exprIdx].Payload;
+            switch (op)
+            {
+                case '+':
+                    lower = SaturatingAdd(loL, loR);
+                    upper = SaturatingAdd(hiL, hiR);
+                    return true;
+                case '-':
+                    lower = SaturatingAdd(loL, SaturatingNegate(hiR));
+                    upper = SaturatingAdd(hiL, SaturatingNegate(loR));
+                    return true;
+                case '*':
+                    long[] products =
+                    {
+                        SaturatingMultiply(loL, loR), SaturatingMultiply(loL, hiR),
+                        SaturatingMultiply(hiL, loR), SaturatingMultiply(hiL, hiR),
+                    };
+                    lower = products.Min();
+                    upper = products.Max();
+                    return true;
+                case '/' when loL >= 0 && loR > 0:
+                    lower = loL / hiR;
+                    upper = hiL / loR;
+                    return true;
+                case '%' when loL >= 0 && loR > 0:
+                    upper = Math.Min(hiL, hiR - 1);
+                    return true;
+                case '&' when loL >= 0 && loR >= 0:
+                    upper = Math.Min(hiL, hiR);
+                    return true;
+                case '|' when loL >= 0 && loR >= 0:
+                    upper = BitMaskBound(Math.Max(hiL, hiR));
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        // Range arithmetic saturates instead of wrapping: a wrapped
+        // bound could claim a wide result fits one byte, which is
+        // the silent truncation being rejected.
+        private static long SaturatingNegate(long value) =>
+            value == long.MinValue ? long.MaxValue : -value;
+
+        private static long SaturatingAdd(long left, long right)
+        {
+            try
+            {
+                return checked(left + right);
+            }
+            catch (OverflowException)
+            {
+                return left > 0 ? long.MaxValue : long.MinValue;
+            }
+        }
+
+        private static long SaturatingMultiply(long left, long right)
+        {
+            try
+            {
+                return checked(left * right);
+            }
+            catch (OverflowException)
+            {
+                return (left > 0) == (right > 0) ? long.MaxValue : long.MinValue;
+            }
+        }
+
+        private static long BitMaskBound(long value)
+        {
+            long bound = 1;
+            while (bound <= value)
+                bound = SaturatingAdd(bound, bound);
+            return bound - 1;
         }
 
         private bool ContainsKnownWideSource(AstTree astTree, int exprIdx)

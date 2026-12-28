@@ -327,6 +327,69 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [TestCase("a[0] := a[1] + a[2];")]
+        [TestCase("a[0] := b + c;")]
+        [TestCase("a[0] := b - c;")]
+        [TestCase("a[0] := b * 2;")]
+        [TestCase("a[0] := a[1] + 1;")]
+        [TestCase("a[0] := -b;")]
+        public void ArithmeticResultElementAssignment_FailsLoudly(string assignment)
+        {
+            // Each operand fits one byte, but the computed result
+            // need not: 200 + 100 is 300, and the one-byte element
+            // would silently keep only its low byte (44). A result
+            // whose range can leave 0..255 is rejected exactly as a
+            // known-wide source is.
+            var (frontend, count) = Parse($@"
+                program Test;
+                var a: array[0..2] of Byte;
+                var b: Byte;
+                var c: Byte;
+                begin
+                    a[1] := 200;
+                    a[2] := 100;
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Zero);
+                Assert.That(frontend.LastParseErrors, Has.Some.Contains("one-byte array element"));
+            }
+        }
+
+        [TestCase("a[0] := a[1];")]
+        [TestCase("a[0] := a[1] div 2;")]
+        [TestCase("a[0] := a[1] mod 16;")]
+        [TestCase("a[0] := b and 15;")]
+        [TestCase("a[0] := (b = 0) + (c = 0);")]
+        [TestCase("a[0] := d + e;")]
+        public void ByteFittingArithmeticElementAssignment_IsAccepted(string assignment)
+        {
+            // A computed result that provably stays inside 0..255
+            // stores whole: a direct element copy, a halved or
+            // remaindered element, a masked byte, a sum of two
+            // comparison results, and a sum of two 0..100 subranges
+            // cannot truncate, so rejecting them would refuse writes
+            // that are safe.
+            var (frontend, count) = Parse($@"
+                program Test;
+                var a: array[0..2] of Byte;
+                var b: Byte;
+                var c: Byte;
+                var d: 0..100;
+                var e: 0..100;
+                begin
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
         [Test]
         public void WideParameterElementAssignment_FailsLoudly()
         {
