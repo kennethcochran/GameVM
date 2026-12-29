@@ -1480,12 +1480,15 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         // The constant operators the range check evaluates, in source
         // arithmetic — never wrapped to the target width, so a value
-        // that would truncate stays visibly out of range. The same
-        // operator set FoldBinaryOp and BuildUnaryOp fold.
+        // that would truncate stays visibly out of range. `not` is
+        // the exception that proves the rule: it complements in
+        // 16 bits, exactly as BuildUnaryOp folds it, so not 65535
+        // evaluates to the 0 the lowering produces, not -65536. The
+        // same operator set FoldBinaryOp and BuildUnaryOp fold.
         private static readonly Dictionary<char, Func<long, long>> UnaryConstantOps = new()
         {
             ['-'] = operand => checked(-operand),
-            ['!'] = operand => ~operand,
+            ['!'] = operand => (long)(ushort)(~((ushort)operand)),
         };
 
         private static readonly Dictionary<char, Func<long, long, long>> BinaryConstantOps = new()

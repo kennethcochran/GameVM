@@ -1063,6 +1063,47 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [Test]
+        public void ComplementOfAllOnesAssignedToByteVariable_IsAccepted()
+        {
+            // `not` complements in 16 bits, as the lowering folds
+            // it: not 65535 is 0, which fits a Byte. Evaluating the
+            // complement unbounded (-65536) rejected a program
+            // whose lowered value fits.
+            var (frontend, tree) = ParseTree(@"
+                program Test;
+                var b: Byte;
+                begin
+                    b := not 65535;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [Test]
+        public void ComplementAboveByteRangeAssignedToByteVariable_IsRejected()
+        {
+            // The 16-bit complement of 65279 is 256: still outside
+            // a Byte, so the destination check rejects it.
+            var (frontend, tree) = ParseTree(@"
+                program Test;
+                var b: Byte;
+                begin
+                    b := not 65279;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Zero);
+                Assert.That(frontend.LastParseErrors,
+                    Has.Some.Contains("outside 0..255"));
+            }
+        }
+
         [TestCase("b: Byte;", "b := '300';")]
         [TestCase("b: Char;", "b := 'ab';")]
         [TestCase("b: Boolean;", "b := 'x';")]
