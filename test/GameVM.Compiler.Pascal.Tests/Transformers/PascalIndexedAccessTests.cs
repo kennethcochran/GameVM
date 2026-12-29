@@ -1063,6 +1063,52 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [TestCase("b: Byte;", "b := '300';")]
+        [TestCase("b: Char;", "b := 'ab';")]
+        [TestCase("b: Boolean;", "b := 'x';")]
+        public void StringLiteralAssignedToNarrowVariable_IsRejected(
+            string declaration, string assignment)
+        {
+            // A string literal is not a value of a narrow numeric
+            // or Boolean type, and a Char holds one character: the
+            // literal must not bypass the destination check the
+            // way '300' stored into a Byte once did, leaving a wide
+            // value in narrow storage for a later element write to
+            // truncate silently.
+            var (frontend, tree) = ParseTree($@"
+                program Test;
+                var {declaration}
+                begin
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Zero);
+                Assert.That(frontend.LastParseErrors,
+                    Has.Some.Contains("string literal"));
+            }
+        }
+
+        [Test]
+        public void SingleCharacterLiteralAssignedToCharVariable_IsAccepted()
+        {
+            // The one string-literal shape a narrow destination
+            // legitimately holds: a single character in a Char.
+            var (frontend, tree) = ParseTree(@"
+                program Test;
+                var c: Char;
+                begin
+                    c := 'x';
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
         [Test]
         public void ByteFittingValueAssignedToByteVariable_IsAccepted()
         {

@@ -1071,11 +1071,33 @@ namespace GameVM.Compiler.Pascal.Transformers
         private int WrapDestinationConversion(
             AstTree astTree, int valueIdx, int valueHlir, string? typeText)
         {
-            if ((PascalAstNodeKind)astTree.GetKind(valueIdx) ==
-                    PascalAstNodeKind.LiteralString ||
-                !TryDeclaredRange(typeText, out long lower, out long upper) ||
+            if (!TryDeclaredRange(typeText, out long lower, out long upper) ||
                 lower < 0 || upper > 255)
                 return valueHlir;
+            if ((PascalAstNodeKind)astTree.GetKind(valueIdx) ==
+                    PascalAstNodeKind.LiteralString)
+            {
+                // A string literal is not exempt from the
+                // destination check: '300' stored into a Byte
+                // would leave a wide value in narrow storage for
+                // a later element write to truncate silently, and
+                // any other literal reaches lowering as a slot
+                // named after its text. The one shape a narrow
+                // destination legitimately holds is a single
+                // character in a Char.
+                string text = _pool.Resolve(astTree[valueIdx].Payload)
+                    .Replace("''", "'");
+                bool isChar = string.Equals(
+                    PascalTypeText.StripComments(typeText!).Trim(),
+                    "char", StringComparison.OrdinalIgnoreCase);
+                if (isChar && text.Length == 1 && text[0] <= 255)
+                    return valueHlir;
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"A string literal '{text}' cannot be stored in a " +
+                    $"destination declared {lower}..{upper}; only a " +
+                    "single character fits a Char destination.");
+            }
             if (TryProvableRange(astTree, valueIdx, out long valueLower, out long valueUpper) &&
                 valueLower >= lower && valueUpper <= upper)
                 return valueHlir;
