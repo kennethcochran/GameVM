@@ -36,6 +36,22 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             return count;
         }
 
+        private static List<(string Lower, string Upper)> ConversionIntervals(
+            PascalFrontend frontend, HlirTree tree)
+        {
+            var intervals = new List<(string Lower, string Upper)>();
+            for (int i = 0; i < tree.Count; i++)
+            {
+                if ((HlirNodeKind)tree[i].Kind != HlirNodeKind.CheckedConvert)
+                    continue;
+                var children = tree.Children(i);
+                intervals.Add((
+                    frontend.StringPool!.Resolve(tree[children[1]].Payload),
+                    frontend.StringPool!.Resolve(tree[children[2]].Payload)));
+            }
+            return intervals;
+        }
+
         private static List<HlirNode> NodesOfKind(PascalFrontend frontend, string source, HlirNodeKind kind)
         {
             var result = frontend.ParseToHlir(source);
@@ -1036,12 +1052,12 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
-        [TestCase("b: Byte;", "b := x;")]
-        [TestCase("b: 0..100;", "b := x;")]
-        [TestCase("b: Boolean;", "b := x;")]
-        [TestCase("b: Byte;", "b := b + 1;")]
+        [TestCase("b: Byte;", "b := x;", "0", "255")]
+        [TestCase("b: 0..100;", "b := x;", "0", "100")]
+        [TestCase("b: Boolean;", "b := x;", "0", "1")]
+        [TestCase("b: Byte;", "b := b + 1;", "0", "255")]
         public void WideValueAssignedToNarrowVariable_CompilesWithCheckedConversion(
-            string declaration, string assignment)
+            string declaration, string assignment, string lower, string upper)
         {
             // Every destination interval inside one byte is
             // enforced at the assignment, not just Byte: a subrange
@@ -1059,8 +1075,9 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(tree.Count, Is.Not.Zero);
-                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
-                    "a value that may leave the destination interval stores through a checked conversion");
+                Assert.That(ConversionIntervals(frontend, tree),
+                    Is.EqualTo(new[] { (lower, upper) }),
+                    "a value that may leave the destination interval stores through a checked conversion to that interval");
                 Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
             }
         }
