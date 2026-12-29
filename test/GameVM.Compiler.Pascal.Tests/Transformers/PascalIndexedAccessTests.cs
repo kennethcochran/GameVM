@@ -982,5 +982,198 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 Assert.That(frontend.LastParseErrors, Is.Null);
             }
         }
+
+        [Test]
+        public void WideValueAssignedToByteVariable_CompilesWithCheckedConversion()
+        {
+            // The element write trusts b's declared Byte type as
+            // proof the value fits one byte, so the write that
+            // could break that proof is checked instead: b := x
+            // with x = 300 stores through a checked conversion and
+            // fails loudly, rather than leaving 300 in b's wider
+            // storage for a[0] := b to truncate silently to 44.
+            var (frontend, tree) = ParseTree(@"
+                program Test;
+                var a: array[0..0] of Byte;
+                var x: Integer;
+                var b: Byte;
+                begin
+                    x := 300;
+                    b := x;
+                    a[0] := b;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "the unchecked write into the Byte variable is the checked one");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [TestCase("b: Byte;", "b := x;")]
+        [TestCase("b: 0..100;", "b := x;")]
+        [TestCase("b: Boolean;", "b := x;")]
+        [TestCase("b: Byte;", "b := b + 1;")]
+        public void WideValueAssignedToNarrowVariable_CompilesWithCheckedConversion(
+            string declaration, string assignment)
+        {
+            // Every destination interval inside one byte is
+            // enforced at the assignment, not just Byte: a subrange
+            // or Boolean variable holds only its declared interval,
+            // and b + 1 can leave Byte even though b cannot.
+            var (frontend, tree) = ParseTree($@"
+                program Test;
+                var x: Integer;
+                var {declaration}
+                begin
+                    x := 300;
+                    {assignment}
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "a value that may leave the destination interval stores through a checked conversion");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [Test]
+        public void TooWideConstantAssignedToByteVariable_IsRejected()
+        {
+            // A constant provably outside the destination interval
+            // is a compile-time diagnostic, as at an element write:
+            // it can never fit, so there is no runtime value for a
+            // checked conversion to decide on.
+            var (frontend, tree) = ParseTree(@"
+                program Test;
+                var b: Byte;
+                begin
+                    b := 300;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Zero);
+                Assert.That(frontend.LastParseErrors,
+                    Has.Some.Contains("outside 0..255"));
+            }
+        }
+
+        [Test]
+        public void ByteFittingValueAssignedToByteVariable_IsAccepted()
+        {
+            // A source provably inside the destination interval
+            // needs no check at the assignment either: proof
+            // eliminates it, exactly as at the element write.
+            var (frontend, tree) = ParseTree(@"
+                program Test;
+                var a: array[0..0] of Byte;
+                var b: Byte;
+                var c: Byte;
+                begin
+                    b := 200;
+                    c := b;
+                    a[0] := c;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.Zero,
+                    "a provably byte-fitting value needs no runtime check");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [Test]
+        public void WideArgumentToByteParameter_CompilesWithCheckedConversion()
+        {
+            // A Byte parameter is trusted as byte-fitting inside
+            // the body, so the call that could break that trust is
+            // checked: Store(x) with x = 300 fails loudly at the
+            // argument instead of a[0] := b truncating silently.
+            var (frontend, tree) = ParseTree(@"
+                program Test;
+                var a: array[0..0] of Byte;
+                var x: Integer;
+                procedure Store(b: Byte);
+                begin
+                    a[0] := b;
+                end;
+                begin
+                    x := 300;
+                    Store(x);
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "the argument entering the Byte parameter is the checked one");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [Test]
+        public void WideValueAssignedToByteFunctionResult_CompilesWithCheckedConversion()
+        {
+            // A Byte-declared result is trusted as byte-fitting at
+            // the element write, so assigning the result is checked
+            // like assigning any Byte variable: F := x with x = 300
+            // fails loudly instead of the call result truncating
+            // silently to 44 in the element.
+            var (frontend, tree) = ParseTree(@"
+                program Test;
+                var a: array[0..0] of Byte;
+                var x: Integer;
+                function F(n: Integer): Byte;
+                begin
+                    F := x;
+                end;
+                begin
+                    x := 300;
+                    a[0] := F(0);
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "the assignment to the Byte result is the checked one");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
+
+        [Test]
+        public void WideForBoundOnByteVariable_CompilesWithCheckedConversion()
+        {
+            // The loop writes its control variable too: a Byte
+            // control variable bounded by a wide final value could
+            // count past 255 into wider storage and truncate at
+            // the element, so the bound entering the loop is
+            // checked against the declared interval.
+            var (frontend, tree) = ParseTree(@"
+                program Test;
+                var a: array[0..0] of Byte;
+                var x: Integer;
+                var b: Byte;
+                begin
+                    x := 300;
+                    for b := 1 to x do
+                        a[0] := b;
+                end.");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.Count, Is.Not.Zero);
+                Assert.That(CountOfKind(tree, HlirNodeKind.CheckedConvert), Is.EqualTo(1),
+                    "the wide loop bound is the checked one");
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+            }
+        }
     }
 }

@@ -97,6 +97,14 @@ namespace GameVM.Compiler.Pascal.Transformers
         // declared type; the arguments never set that width.
         private readonly List<Dictionary<string, string?>> _callableResultTypeScopes = new();
 
+        // Declared parameter types by declaring scope, innermost
+        // last, parallel to _callableResultTypeScopes: callable
+        // name -> its formal parameter types in declaration order.
+        // A narrow parameter is trusted as byte-fitting inside the
+        // body, so the argument entering it is checked at the call
+        // exactly as an assignment to a narrow variable is.
+        private readonly List<Dictionary<string, List<string?>>> _callableParameterTypeScopes = new();
+
         // Array shapes by declaring scope, innermost last, parallel to
         // _identifierScopes: source name -> shape, or null for a name
         // this scope declares as something other than an array (a
@@ -166,6 +174,7 @@ namespace GameVM.Compiler.Pascal.Transformers
             _callableScopes.Clear();
             _callableScopeContexts.Clear();
             _callableResultTypeScopes.Clear();
+            _callableParameterTypeScopes.Clear();
             _arrayScopes.Clear();
             _variableTypeScopes.Clear();
             _typeAliasScopes.Clear();
@@ -263,10 +272,22 @@ namespace GameVM.Compiler.Pascal.Transformers
             var parameterHlir = new List<int>();
             CollectHeaderDeclarations(
                 astTree, fnChildren, callableIdentity, scope, parameterTypes, parameterHlir);
+            // The result variable carries the declared result type
+            // in the body's variable-type scope, exactly as a
+            // parameter carries its type, so assigning the result
+            // is checked like assigning any variable of that type.
+            // A parameter of the same name wins the scope instead
+            // (AddResultVariableShadow), and then no result type is
+            // seeded over the parameter's.
+            bool hasResultVariable = !isProgramEntry &&
+                (astTree[fnIdx].Flags & (ushort)PascalAstNodeMarkers.Function) != 0 &&
+                !scope.ContainsKey(callableName);
             AddResultVariableShadow(astTree, fnIdx, isProgramEntry, callableName, callableIdentity, scope);
             CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
             int bodyHlir = BuildCallableBody(
-                astTree, bodyIdx, isProgramEntry, callableIdentity, scope, parameterTypes);
+                astTree, bodyIdx, isProgramEntry, callableIdentity, scope, parameterTypes,
+                hasResultVariable ? callableName : null,
+                hasResultVariable ? DeclaredResultType(astTree, fnIdx) : null);
 
             uint nameOffset = astTree[fnIdx].Payload;
 
@@ -331,7 +352,8 @@ namespace GameVM.Compiler.Pascal.Transformers
 
         private int BuildCallableBody(
             AstTree astTree, int bodyIdx, bool isProgramEntry, string callableIdentity,
-            Dictionary<string, uint> scope, Dictionary<string, string?> parameterTypes)
+            Dictionary<string, uint> scope, Dictionary<string, string?> parameterTypes,
+            string? resultVariableName, string? resultVariableType)
         {
             var callableScope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             // Every name this callable declares shadows an outer array
@@ -347,6 +369,8 @@ namespace GameVM.Compiler.Pascal.Transformers
                         ? paramType
                         : null;
             }
+            if (resultVariableName != null)
+                variableTypeScope[resultVariableName] = resultVariableType;
             _arrayScopes.Add(arrayScope);
             _variableTypeScopes.Add(variableTypeScope);
             _typeAliasScopes.Add(
@@ -356,6 +380,8 @@ namespace GameVM.Compiler.Pascal.Transformers
             _callableScopeContexts.Add((isProgramEntry, callableIdentity));
             _callableResultTypeScopes.Add(
                 new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase));
+            _callableParameterTypeScopes.Add(
+                new Dictionary<string, List<string?>>(StringComparer.OrdinalIgnoreCase));
             int bodyHlir;
             try
             {
@@ -370,6 +396,7 @@ namespace GameVM.Compiler.Pascal.Transformers
                 _callableScopes.RemoveAt(_callableScopes.Count - 1);
                 _callableScopeContexts.RemoveAt(_callableScopeContexts.Count - 1);
                 _callableResultTypeScopes.RemoveAt(_callableResultTypeScopes.Count - 1);
+                _callableParameterTypeScopes.RemoveAt(_callableParameterTypeScopes.Count - 1);
             }
 
             if (isProgramEntry)
@@ -494,6 +521,8 @@ namespace GameVM.Compiler.Pascal.Transformers
                 callableScope[name] = identityOffset;
                 _callableResultTypeScopes[_callableResultTypeScopes.Count - 1][name] =
                     DeclaredResultType(astTree, declIdx);
+                _callableParameterTypeScopes[_callableParameterTypeScopes.Count - 1][name] =
+                    DeclaredParameterTypes(astTree, declIdx);
             }
             var identifierScope = _identifierScopes[_identifierScopes.Count - 1];
             if (!identifierScope.ContainsKey(name))
@@ -605,6 +634,41 @@ namespace GameVM.Compiler.Pascal.Transformers
                     return ResolveDeclaredTypeText(
                         _pool.Resolve(astTree[childIdx].Payload));
                 }
+            }
+            return null;
+        }
+
+        /// <summary>The declared parameter types a callable
+        /// declaration carries, in declaration order, each resolved
+        /// through the type aliases visible at the declaration —
+        /// the types call arguments are checked against.</summary>
+        private List<string?> DeclaredParameterTypes(AstTree astTree, int declIdx)
+        {
+            var types = new List<string?>();
+            foreach (int childIdx in astTree.Children(declIdx))
+            {
+                if ((PascalAstNodeKind)astTree.GetKind(childIdx) !=
+                        PascalAstNodeKind.FunctionParameter)
+                    continue;
+                var paramChildren = astTree.Children(childIdx);
+                types.Add(paramChildren.Length > 0
+                    ? ResolveDeclaredTypeText(
+                        _pool.Resolve(astTree[paramChildren[0]].Payload))
+                    : null);
+            }
+            return types;
+        }
+
+        /// <summary>The declared parameter types of the innermost
+        /// visible callable of the name, mirroring how a call
+        /// resolves to its declaration. Null when no visible scope
+        /// declares a callable of that name.</summary>
+        private List<string?>? LookupCallableParameterTypes(string name)
+        {
+            for (int i = _callableParameterTypeScopes.Count - 1; i >= 0; i--)
+            {
+                if (_callableParameterTypeScopes[i].TryGetValue(name, out List<string?>? types))
+                    return types;
             }
             return null;
         }
@@ -893,6 +957,11 @@ namespace GameVM.Compiler.Pascal.Transformers
             {
                 valueHlir = WrapCheckedConversion(valueHlir, 0, 255);
             }
+            else if (charValueHlir == null)
+            {
+                valueHlir = WrapScalarDestinationConversion(
+                    astTree, targetIdx, valueIdx, valueHlir);
+            }
             return _builder.Add((byte)HlirNodeKind.Assign, 0, 0, HlirPayloadKind.None, targetHlir, valueHlir);
         }
 
@@ -931,9 +1000,15 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// provably inside the interval — a Byte, Char, or Boolean
         /// source, a 0..255 subrange, an element read, a comparison
         /// result, a masked or halved computed result — needs no
-        /// check: proof eliminates it. An unknown range proves
-        /// nothing, so it is checked. Wider-than-byte element
-        /// storage needs its own slice.</summary>
+        /// check: proof eliminates it. That proof is enforced, not
+        /// assumed: every write into such a destination (scalar
+        /// assignment, a call argument entering a parameter, a
+        /// function-result assignment, a for-loop bound) stores
+        /// through its own checked conversion when the value may
+        /// leave the declared interval, so a narrow variable can
+        /// never be holding a wide value for this write to trust.
+        /// An unknown range proves nothing, so it is checked.
+        /// Wider-than-byte element storage needs its own slice.</summary>
         private bool NeedsCheckedElementConversion(
             AstTree astTree, int targetIdx, int valueIdx)
         {
@@ -960,6 +1035,64 @@ namespace GameVM.Compiler.Pascal.Transformers
             return _builder.Add(
                 (byte)HlirNodeKind.CheckedConvert, 0, 0, HlirPayloadKind.None,
                 valueHlir, lowerHlir, upperHlir);
+        }
+
+        /// <summary>A scalar destination whose declared interval
+        /// lies inside one byte — Byte, Char, Boolean, a subrange
+        /// of 0..255, through any alias — holds only that interval:
+        /// a value that may leave it stores through a checked
+        /// conversion to the interval, exactly as an element store
+        /// does. This is what makes the declared type proof the
+        /// element write relies on: without it, <c>b := x</c> with
+        /// x = 300 leaves 300 in b's wider storage and the later
+        /// <c>a[0] := b</c> silently keeps only its low byte. The
+        /// destination is a variable or parameter of the name, or
+        /// an enclosing function's result variable. A wider
+        /// declared interval has no checked lowering yet and is
+        /// never trusted as byte-fitting proof, so it is left
+        /// unchecked here and checked where it narrows.</summary>
+        private int WrapScalarDestinationConversion(
+            AstTree astTree, int targetIdx, int valueIdx, int valueHlir)
+        {
+            if ((PascalAstNodeKind)astTree.GetKind(targetIdx) != PascalAstNodeKind.Identifier)
+                return valueHlir;
+            string name = _pool.Resolve(astTree[targetIdx].Payload);
+            return WrapDestinationConversion(
+                astTree, valueIdx, valueHlir, LookupVariableType(name));
+        }
+
+        /// <summary>Wraps a value entering a destination of the
+        /// given declared type in a checked conversion to its
+        /// interval, unless the value provably stays inside it.
+        /// Shared by scalar assignment, call arguments entering a
+        /// parameter, and for-loop bounds entering the control
+        /// variable — every write that could break the proof a
+        /// narrow declared type is later trusted for.</summary>
+        private int WrapDestinationConversion(
+            AstTree astTree, int valueIdx, int valueHlir, string? typeText)
+        {
+            if ((PascalAstNodeKind)astTree.GetKind(valueIdx) ==
+                    PascalAstNodeKind.LiteralString ||
+                !TryDeclaredRange(typeText, out long lower, out long upper) ||
+                lower < 0 || upper > 255)
+                return valueHlir;
+            if (TryProvableRange(astTree, valueIdx, out long valueLower, out long valueUpper) &&
+                valueLower >= lower && valueUpper <= upper)
+                return valueHlir;
+            // A constant provably outside the interval can never
+            // fit, so it is a compile-time diagnostic, as at an
+            // element write — there is no runtime value for a
+            // checked conversion to decide on.
+            if (TryEvaluateConstant(astTree, valueIdx, out long constant) &&
+                (constant < lower || constant > upper))
+            {
+                throw new GameVmException(
+                    ErrorCode.UnhandledInstruction,
+                    $"A constant outside {lower}..{upper} cannot be stored in a " +
+                    "destination declared with that interval; storing it would " +
+                    "silently change the value.");
+            }
+            return WrapCheckedConversion(valueHlir, lower, upper);
         }
 
         /// <summary>The range an expression's value provably stays
@@ -1181,14 +1314,22 @@ namespace GameVM.Compiler.Pascal.Transformers
         /// innermost scope declaring the name decides, exactly as
         /// array shapes resolve. Null when that declaration carries
         /// no known scalar type.</summary>
-        private string? LookupVariableType(string name)
+        private string? LookupVariableType(string name) =>
+            TryLookupVariableType(name, out string? typeText) ? typeText : null;
+
+        /// <summary>As <see cref="LookupVariableType"/>, but reports
+        /// whether any scope declares the name at all, so a caller
+        /// can tell an undeclared name from a declared one with no
+        /// known scalar type (an array, a constant).</summary>
+        private bool TryLookupVariableType(string name, out string? typeText)
         {
             for (int i = _variableTypeScopes.Count - 1; i >= 0; i--)
             {
-                if (_variableTypeScopes[i].TryGetValue(name, out string? typeText))
-                    return typeText;
+                if (_variableTypeScopes[i].TryGetValue(name, out typeText))
+                    return true;
             }
-            return null;
+            typeText = null;
+            return false;
         }
 
         /// <summary>Registers a type definition's alias binding in
@@ -1679,6 +1820,27 @@ namespace GameVM.Compiler.Pascal.Transformers
             int varHlir = BuildExpression(astTree, children[0]);
             int initHlir = BuildExpression(astTree, children[1]);
             int finalHlir = BuildExpression(astTree, children[2]);
+            // The loop writes its control variable, so bounds
+            // entering a narrow one are checked against its
+            // declared interval: a wide final value would count
+            // the variable past its interval into wider storage.
+            if ((PascalAstNodeKind)astTree.GetKind(children[0]) ==
+                    PascalAstNodeKind.Identifier &&
+                TryLookupVariableType(
+                    _pool.Resolve(astTree[children[0]].Payload),
+                    out string? controlType))
+            {
+                if (initHlir >= 0)
+                {
+                    initHlir = WrapDestinationConversion(
+                        astTree, children[1], initHlir, controlType);
+                }
+                if (finalHlir >= 0)
+                {
+                    finalHlir = WrapDestinationConversion(
+                        astTree, children[2], finalHlir, controlType);
+                }
+            }
             int bodyHlir = ProcessStatement(astTree, children[3]);
             if (varHlir < 0 || initHlir < 0 || finalHlir < 0 || bodyHlir < 0) return -1;
 
@@ -1707,12 +1869,26 @@ namespace GameVM.Compiler.Pascal.Transformers
 
             uint nameOffset = astTree[stmtIdx].Payload;
 
+            // An argument entering a narrow parameter is checked
+            // against the parameter's declared interval, as an
+            // assignment to it would be: the body trusts the
+            // parameter's declared type as proof, so the call must
+            // not hand it a value outside that interval.
+            List<string?>? parameterTypes =
+                LookupCallableParameterTypes(_pool.Resolve(nameOffset));
             var argIndices = new List<int>();
             for (int i = 0; i < children.Length; i++)
             {
                 int argHlir = BuildExpression(astTree, children[i]);
                 if (argHlir >= 0)
+                {
+                    if (parameterTypes != null && i < parameterTypes.Count)
+                    {
+                        argHlir = WrapDestinationConversion(
+                            astTree, children[i], argHlir, parameterTypes[i]);
+                    }
                     argIndices.Add(argHlir);
+                }
             }
 
             // Built-in output procedures lower to a dedicated Output node
