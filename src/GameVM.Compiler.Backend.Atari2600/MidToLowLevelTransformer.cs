@@ -359,6 +359,7 @@ namespace GameVM.Compiler.Backend.Atari2600
                 throw MalformedIndexed(instIdx, "CheckedConvert", operands.Length,
                     "a result slot naming storage for the converted byte");
             ushort destAddr = GetAddressForVariable(destName);
+            _variableWidths.TryGetValue(destName, out int destWidth);
             (uint low, uint lowIsAddress) = SourceByte(stringPool, operands[1], high: false);
             (uint high, uint highIsAddress) = SourceByte(stringPool, operands[1], high: true);
             builder.Add((byte)LlirInstructionKind.CheckedConvert, InstructionFlag.None, 0,
@@ -367,6 +368,15 @@ namespace GameVM.Compiler.Backend.Atari2600
                     destAddr, low, lowIsAddress, high, highIsAddress,
                     operands[2], operands[3],
                 });
+            if (destWidth == 2)
+            {
+                builder.Add((byte)LlirInstructionKind.Store, InstructionFlag.None, 0,
+                    new uint[]
+                    {
+                        (uint)(destAddr + 1), 0, 1, 0, 0,
+                        0, 0,
+                    });
+            }
         }
 
         /// <summary>The base address of reserved array storage. An
