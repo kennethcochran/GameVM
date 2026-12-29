@@ -422,12 +422,16 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
         public void ByteFittingArithmeticElementAssignment_IsAccepted(string assignment)
         {
             // A computed result that provably stays inside 0..255
-            // stores whole: a direct element copy, a halved or
-            // remaindered element, a masked byte, a sum of two
-            // comparison results, a sum of two 0..100 subranges,
+            // needs no checked conversion: a direct element copy, a
+            // halved or remaindered element, a masked byte, a sum of
+            // two comparison results, a sum of two 0..100 subranges,
             // and the 16-bit complement of a value in the top byte
             // of the value space cannot truncate, so rejecting
-            // them would refuse writes that are safe.
+            // them would refuse writes that are safe. This pins
+            // frontend acceptance only: div/mod have no core
+            // lowering yet, so those two cases do not compile end
+            // to end today — core rejects them loudly in a value
+            // position, scalar and indexed alike.
             var (frontend, tree) = ParseTree($@"
                 program Test;
                 var a: array[0..2] of Byte;
