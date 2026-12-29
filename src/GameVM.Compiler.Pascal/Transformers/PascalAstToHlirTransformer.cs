@@ -2340,6 +2340,10 @@ namespace GameVM.Compiler.Pascal.Transformers
         private long ParseBound(string boundText, string varName, string wholeTypeText)
         {
             string bound = boundText.Trim();
+            // The type text preserves whitespace the lexer skipped, so
+            // "- 1" is the same bound as "-1".
+            if (bound.Length > 1 && (bound[0] == '-' || bound[0] == '+'))
+                bound = bound[0] + bound.Substring(1).TrimStart();
             if (long.TryParse(bound, out long literal))
                 return literal;
             uint? namedConstant = _constantValues

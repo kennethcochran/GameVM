@@ -130,6 +130,30 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
             }
         }
 
+        [TestCase("array[-1..1] of Byte")]
+        [TestCase("array[- 1..1] of Byte")]
+        [TestCase("array[-  1..+ 1] of Byte")]
+        public void ArrayDeclaration_SignedBoundsIgnoreWhitespaceAfterSign(string arrayType)
+        {
+            // The lexer skips whitespace, so a space between a bound's
+            // sign and its digits is the same declaration: three Byte
+            // elements reserve three bytes either way.
+            var frontend = new PascalFrontend();
+            var declarations = NodesOfKind(frontend, $@"
+                program Test;
+                var a: {arrayType};
+                begin
+                    a[0] := 7;
+                end.", HlirNodeKind.VariableDeclaration);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frontend.LastParseErrors, Is.Null.Or.Empty);
+                Assert.That(declarations.Select(d => d.Payload), Does.Contain(3u),
+                    "array[-1..1] of Byte reserves 3 elements x 1 byte");
+            }
+        }
+
         [Test]
         public void ArrayDeclaration_CommentsInNestedArrayType_DoNotReachLayout()
         {
