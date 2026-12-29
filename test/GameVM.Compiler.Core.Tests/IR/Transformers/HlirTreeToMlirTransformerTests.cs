@@ -3457,7 +3457,7 @@ public class HlirTreeToMlirTransformerTests
                 "CheckedConvert carries result, value, and both bounds");
             Assert.That(pool.Resolve(convertOps[1]), Is.EqualTo("x"),
                 "the conversion checks the wide source slot");
-            Assert.That(convertOps[2], Is.EqualTo(0u), "lower bound is 0");
+            Assert.That(convertOps[2], Is.Zero, "lower bound is 0");
             Assert.That(convertOps[3], Is.EqualTo(255u), "upper bound is 255");
             Assert.That(writeOps[2], Is.EqualTo(convertOps[0]),
                 "the write stores the checked slot, not the unchecked source");
