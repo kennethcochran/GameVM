@@ -3466,6 +3466,60 @@ public class MidToLowLevelTransformerTests
         }
 
         [Test]
+        public void Transform_CheckedConvertToTwoByteDestination_ZeroExtendsHighByte()
+        {
+            // MLIR permits distinct result and source slots. dst
+            // held 300, so it is allocated two bytes; converting
+            // src = 7 into it writes only the low byte, and the
+            // stale high byte (1) would make a later copy read
+            // 263 instead of 7. The lowering must clear the high
+            // byte after a successful conversion: load immediate
+            // zero, then store it at destination + 1. A Store
+            // alone would store the accumulator — the converted
+            // low byte — and a multi-operand Store encodes its
+            // address in operands[1..2], not operands[0].
+            uint dst = _stringPool.Intern("dst");
+            uint src = _stringPool.Intern("src");
+            uint threeHundred = _stringPool.Intern("300");
+            uint seven = _stringPool.Intern("7");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { dst, threeHundred }),
+                ((byte)MlirInstructionKind.Assign, new[] { src, seven }),
+                ((byte)MlirInstructionKind.CheckedConvert, new[] { dst, src, 0u, 255u }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            int convertIdx = -1;
+            for (int i = 0; i < result.Count; i++)
+            {
+                if (result.GetKind(i) == (byte)LlirInstructionKind.CheckedConvert)
+                    convertIdx = i;
+            }
+            Assert.That(convertIdx, Is.GreaterThanOrEqualTo(0),
+                "the checked conversion reaches LLIR");
+            uint destAddr = result.GetOperands(convertIdx)[0];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.GreaterThan(convertIdx + 2),
+                    "the zero-extension follows the conversion");
+                Assert.That(result.GetKind(convertIdx + 1),
+                    Is.EqualTo((byte)LlirInstructionKind.Load),
+                    "zero is loaded before the high-byte store, so the " +
+                    "converted low byte in the accumulator is not stored");
+                Assert.That(result.GetOperands(convertIdx + 1).ToArray(),
+                    Is.EqualTo(new uint[] { 0 }),
+                    "the load is immediate zero");
+                Assert.That(result.GetKind(convertIdx + 2),
+                    Is.EqualTo((byte)LlirInstructionKind.Store),
+                    "the zero is stored to the high byte");
+                Assert.That(result.GetOperands(convertIdx + 2).ToArray(),
+                    Is.EqualTo(new uint[] { destAddr + 1 }),
+                    "a single-operand Store names destination + 1; extra " +
+                    "operands would re-encode the address elsewhere");
+            }
+        }
+
+        [Test]
         public void Transform_CheckedConvertIntervalOutsideByte_Throws()
         {
             // This backend's conversion result is one byte. An

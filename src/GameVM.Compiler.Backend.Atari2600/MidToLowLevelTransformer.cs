@@ -359,7 +359,6 @@ namespace GameVM.Compiler.Backend.Atari2600
                 throw MalformedIndexed(instIdx, "CheckedConvert", operands.Length,
                     "a result slot naming storage for the converted byte");
             ushort destAddr = GetAddressForVariable(destName);
-            _variableWidths.TryGetValue(destName, out int destWidth);
             (uint low, uint lowIsAddress) = SourceByte(stringPool, operands[1], high: false);
             (uint high, uint highIsAddress) = SourceByte(stringPool, operands[1], high: true);
             builder.Add((byte)LlirInstructionKind.CheckedConvert, InstructionFlag.None, 0,
@@ -368,14 +367,21 @@ namespace GameVM.Compiler.Backend.Atari2600
                     destAddr, low, lowIsAddress, high, highIsAddress,
                     operands[2], operands[3],
                 });
-            if (destWidth == 2)
+            // A two-byte destination keeps a stale high byte from
+            // a previous wider value — MLIR permits distinct
+            // result and source slots, so dst = 300 converted
+            // from src = 7 would read back 263. Zero-extend:
+            // load immediate zero (the accumulator otherwise
+            // holds the converted low byte) and store it at
+            // destination + 1, the single-operand Store shape
+            // every other high-byte clear here uses. WidthOf
+            // keeps a one-slot hardware register from spilling
+            // into its neighbour.
+            if (WidthOf(destName) == 2)
             {
+                builder.Add((byte)LlirInstructionKind.Load, InstructionFlag.None, 0, 0);
                 builder.Add((byte)LlirInstructionKind.Store, InstructionFlag.None, 0,
-                    new uint[]
-                    {
-                        (uint)(destAddr + 1), 0, 1, 0, 0,
-                        0, 0,
-                    });
+                    (ushort)(destAddr + 1));
             }
         }
 
