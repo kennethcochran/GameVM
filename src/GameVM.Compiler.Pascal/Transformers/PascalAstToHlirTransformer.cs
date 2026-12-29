@@ -286,8 +286,9 @@ namespace GameVM.Compiler.Pascal.Transformers
             CollectDeclarationShadows(astTree, fnIdx, bodyIdx, isProgramEntry, callableIdentity, scope);
             int bodyHlir = BuildCallableBody(
                 astTree, bodyIdx, isProgramEntry, callableIdentity, scope, parameterTypes,
-                hasResultVariable ? callableName : null,
-                hasResultVariable ? DeclaredResultType(astTree, fnIdx) : null);
+                hasResultVariable
+                    ? new ResultVariable(callableName, DeclaredResultType(astTree, fnIdx))
+                    : null);
 
             uint nameOffset = astTree[fnIdx].Payload;
 
@@ -350,10 +351,14 @@ namespace GameVM.Compiler.Pascal.Transformers
                 (byte)HlirNodeKind.Identifier, 0, slotOffset, HlirPayloadKind.PoolOffset));
         }
 
+        // A function's result variable: the name its body assigns to
+        // and that name's declared type, present or absent together.
+        private readonly record struct ResultVariable(string Name, string? DeclaredType);
+
         private int BuildCallableBody(
             AstTree astTree, int bodyIdx, bool isProgramEntry, string callableIdentity,
             Dictionary<string, uint> scope, Dictionary<string, string?> parameterTypes,
-            string? resultVariableName, string? resultVariableType)
+            ResultVariable? resultVariable)
         {
             var callableScope = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             // Every name this callable declares shadows an outer array
@@ -369,8 +374,8 @@ namespace GameVM.Compiler.Pascal.Transformers
                         ? paramType
                         : null;
             }
-            if (resultVariableName != null)
-                variableTypeScope[resultVariableName] = resultVariableType;
+            if (resultVariable is { } result)
+                variableTypeScope[result.Name] = result.DeclaredType;
             _arrayScopes.Add(arrayScope);
             _variableTypeScopes.Add(variableTypeScope);
             _typeAliasScopes.Add(
