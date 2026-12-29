@@ -183,6 +183,119 @@ Feature: MAME Execution Validation
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
     And MAME execution output should contain "$80: 03"
 
+  Scenario: Array Elements Are Written And Read Back
+    Given the following Pascal program:
+      """
+      program ArrayAccess;
+      var x: integer;
+      var y: integer;
+      var i: integer;
+      var a: array[5..10] of Integer;
+      begin
+          i := 5;
+          a[i] := 7;
+          i := 10;
+          a[i] := 9;
+          i := 5;
+          x := a[i];
+          i := 10;
+          y := a[i];
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # x allocates to $80 and y to $81; i to $82; the array's lower
+    # bound is 5, so a[5] is the first element (byte offset 0) and
+    # a[10] the last (byte offset 5): writing 7 to a[5] and 9 to
+    # a[10] through a variable index, then reading both back,
+    # must leave 7 in x and 9 in y. The array's own memory must
+    # also hold 7 at its first element slot ($83) and 9 at its
+    # last ($88): if the lower bound were not subtracted, the
+    # writes would land at $88 and $8D instead and these
+    # assertions would fail.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 07"
+    And MAME execution output should contain "$81: 09"
+    And MAME execution output should contain "$83: 07"
+    And MAME execution output should contain "$88: 09"
+
+  Scenario: Wide Value In Range Stores Whole Through Checked Conversion
+    Given the following Pascal program:
+      """
+      program CheckedStore;
+      var a: array[0..0] of Byte;
+      var x: integer;
+      var y: integer;
+      begin
+          x := 200;
+          a[0] := x;
+          y := a[0];
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # x is Integer-wide, so the element write is a checked
+    # conversion: 200 lies in 0..255 and must store whole. The
+    # array element allocates to $80 and y to $83 (x takes two
+    # slots between them), so both must read back 200 ($C8). A
+    # compile-time rejection would refuse this program outright,
+    # and an unchecked store is indistinguishable here — the next
+    # scenario separates those.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: C8"
+    And MAME execution output should contain "$83: C8"
+
+  Scenario: Wide Value Out Of Range Stops Instead Of Truncating
+    Given the following Pascal program:
+      """
+      program CheckedStoreFail;
+      var a: array[0..0] of Byte;
+      var x: integer;
+      var y: integer;
+      begin
+          x := 300;
+          a[0] := x;
+          y := 7;
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # 300 lies outside the element interval 0..255, so the
+    # checked conversion stops the program at the halt loop
+    # before the store: the element ($80) must still hold 0, not
+    # the truncated low byte 44 ($2C), and y ($83) must still
+    # hold 0 because the statement after the write never ran.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 00"
+    And MAME execution output should contain "$83: 00"
+
+  Scenario: Multi Dimensional Array Elements Are Written And Read Back
+    Given the following Pascal program:
+      """
+      program ArrayAccess2D;
+      var x: integer;
+      var y: integer;
+      var a: array[1..3, 1..3] of Integer;
+      begin
+          a[2, 3] := 7;
+          a[3, 2] := 9;
+          a[2, 2] := 11;
+          x := a[2, 3];
+          y := a[3, 2];
+      end.
+      """
+    When I compile the program
+    And I run the program in MAME
+    # x allocates to $80 and y to $81. a[2, 3] and a[3, 2] are different
+    # elements: writing 7 to the first and 9 to the second, then reading
+    # both back, must leave 7 in x and 9 in y — every index contributes
+    # to the address, in order. The a[2, 2] write makes each dimension
+    # discriminate on its own: ignoring either index would let it
+    # overwrite one of the two elements read back.
+    Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
+    And MAME execution output should contain "$80: 07"
+    And MAME execution output should contain "$81: 09"
+
   Scenario: Arithmetic Bitwise Comparison And Case Keep Their Meaning
     Given the following Pascal program:
       """

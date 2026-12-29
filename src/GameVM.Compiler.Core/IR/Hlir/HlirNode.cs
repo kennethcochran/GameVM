@@ -61,7 +61,9 @@ public enum HlirNodeKind : byte
     /// <summary>Branch (conditional) to target label when condition (child) is true.</summary>
     Branch = 11,
 
-    /// <summary>Variable declaration: children [identifier, type]; type payload = pool offset of type name.</summary>
+    /// <summary>Variable declaration: children [identifier, type]; type payload = pool
+    /// offset of type name. Node payload = storage size in bytes for an array
+    /// declaration, 0 for a scalar (whose width lowering infers).</summary>
     VariableDeclaration = 12,
 
     /// <summary>Function declaration: payload = name pool offset, children [parameter Identifiers..., function body].</summary>
@@ -100,6 +102,27 @@ public enum HlirNodeKind : byte
     /// arm is the last child.
     /// </summary>
     Case = 24,
+
+    /// <summary>
+    /// Indexed element access: children [base Identifier, byte-offset expression];
+    /// payload = element size in bytes. The offset already accounts for lower
+    /// bounds, dimension strides, and element size, so the element lives at
+    /// base + offset on every backend. In value position it reads the element;
+    /// as an assignment target it writes it.
+    /// </summary>
+    IndexedAccess = 25,
+
+    /// <summary>
+    /// Checked conversion: children [value, lower-bound literal,
+    /// upper-bound literal]. The result is the value when it lies in
+    /// the closed interval [lower, upper]; outside the interval the
+    /// program fails loudly at runtime instead of storing a truncated
+    /// value. A frontend emits this when its language defines the
+    /// destination interval (Pascal assignment-compatibility); other
+    /// conversion semantics (wrapping, Boolean) are distinct kinds a
+    /// frontend chooses explicitly, never inferred from width.
+    /// </summary>
+    CheckedConvert = 26,
 }
 
 /// <summary>

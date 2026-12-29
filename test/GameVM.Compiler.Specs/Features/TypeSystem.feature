@@ -29,14 +29,17 @@ Feature: Type System
 
   # Out-of-bounds detection is not asserted here: the compiler accepts
   # arr[11] today, and bounds checking belongs to the arrays slice (#60).
-  Scenario: In-bounds array access stores the value
+  Scenario: In-bounds array access stores and retrieves the value
     Given a Pascal program with array access
     When I compile the program
     Then the compilation succeeds
     When I run the program in MAME
     Then MAME execution output should contain "GAMEVM PROGRAM HALTED"
-    # arr[1] := 42, so the element must hold $2A
-    And MAME execution output should contain "$81: 2A"
+    # arr[1] := 42, then retrieved := arr[1]: what is fetched by index
+    # must be what was stored, so retrieved (the first variable, at
+    # $80) must hold $2A — the element's own address is layout, not
+    # behavior, and is not asserted.
+    And MAME execution output should contain "$80: 2A"
 
   Scenario: Named type resolves to its underlying type for type checking
     Given the following Pascal program:

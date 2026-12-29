@@ -36,6 +36,10 @@ Translating a representation into the next one down the pipeline, from **HLIR** 
 **Silent miscompile**:
 A compilation that succeeds but produces a program that behaves differently from the source, with no diagnostic. The project's highest-severity defect class: a construct must compile correctly or fail loudly.
 
+**Checked conversion**:
+An explicit **HLIR**/**MLIR**/**LLIR** conversion carrying a value and its destination interval: the value passes whole when it lies in the interval and the program fails loudly when it does not.
+_Avoid_: Range check (the mechanism, not the conversion), truncation (the silent defect it prevents)
+
 **Capability profile**:
 The set of hardware abilities a target console offers, against which a game is compiled. A game written for a profile recompiles for any console meeting that profile, with identical function on same or stronger hardware; targeting a weaker profile requires redesign, not recompilation.
 _Avoid_: Capability tier (older name for the same idea)

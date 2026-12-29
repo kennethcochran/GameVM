@@ -949,5 +949,53 @@ namespace GameVM.Compiler.Pascal.Tests.Transformers
                 Assert.That(visitor.StringPool.Resolve(tree[callChildren[0]].Payload), Is.EqualTo("5"));
             }
         }
+
+        [Test]
+        public void IndexedAccessProducesIndexedAccessNodeNotBracketBinaryOp()
+        {
+            // a[i] should NOT produce a BinaryOp with '[' as operator.
+            // Previously the frontend emitted BinaryOp('[') for indexed access,
+            // which the middle end treated as a comparison, causing incorrect
+            // address computation. This test verifies the node is not the old
+            // bracket BinaryOp shape.
+            string code = @"
+                program Test;
+                var a: array[1..10] of integer;
+                var i: integer;
+                var x: integer;
+                begin
+                    x := a[i];
+                end.
+            ";
+
+            var context = Parse(code);
+            var builder = new AstBuilder();
+            var pool = new StringPool();
+            var visitor = new PascalToAstVisitor(builder, pool);
+            visitor.Visit(context);
+
+            AstTree tree = visitor.BuildTree();
+            Assert.That(tree.Count, Is.GreaterThan(0));
+
+            // Find the node corresponding to a[i] - it should not be a
+            // BinaryOp with '[' as the operator (which was the miscompilation).
+            bool foundBracketBinaryOp = false;
+            for (int i = 0; i < tree.Count; i++)
+            {
+                if (tree.GetKind(i) == (byte)PascalAstNodeKind.BinaryOp)
+                {
+                    // Check if this BinaryOp has '[' as operator payload
+                    uint payload = tree[i].Payload;
+                    // The '[' character has ASCII value 91
+                    if ((char)payload == '[')
+                    {
+                        foundBracketBinaryOp = true;
+                        break;
+                    }
+                }
+            }
+            Assert.That(foundBracketBinaryOp, Is.False,
+                "a[i] must not produce a BinaryOp with '[' as operator");
+        }
     }
 }

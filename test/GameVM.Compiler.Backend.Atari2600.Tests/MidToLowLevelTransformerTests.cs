@@ -3308,4 +3308,267 @@ public class MidToLowLevelTransformerTests
         }
 
         #endregion
+
+        #region Indexed Access Tests
+
+        [Test]
+        public void Transform_ReserveStorage_AllocatesWholeExtentBeforeLaterVariables()
+        {
+            // x at $80, the array reserves $81..$8C (12 bytes), so y
+            // lands at $8D — never inside the array, where an element
+            // write would silently overwrite it.
+            uint x = _stringPool.Intern("x");
+            uint a = _stringPool.Intern("a");
+            uint y = _stringPool.Intern("y");
+            uint zero = _stringPool.Intern("0");
+            uint seven = _stringPool.Intern("7");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { x, zero }),
+                ((byte)MlirInstructionKind.ReserveStorage, new[] { a, 12u }),
+                ((byte)MlirInstructionKind.Assign, new[] { y, seven }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            var yAssign = result.GetOperands(result.Count - 1);
+            Assert.That(yAssign[0], Is.EqualTo(0x8Du),
+                "y allocates after the array's whole 12-byte extent");
+        }
+
+        [Test]
+        public void Transform_IndexedWriteAndRead_ResolveBaseAndOffset()
+        {
+            uint a = _stringPool.Intern("a");
+            uint offset = _stringPool.Intern("4");
+            uint value = _stringPool.Intern("300");
+            uint temp = _stringPool.Intern("__tmp_0");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.ReserveStorage, new[] { a, 12u }),
+                ((byte)MlirInstructionKind.IndexedWrite, new[] { a, offset, value, 2u }),
+                ((byte)MlirInstructionKind.IndexedRead, new[] { temp, a, offset, 2u }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.EqualTo(2));
+                Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.StoreIndexed));
+                // Base $80, offset immediate 4, value 300 as low 44 / high 1
+                // immediates: both bytes of the element are written, so a
+                // value above 255 is not truncated to its low byte.
+                Assert.That(result.GetOperands(0).ToArray(),
+                    Is.EqualTo(new uint[] { 0x80, 4, 0, 44, 0, 1, 0, 2 }));
+                Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.LoadIndexed));
+                // The result temp allocates after the array extent, two
+                // slots wide for the two-byte element.
+                Assert.That(result.GetOperands(1).ToArray(),
+                    Is.EqualTo(new uint[] { 0x8C, 0x80, 4, 0, 2 }));
+            }
+        }
+
+        [Test]
+        public void Transform_NarrowTempIntoTwoSlotTarget_StoresAccumulatorAndZeroExtends()
+        {
+            // Regression (PR #95, 0ecafff): x := a < b materializes
+            // the comparison result in the accumulator behind a temp,
+            // and a later wide assignment makes x two slots. Widening
+            // the temp to match x made the store load the temp's
+            // never-stored memory slot instead of the accumulator, so
+            // the materialized 1 became 0. The narrow temp must store
+            // the accumulator and zero-extend into x's high byte.
+            uint x = _stringPool.Intern("x");
+            uint tmp = _stringPool.Intern("__tmp_0");
+            uint zero = _stringPool.Intern("0");
+            uint threeHundred = _stringPool.Intern("300");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { tmp, zero }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, tmp }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, threeHundred }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.GetKind(0), Is.EqualTo((byte)LlirInstructionKind.Store),
+                    "the accumulator result stores directly, not via a temp slot load");
+                Assert.That(result.GetOperands(0).ToArray(), Is.EqualTo(new uint[] { 0x80 }));
+                Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(1).ToArray(), Is.EqualTo(new uint[] { 0 }),
+                    "the high byte zero-extends");
+                Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(2).ToArray(), Is.EqualTo(new uint[] { 0x81 }));
+            }
+        }
+
+        [Test]
+        public void Transform_NarrowVariableIntoTwoSlotTarget_ZeroExtends()
+        {
+            // Same widening defect on the named-copy path: b holds a
+            // one-slot value, x is two slots from a later wide
+            // assignment. Widening b's allocation made the copy read
+            // b's never-stored high byte instead of zero-extending.
+            uint b = _stringPool.Intern("b");
+            uint x = _stringPool.Intern("x");
+            uint five = _stringPool.Intern("5");
+            uint threeHundred = _stringPool.Intern("300");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { b, five }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, b }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, threeHundred }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            // Assign(b, 5) folds to one Assign; the copy follows.
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.GetKind(1), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(1).ToArray(), Is.EqualTo(new uint[] { 0x80, 0 }),
+                    "load b's low byte");
+                Assert.That(result.GetKind(2), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(2).ToArray(), Is.EqualTo(new uint[] { 0x81 }),
+                    "store into x's low byte (x allocates two slots after b)");
+                Assert.That(result.GetKind(3), Is.EqualTo((byte)LlirInstructionKind.Load));
+                Assert.That(result.GetOperands(3).ToArray(), Is.EqualTo(new uint[] { 0 }),
+                    "the high byte zero-extends, never loads b's unwritten second slot");
+                Assert.That(result.GetKind(4), Is.EqualTo((byte)LlirInstructionKind.Store));
+                Assert.That(result.GetOperands(4).ToArray(), Is.EqualTo(new uint[] { 0x82 }));
+            }
+        }
+
+        [Test]
+        public void Transform_CheckedConvert_CarriesBothValueBytesAndInterval()
+        {
+            // The check decides on the whole value, so LLIR must
+            // carry both bytes of x and the interval: a lowering
+            // that passed only the low byte would check 44, pass,
+            // and store the truncation of 300 it exists to catch.
+            uint x = _stringPool.Intern("x");
+            uint threeHundred = _stringPool.Intern("300");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { x, threeHundred }),
+                ((byte)MlirInstructionKind.CheckedConvert, new[] { x, x, 0u, 255u }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            int convertIdx = -1;
+            for (int i = 0; i < result.Count; i++)
+            {
+                if (result.GetKind(i) == (byte)LlirInstructionKind.CheckedConvert)
+                    convertIdx = i;
+            }
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(convertIdx, Is.GreaterThanOrEqualTo(0),
+                    "the checked conversion reaches LLIR");
+                Assert.That(result.GetOperands(convertIdx).ToArray(),
+                    Is.EqualTo(new uint[] { 0x80, 0x80, 1, 0x81, 1, 0, 255 }),
+                    "destination, low byte address, high byte address, interval 0..255");
+            }
+        }
+
+        [Test]
+        public void Transform_CheckedConvertToTwoByteDestination_ZeroExtendsHighByte()
+        {
+            // MLIR permits distinct result and source slots. dst
+            // held 300, so it is allocated two bytes; converting
+            // src = 7 into it writes only the low byte, and the
+            // stale high byte (1) would make a later copy read
+            // 263 instead of 7. The lowering must clear the high
+            // byte after a successful conversion: load immediate
+            // zero, then store it at destination + 1. A Store
+            // alone would store the accumulator — the converted
+            // low byte — and a multi-operand Store encodes its
+            // address in operands[1..2], not operands[0].
+            uint dst = _stringPool.Intern("dst");
+            uint src = _stringPool.Intern("src");
+            uint threeHundred = _stringPool.Intern("300");
+            uint seven = _stringPool.Intern("7");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.Assign, new[] { dst, threeHundred }),
+                ((byte)MlirInstructionKind.Assign, new[] { src, seven }),
+                ((byte)MlirInstructionKind.CheckedConvert, new[] { dst, src, 0u, 255u }));
+
+            var result = _transformer.TransformSlab(mlir, _stringPool);
+
+            int convertIdx = -1;
+            for (int i = 0; i < result.Count; i++)
+            {
+                if (result.GetKind(i) == (byte)LlirInstructionKind.CheckedConvert)
+                    convertIdx = i;
+            }
+            Assert.That(convertIdx, Is.GreaterThanOrEqualTo(0),
+                "the checked conversion reaches LLIR");
+            uint destAddr = result.GetOperands(convertIdx)[0];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Count, Is.GreaterThan(convertIdx + 2),
+                    "the zero-extension follows the conversion");
+                Assert.That(result.GetKind(convertIdx + 1),
+                    Is.EqualTo((byte)LlirInstructionKind.Load),
+                    "zero is loaded before the high-byte store, so the " +
+                    "converted low byte in the accumulator is not stored");
+                Assert.That(result.GetOperands(convertIdx + 1).ToArray(),
+                    Is.EqualTo(new uint[] { 0 }),
+                    "the load is immediate zero");
+                Assert.That(result.GetKind(convertIdx + 2),
+                    Is.EqualTo((byte)LlirInstructionKind.Store),
+                    "the zero is stored to the high byte");
+                Assert.That(result.GetOperands(convertIdx + 2).ToArray(),
+                    Is.EqualTo(new uint[] { destAddr + 1 }),
+                    "a single-operand Store names destination + 1; extra " +
+                    "operands would re-encode the address elsewhere");
+                Assert.That(result.Count, Is.GreaterThan(convertIdx + 3),
+                    "the accumulator is restored after the high-byte clear");
+                Assert.That(result.GetKind(convertIdx + 3),
+                    Is.EqualTo((byte)LlirInstructionKind.Load),
+                    "the converted low byte is reloaded, so a following " +
+                    "temp consumer reading the accumulator sees the " +
+                    "conversion result, not the zero just stored");
+                Assert.That(result.GetOperands(convertIdx + 3).ToArray(),
+                    Is.EqualTo(new uint[] { destAddr, 0 }),
+                    "the reload reads the destination low byte from memory");
+            }
+        }
+
+        [Test]
+        public void Transform_CheckedConvertIntervalOutsideByte_Throws()
+        {
+            // This backend's conversion result is one byte. An
+            // interval reaching past 255 has no lowering here and
+            // must fail loudly instead of checking a narrower
+            // interval than the IR states.
+            uint x = _stringPool.Intern("x");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.CheckedConvert, new[] { x, x, 0u, 300u }));
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+        }
+
+        [Test]
+        public void Transform_IndexedAccessWithoutReservation_Throws()
+        {
+            uint a = _stringPool.Intern("a");
+            uint offset = _stringPool.Intern("0");
+            uint value = _stringPool.Intern("7");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.IndexedWrite, new[] { a, offset, value, 2u }));
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+        }
+
+        [Test]
+        public void Transform_ScalarUseOfArray_Throws()
+        {
+            uint a = _stringPool.Intern("a");
+            uint x = _stringPool.Intern("x");
+            var mlir = BuildMlirSlab(
+                ((byte)MlirInstructionKind.ReserveStorage, new[] { a, 12u }),
+                ((byte)MlirInstructionKind.Assign, new[] { x, a }));
+
+            var ex = Assert.Throws<GameVmException>(() => _transformer.TransformSlab(mlir, _stringPool));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ErrorCode.UnhandledInstruction));
+        }
+
+        #endregion
 }

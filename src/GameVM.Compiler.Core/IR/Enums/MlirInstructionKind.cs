@@ -99,6 +99,35 @@ namespace GameVM.Compiler.Core.IR
         ClassDeclaration = 26,
 
         /// <summary>Namespace declaration</summary>
-        NamespaceDeclaration = 27
+        NamespaceDeclaration = 27,
+
+        /// <summary>ReserveStorage: reserves contiguous storage for a
+        /// declared array; operands are [name pool offset, byte count].
+        /// Emits no code — the storage starts zeroed like every other
+        /// variable — but allocation must hand out the whole extent at
+        /// the declaration point so indexed accesses reach every element
+        /// and no later variable lands inside the array.</summary>
+        ReserveStorage = 28,
+
+        /// <summary>IndexedRead: reads one array element into a result
+        /// temp; operands are [result temp pool offset, base pool offset,
+        /// byte-offset slot, element size in bytes]. The offset already
+        /// accounts for lower bounds, strides, and element size.</summary>
+        IndexedRead = 29,
+
+        /// <summary>IndexedWrite: writes one array element; operands are
+        /// [base pool offset, byte-offset slot, value slot, element size
+        /// in bytes]. The offset already accounts for lower bounds,
+        /// strides, and element size.</summary>
+        IndexedWrite = 30,
+
+        /// <summary>CheckedConvert: converts a value into a destination
+        /// interval; operands are [result slot, value slot, lower bound,
+        /// upper bound] with bounds as signed bit patterns.
+        /// The result is the value when it lies in the closed interval;
+        /// outside it the program fails loudly at runtime and no
+        /// truncated value is stored. Language-agnostic: the frontend
+        /// decides which destinations require a checked conversion.</summary>
+        CheckedConvert = 31
     }
 }

@@ -27,6 +27,8 @@ namespace GameVM.Compiler.Core.Tests.IR.Transformers;
 [TestFixture]
 public class HlirTreeToMlirTransformerTests
 {
+    private static readonly string[] PlainOffsetCopies = { "i", "2" };
+
     private StringPool _pool;
     private HlirTreeToMlirTransformer _transformer;
 
@@ -1788,6 +1790,71 @@ public class HlirTreeToMlirTransformerTests
         }
     }
 
+    [TestCase("if flags[i] then x := 1;", true)]
+    [TestCase("if not flags[i] then x := 1;", false)]
+    [TestCase("while flags[i] do x := 1;", true)]
+    [TestCase("while not flags[i] do x := 1;", false)]
+    [TestCase("repeat x := 1 until flags[i];", true)]
+    [TestCase("repeat x := 1 until not flags[i];", false)]
+    public void IndexedAccessUsedAsConditionIsReadAndTested(string statement, bool branchOnZero)
+    {
+        // A bare Boolean element is a value condition: the element
+        // must be read and its value tested against zero. Falling
+        // into the unconditional-branch default instead skips the
+        // then-arm and the while body, repeats until forever, and
+        // does the same under `not` after the polarity flip — the
+        // element is never even read. Direct conditions branch
+        // (skip/exit/repeat) exactly when the element is zero, so
+        // the branch carries the BranchOnEqual marker; negated
+        // conditions branch exactly when it is nonzero, with no
+        // marker and no bitwise complement of the element.
+        string program =
+            "program Test;\n" +
+            "var flags: array[0..3] of Boolean;\n" +
+            "var i, x: Integer;\n" +
+            $"begin\n  {statement}\nend.";
+        var mlir = CompilePascal(program, out _);
+        int readIdx = FindKindIndex(mlir, (byte)MlirInstructionKind.IndexedRead);
+        int cmpIdx = -1;
+        if (readIdx >= 0)
+            cmpIdx = FindCmpIndex(mlir, mlir.GetOperands(readIdx)[0], 0, readIdx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readIdx, Is.GreaterThanOrEqualTo(0),
+                "the indexed condition must read the element");
+            Assert.That(cmpIdx, Is.GreaterThan(readIdx),
+                "the element value must be compared against zero");
+            Assert.That(FindKindIndex(mlir, (byte)MlirInstructionKind.BitwiseNot), Is.EqualTo(-1),
+                "a negated indexed condition flips branch polarity, never complements the element");
+            // The branch-shape assertions must run unconditionally: a
+            // stream truncated at the Compare has no branch at all,
+            // and bounds guards around the assertions would let that
+            // pass unchecked. Require the instructions to exist, then
+            // compare the slice (empty when truncated, so it fails
+            // against the expected kinds instead of being skipped).
+            int branchKindCount = branchOnZero ? 3 : 2;
+            Assert.That(cmpIdx + branchKindCount, Is.LessThanOrEqualTo(mlir.Count),
+                "the branch instructions must follow the Compare, not be missing");
+            byte[] branchKinds = cmpIdx >= 0 && cmpIdx + branchKindCount <= mlir.Count
+                ? KindSlice(mlir, cmpIdx, branchKindCount)
+                : Array.Empty<byte>();
+            if (branchOnZero)
+                Assert.That(branchKinds, Is.EqualTo(new byte[]
+                {
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.BranchOnEqual,
+                    (byte)MlirInstructionKind.Branch,
+                }), "direct indexed condition branches exactly when the element is zero (BEQ)");
+            else
+                Assert.That(branchKinds, Is.EqualTo(new byte[]
+                {
+                    (byte)MlirInstructionKind.Compare,
+                    (byte)MlirInstructionKind.Branch,
+                }), "negated indexed condition branches exactly when the element is nonzero (BNE, no marker)");
+        }
+    }
+
     [Test]
     public void EarlierArgumentValueIsCapturedBeforeLaterArgumentEvaluates()
     {
@@ -1842,6 +1909,131 @@ public class HlirTreeToMlirTransformerTests
                 "the parameter receives the captured value, not the slot Bump overwrote");
             Assert.That(paramSource, Is.EqualTo(captureSlot),
                 "the parameter reads the slot the first argument was captured into");
+        }
+    }
+
+    [Test]
+    public void EarlierSubscriptValueIsCapturedBeforeLaterSubscriptCall()
+    {
+        // `a[i, Bump(0)]` must address the element `i` named when
+        // the first subscript was evaluated, even though evaluating
+        // the later subscript writes `i`. The first dimension is
+        // zero-based and the trailing dimension has one element, so
+        // the first subscript needs neither normalization nor
+        // scaling and used to reach the offset addition as `i`'s
+        // slot, read only after Bump ran — selecting the element
+        // Bump left `i` naming, for both the write and the read.
+        // The first subscript's value is captured into its own slot
+        // before the Bump call, and the offset addition reads the
+        // capture.
+        string program =
+            "program Test;\n" +
+            "var a: array[0..3, 0..0] of Byte;\n" +
+            "var i, x: Integer;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  i := 3;\n  Bump := 0\nend;\n" +
+            "begin\n  i := 1;\n  a[i, Bump(0)] := 7;\n" +
+            "  i := 1;\n  x := a[i, Bump(0)];\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        var captures = new System.Collections.Generic.List<(int Index, string Slot)>();
+        var calls = new System.Collections.Generic.List<int>();
+        var adds = new System.Collections.Generic.List<(int Index, string Left)>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            byte kind = mlir.GetKind(i);
+            var ops = mlir.GetOperands(i);
+            if (kind == (byte)MlirInstructionKind.Assign &&
+                pool.Resolve(ops[1]) == "i" && pool.Resolve(ops[0]) != "i")
+                captures.Add((i, pool.Resolve(ops[0])));
+            else if (kind == (byte)MlirInstructionKind.Call)
+                calls.Add(i);
+            else if (kind == (byte)MlirInstructionKind.Add)
+                adds.Add((i, pool.Resolve(ops[0])));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(2),
+                "the write and the read each capture the first subscript's value");
+            Assert.That(calls, Has.Count.EqualTo(2),
+                "each access evaluates the later subscript's call");
+            Assert.That(adds, Has.Count.EqualTo(2),
+                "each access adds the two subscript terms into the offset");
+            if (captures.Count == 2 && calls.Count == 2 && adds.Count == 2)
+            {
+                for (int access = 0; access < 2; access++)
+                {
+                    Assert.That(calls[access], Is.GreaterThan(captures[access].Index),
+                        "the capture precedes the later subscript's call, which writes i");
+                    Assert.That(adds[access].Index, Is.GreaterThan(calls[access]),
+                        "the offset addition follows the later subscript's call");
+                    Assert.That(adds[access].Left, Is.EqualTo(captures[access].Slot),
+                        "the offset addition reads the captured first subscript, not i");
+                }
+            }
+        }
+    }
+
+    [Test]
+    public void ComparisonConditionCapturesLeftIdentifierBeforeRightCall()
+    {
+        // A root comparison in a condition must compare the value
+        // its left identifier held when it was evaluated, even when
+        // evaluating the right operand calls a function that writes
+        // that identifier — directly (`i = Bump(0)`) or through an
+        // indexed read (`i = a[Bump(0)]`). The identifier used to
+        // reach the compare as its slot, read only after Bump ran,
+        // so the branch tested Bump's later value: a silent
+        // miscompile. The left value is captured into its own slot
+        // before the right operand evaluates, and the compare reads
+        // the capture.
+        string program =
+            "program Test;\n" +
+            "var a: array[0..3] of Byte;\n" +
+            "var i, x: Integer;\n" +
+            "function Bump(d: Integer): Integer;\n" +
+            "begin\n  i := 3;\n  Bump := 0\nend;\n" +
+            "begin\n  i := 1;\n  a[0] := 1;\n" +
+            "  if i = a[Bump(0)] then x := 1;\n" +
+            "  i := 1;\n  if i = Bump(0) then x := 2;\nend.";
+        var mlir = CompilePascal(program, out var pool);
+        var captures = new System.Collections.Generic.List<(int Index, string Slot)>();
+        var calls = new System.Collections.Generic.List<int>();
+        var compares = new System.Collections.Generic.List<(int Index, string Left)>();
+        for (int i = 0; i < mlir.Count; i++)
+        {
+            byte kind = mlir.GetKind(i);
+            var ops = mlir.GetOperands(i);
+            if (kind == (byte)MlirInstructionKind.Assign &&
+                pool.Resolve(ops[0]).StartsWith("__operand_capture_", System.StringComparison.Ordinal) &&
+                pool.Resolve(ops[1]) == "i")
+                captures.Add((i, pool.Resolve(ops[0])));
+            else if (kind == (byte)MlirInstructionKind.Call)
+                calls.Add(i);
+            else if (kind == (byte)MlirInstructionKind.Compare)
+                compares.Add((i, pool.Resolve(ops[0])));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(2),
+                "each condition captures its left identifier's value");
+            Assert.That(calls, Has.Count.EqualTo(2),
+                "each condition evaluates the right operand's call");
+            Assert.That(compares, Has.Count.EqualTo(2),
+                "each condition compares once");
+            if (captures.Count == 2 && calls.Count == 2 && compares.Count == 2)
+            {
+                for (int condition = 0; condition < 2; condition++)
+                {
+                    Assert.That(calls[condition], Is.GreaterThan(captures[condition].Index),
+                        "the capture precedes the right operand's call, which writes i");
+                    Assert.That(compares[condition].Index, Is.GreaterThan(calls[condition]),
+                        "the compare follows the right operand's call");
+                    Assert.That(compares[condition].Left, Is.EqualTo(captures[condition].Slot),
+                        "the compare reads the captured left value, not i");
+                }
+            }
         }
     }
 
@@ -3028,6 +3220,401 @@ public class HlirTreeToMlirTransformerTests
                         "the skip branch must target the block opened by the label placed after the then-arm");
             }
         }
+    }
+
+    [Test]
+    public void IndexedAccessComputesBasePlusIndexTimesElementSize()
+    {
+        // Drive the real seam: Pascal source with an indexed access
+        // (a[i]) goes through the frontend to HLIR and then to MLIR.
+        // The indexed access must compute the element address from the
+        // base and the index (base + (index - lower bound) * element
+        // size) and load through it. Today the frontend emits a
+        // BinaryOp with '[' as operator, which the MLIR transformer
+        // rejects loudly in a value position — so the program does not
+        // compile at all, and no address is ever computed.
+        //
+        // The assertions name no MLIR kind values: MLIR is getting its
+        // own kinds (PR #87, "Spec: MLIR has its own types (#86)"), and
+        // pinning borrowed LLIR kinds (Cmp/Add) or a literal kind byte
+        // here would break the moment that lands. What is pinned is
+        // the shape: an arithmetic instruction computes from the index
+        // i, and x is assigned the loaded element — not a comparison
+        // result, and not the array base itself.
+        string source = "program Test;\n" +
+            "var a: array[1..10] of Integer;\n" +
+            "var i: Integer;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  i := 2;\n" +
+            "  x := a[i];\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        Assert.That(parsed.Hlir.Count, Is.GreaterThan(0), "frontend must produce HLIR");
+
+        // a[i] must not emit a BinaryOp with '[' as operator.
+        bool foundBracket = false;
+        for (int i = 0; i < parsed.Hlir.Count; i++)
+        {
+            HlirNode node = parsed.Hlir[i];
+            if ((HlirNodeKind)node.Kind == HlirNodeKind.BinaryOp && (char)node.Payload == '[')
+            {
+                foundBracket = true;
+                break;
+            }
+        }
+        Assert.That(foundBracket, Is.False,
+            "a[i] must not produce a BinaryOp with '[' as operator; it must compute base + (index - lower bound) * element size");
+
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        // The address computation is arithmetic on the index: some
+        // instruction that is not a move/control kind takes i as an
+        // operand. (Which arithmetic kind is MLIR's own business once
+        // PR #87 lands; a comparison kind would not be computing an
+        // address, and the end-to-end scenarios pin the values.)
+        byte[] nonArithmeticKinds =
+        {
+            (byte)MlirInstructionKind.Nop,
+            (byte)MlirInstructionKind.Label,
+            (byte)MlirInstructionKind.Branch,
+            (byte)MlirInstructionKind.Assign,
+            (byte)MlirInstructionKind.Call,
+            (byte)MlirInstructionKind.Output,
+            (byte)MlirInstructionKind.Return,
+        };
+        bool computesFromIndex = false;
+        int readIdx = -1;
+        uint readResult = 0;
+        bool readOffsetFromIndex = false;
+        // Slots holding a value computed arithmetically from i: an
+        // arithmetic instruction taking i (or an already-derived
+        // slot) as an operand, whose result the following
+        // Assign(slot, 0) declaration names. The read's offset
+        // operand must be one of these slots — computing an offset
+        // from i and then reading at a literal offset would
+        // otherwise pass every assertion while loading the wrong
+        // element.
+        var offsetSlots = new HashSet<uint>();
+        for (int i = 0; i < result.Count; i++)
+        {
+            var ops = result.GetOperands(i);
+            if (!nonArithmeticKinds.Contains(result.GetKind(i)) &&
+                ops.ToArray().Any(op => pool.Resolve(op) == "i"))
+                computesFromIndex = true;
+            if (!nonArithmeticKinds.Contains(result.GetKind(i)) &&
+                ops.ToArray().Any(op => pool.Resolve(op) == "i" || offsetSlots.Contains(op)) &&
+                i + 1 < result.Count &&
+                result.GetKind(i + 1) == (byte)MlirInstructionKind.Assign)
+            {
+                var declaration = result.GetOperands(i + 1);
+                if (declaration.Length > 1 && declaration[1] == 0)
+                    offsetSlots.Add(declaration[0]);
+            }
+            // IndexedRead operands are [result, base, offset, size]:
+            // the read must load from a itself, not merely compute
+            // an offset and hand that offset on as the element.
+            if (result.GetKind(i) == (byte)MlirInstructionKind.IndexedRead &&
+                ops.Length == 4 && pool.Resolve(ops[1]) == "a")
+            {
+                readIdx = i;
+                readResult = ops[0];
+                readOffsetFromIndex = offsetSlots.Contains(ops[2]);
+            }
+        }
+        // The loaded element must reach x: an Assign after the read
+        // copying the read's result slot into x. The clearing
+        // declaration Assign(x, 0) before the read does not count.
+        bool assignsLoadedElement = false;
+        if (readIdx >= 0)
+        {
+            for (int i = readIdx + 1; i < result.Count; i++)
+            {
+                var ops = result.GetOperands(i);
+                if (result.GetKind(i) == (byte)MlirInstructionKind.Assign &&
+                    ops.Length > 1 && pool.Resolve(ops[0]) == "x" &&
+                    ops[1] == readResult)
+                    assignsLoadedElement = true;
+            }
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(computesFromIndex, Is.True,
+                "the element address must be computed arithmetically from the index i (base + (index - lower bound) * element size)");
+            Assert.That(readIdx, Is.GreaterThanOrEqualTo(0),
+                "a[i] must emit an IndexedRead from base a");
+            Assert.That(readOffsetFromIndex, Is.True,
+                "the IndexedRead offset operand must be the slot the offset computation from i produced, not a literal or unrelated slot");
+            Assert.That(assignsLoadedElement, Is.True,
+                "x must be assigned the IndexedRead result, not the offset or the array base a");
+        }
+    }
+
+    [Test]
+    public void IndexedWriteCapturesPlainOffsetInItsOwnNamedSlot()
+    {
+        // A plain identifier or literal index emits no code, so the
+        // accumulator still holds whatever the previous statement
+        // computed. Capturing that offset in a __tmp_ slot makes the
+        // backend treat the capture Assign as an accumulator
+        // declaration, and the write then addresses the element the
+        // accumulator names instead of the element the index named
+        // (a[i] := 7 after x := 2 writes a[2]). Each write must
+        // capture its offset in a named slot outside both the
+        // __tmp_ accumulator-declaration namespace and the user's
+        // namespace; sequential writes reuse that slot once the
+        // previous write has consumed its capture, while a nested
+        // write in a value expression takes a different one.
+        string source = "program Test;\n" +
+            "var a: array[0..2] of Integer;\n" +
+            "var i: Integer;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  i := 1;\n" +
+            "  x := 2;\n" +
+            "  a[i] := 7;\n" +
+            "  a[2] := 9;\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        var captures = new List<string>();
+        for (int i = 0; i < result.Count; i++)
+        {
+            if (result.GetKind(i) != (byte)MlirInstructionKind.IndexedWrite)
+                continue;
+            var ops = result.GetOperands(i);
+            Assert.That(ops.Length, Is.EqualTo(4),
+                "IndexedWrite carries base, offset, value, and element size");
+            string capture = pool.Resolve(ops[1]);
+            captures.Add(capture);
+
+            bool copiesOffset = false;
+            for (int j = 0; j < i; j++)
+            {
+                if (result.GetKind(j) != (byte)MlirInstructionKind.Assign)
+                    continue;
+                var assignOps = result.GetOperands(j);
+                if (assignOps.Length > 1 && assignOps[0] == ops[1])
+                    copiesOffset = true;
+            }
+            Assert.That(copiesOffset, Is.True,
+                $"the write offset must be copied into {capture} before the write");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(2),
+                "both indexed writes reach MLIR");
+            Assert.That(captures, Has.None.StartsWith("__tmp_"),
+                "a __tmp_ capture declares the accumulator instead of copying the offset");
+            Assert.That(captures.Distinct().Count(), Is.EqualTo(1),
+                "sequential writes reuse the capture slot the previous write released");
+            Assert.That(captures, Has.None.EqualTo("i").And.None.EqualTo("x"),
+                "the capture slot never shares the user's namespace");
+        }
+    }
+
+    [Test]
+    public void CheckedConversionReachesMlirBeforeIndexedWrite()
+    {
+        // A wide source stored into a one-byte element must carry
+        // its interval through MLIR as explicit data: a
+        // CheckedConvert over the value slot, bounds 0 and 255,
+        // emitted before the IndexedWrite that consumes the slot.
+        // Without it the backend would store the low byte of 300
+        // (44) with nothing recording that a check was owed.
+        string source = "program Test;\n" +
+            "var a: array[0..0] of Byte;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  x := 300;\n" +
+            "  a[0] := x;\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        int convertIdx = FindKindIndex(result, (byte)MlirInstructionKind.CheckedConvert);
+        int writeIdx = FindKindIndex(result, (byte)MlirInstructionKind.IndexedWrite);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(convertIdx, Is.GreaterThanOrEqualTo(0),
+                "the checked conversion reaches MLIR");
+            Assert.That(writeIdx, Is.GreaterThan(convertIdx),
+                "the check runs before the element write");
+        }
+        var convertOps = result.GetOperands(convertIdx);
+        var writeOps = result.GetOperands(writeIdx);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(convertOps.Length, Is.EqualTo(4),
+                "CheckedConvert carries result, value, and both bounds");
+            Assert.That(pool.Resolve(convertOps[1]), Is.EqualTo("x"),
+                "the conversion checks the wide source slot");
+            Assert.That(convertOps[2], Is.Zero, "lower bound is 0");
+            Assert.That(convertOps[3], Is.EqualTo(255u), "upper bound is 255");
+            Assert.That(writeOps[2], Is.EqualTo(convertOps[0]),
+                "the write stores the checked slot, not the unchecked source");
+        }
+    }
+
+    [Test]
+    public void IndexedWriteCopiesPlainIdentifierAndLiteralOffsetsIntoNamedSlots()
+    {
+        // The Integer-element test above never exercises a plain
+        // offset: its offset is index * element size, a computed temp
+        // already in the accumulator. A one-byte element at lower
+        // bound 0 makes the offset the index itself, so a[i] and a[2]
+        // emit no offset code at all and the accumulator still holds
+        // x := 2. The capture Assign must therefore copy the offset
+        // slot itself — i for the first write, the literal 2 for the
+        // second — into a named slot the backend copies into, never
+        // a __tmp_ slot it treats as an accumulator declaration:
+        // otherwise a[i] := 7 writes a[2] and a[2] := 9 writes
+        // wherever the accumulator points.
+        string source = "program Test;\n" +
+            "var a: array[0..2] of Byte;\n" +
+            "var i: Integer;\n" +
+            "var x: Integer;\n" +
+            "begin\n" +
+            "  i := 1;\n" +
+            "  x := 2;\n" +
+            "  a[i] := 7;\n" +
+            "  a[2] := 9;\n" +
+            "end.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        var captures = new List<string>();
+        var copiedOffsets = new List<string>();
+        for (int idx = 0; idx < result.Count; idx++)
+        {
+            if (result.GetKind(idx) != (byte)MlirInstructionKind.IndexedWrite)
+                continue;
+            var ops = result.GetOperands(idx);
+            captures.Add(pool.Resolve(ops[1]));
+            // The copy that feeds this write is the latest Assign
+            // into the (reused) capture slot before it; earlier
+            // writes' copies into the same slot are already consumed.
+            string? copiedOffset = null;
+            for (int j = 0; j < idx; j++)
+            {
+                if (result.GetKind(j) != (byte)MlirInstructionKind.Assign)
+                    continue;
+                var assignOps = result.GetOperands(j);
+                if (assignOps.Length > 1 && assignOps[0] == ops[1])
+                    copiedOffset = pool.Resolve(assignOps[1]);
+            }
+            if (copiedOffset != null)
+                copiedOffsets.Add(copiedOffset);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(copiedOffsets, Is.EqualTo(PlainOffsetCopies),
+                "each capture copies the plain offset itself, not the accumulator");
+            Assert.That(captures, Has.Count.EqualTo(2),
+                "both indexed writes reach MLIR");
+            Assert.That(captures, Has.None.StartsWith("__tmp_"),
+                "a __tmp_ capture declares the accumulator instead of copying the offset");
+            Assert.That(captures.Distinct().Count(), Is.EqualTo(1),
+                "sequential writes reuse the capture slot the previous write released");
+        }
+    }
+
+    [Test]
+    public void SequentialIndexedWritesReuseOneCaptureSlot()
+    {
+        // The backend permanently allocates storage per distinct
+        // capture name, so a fresh capture per write makes
+        // initializing a 65-element Byte array cost 65 array bytes
+        // plus 65 capture bytes and exhaust 128-byte RAM, although
+        // only one capture is live at a time: each write consumes
+        // its captured offset before the next statement begins.
+        // Sequential writes in one body must therefore reuse a
+        // single capture slot.
+        string writes = string.Join("\n",
+            Enumerable.Range(0, 65).Select(i => $"  a[{i}] := {i};"));
+        string source = "program Test;\n" +
+            "var a: array[0..64] of Byte;\n" +
+            "begin\n" + writes + "\nend.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        var captures = IndexedWriteCaptures(result, pool);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures, Has.Count.EqualTo(65),
+                "every indexed write reaches MLIR");
+            Assert.That(captures.Distinct().Count(), Is.EqualTo(1),
+                "sequential writes reuse one capture slot instead of allocating one per write");
+            Assert.That(captures, Has.None.StartsWith("__tmp_"),
+                "a __tmp_ capture declares the accumulator instead of copying the offset");
+        }
+    }
+
+    [Test]
+    public void NestedIndexedWritesAcrossCallablesKeepSeparateCaptureSlots()
+    {
+        // Reuse must respect live ranges: the main body's write
+        // captures its offset, then evaluates F(0), whose write
+        // captures its offset, then evaluates G(0), whose write
+        // captures its own. All three captures are live at once, so
+        // no two may share a slot — a callee writing the caller's
+        // capture would silently redirect the caller's write. Once
+        // the outer write completes, a later sequential write in
+        // the main body reuses the main body's slot again.
+        string source = "program Test;\n" +
+            "var a: array[0..9] of Integer;\n" +
+            "function G(v: Integer): Byte;\n" +
+            "begin\n  a[3] := 30;\n  G := v + 7\nend;\n" +
+            "function F(v: Integer): Byte;\n" +
+            "begin\n  a[2] := G(v);\n  F := v + 8\nend;\n" +
+            "begin\n  a[1] := F(0);\n  a[4] := 9;\nend.";
+        var frontend = new PascalFrontend();
+        var parsed = frontend.ParseToHlir(source);
+        var pool = frontend.StringPool!;
+        var result = new HlirTreeToMlirTransformer(pool).Transform(parsed.Hlir);
+
+        // Bodies lower in declaration order (G, F), then the main
+        // body's two writes.
+        var captures = IndexedWriteCaptures(result, pool);
+        Assert.That(captures, Has.Count.EqualTo(4),
+            "all four indexed writes reach MLIR");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(captures.Take(3).Distinct().Count(), Is.EqualTo(3),
+                "captures live across a nested call never share a slot");
+            Assert.That(captures[3], Is.EqualTo(captures[2]),
+                "a sequential write after the outer write completes reuses its body's slot");
+            Assert.That(captures, Has.None.StartsWith("__tmp_"),
+                "a __tmp_ capture declares the accumulator instead of copying the offset");
+        }
+    }
+
+    private static List<string> IndexedWriteCaptures(InstList result, StringPool pool)
+    {
+        var captures = new List<string>();
+        for (int i = 0; i < result.Count; i++)
+        {
+            if (result.GetKind(i) != (byte)MlirInstructionKind.IndexedWrite)
+                continue;
+            var ops = result.GetOperands(i);
+            Assert.That(ops.Length, Is.EqualTo(4),
+                "IndexedWrite carries base, offset, value, and element size");
+            captures.Add(pool.Resolve(ops[1]));
+        }
+        return captures;
     }
 
     private static int FindKindIndex(InstList mlir, byte kind) => FindKindIndex(mlir, kind, 0);
