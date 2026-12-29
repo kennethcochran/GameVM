@@ -374,14 +374,19 @@ namespace GameVM.Compiler.Backend.Atari2600
             // load immediate zero (the accumulator otherwise
             // holds the converted low byte) and store it at
             // destination + 1, the single-operand Store shape
-            // every other high-byte clear here uses. WidthOf
-            // keeps a one-slot hardware register from spilling
-            // into its neighbour.
+            // every other high-byte clear here uses, then reload
+            // the converted low byte: a following temp consumer
+            // may read the result from the accumulator, which
+            // the zero load would otherwise leave holding zero.
+            // WidthOf keeps a one-slot hardware register from
+            // spilling into its neighbour.
             if (WidthOf(destName) == 2)
             {
                 builder.Add((byte)LlirInstructionKind.Load, InstructionFlag.None, 0, 0);
                 builder.Add((byte)LlirInstructionKind.Store, InstructionFlag.None, 0,
                     (ushort)(destAddr + 1));
+                builder.Add((byte)LlirInstructionKind.Load, InstructionFlag.None, 0,
+                    destAddr, 0);
             }
         }
 

@@ -3516,6 +3516,16 @@ public class MidToLowLevelTransformerTests
                     Is.EqualTo(new uint[] { destAddr + 1 }),
                     "a single-operand Store names destination + 1; extra " +
                     "operands would re-encode the address elsewhere");
+                Assert.That(result.Count, Is.GreaterThan(convertIdx + 3),
+                    "the accumulator is restored after the high-byte clear");
+                Assert.That(result.GetKind(convertIdx + 3),
+                    Is.EqualTo((byte)LlirInstructionKind.Load),
+                    "the converted low byte is reloaded, so a following " +
+                    "temp consumer reading the accumulator sees the " +
+                    "conversion result, not the zero just stored");
+                Assert.That(result.GetOperands(convertIdx + 3).ToArray(),
+                    Is.EqualTo(new uint[] { destAddr, 0 }),
+                    "the reload reads the destination low byte from memory");
             }
         }
 
